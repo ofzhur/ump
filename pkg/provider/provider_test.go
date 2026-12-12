@@ -105,6 +105,34 @@ func TestRegisteredTypes(t *testing.T) {
 	}
 }
 
+// TestAPITypesTakeABaseURL: as docs/library.md says, the API types other
+// than ovh have a hidden setting url; ovh has none, and its endpoint takes
+// a URL instead.
+func TestAPITypesTakeABaseURL(t *testing.T) {
+	for _, typ := range provider.Types() {
+		if typ.HomeListed {
+			continue // manual and pxe: no API
+		}
+		if typ.Name == "ovh" {
+			continue
+		}
+		if f, ok := typ.Field("url"); !ok || !f.Hidden {
+			t.Errorf("%s: the url setting is missing or not hidden: %+v", typ.Name, f)
+		}
+	}
+	ovh := map[string]string{"application_key": "ak", "application_secret": "as", "consumer_key": "ck"}
+	ovh["url"] = "https://proxy.example"
+	var field *provider.FieldError
+	if _, err := provider.Build("ovh", "main", ovh, provider.Options{}); !errors.As(err, &field) || field.Key != "url" {
+		t.Errorf("ovh with url: %v; want a FieldError for url", err)
+	}
+	delete(ovh, "url")
+	ovh["endpoint"] = "https://proxy.example"
+	if _, err := provider.Build("ovh", "main", ovh, provider.Options{}); err != nil {
+		t.Errorf("ovh with a URL for its endpoint: %v", err)
+	}
+}
+
 func TestBuildErrors(t *testing.T) {
 	_, err := provider.Build("no-such-type", "main", nil, provider.Options{})
 	var unknown *provider.UnknownTypeError

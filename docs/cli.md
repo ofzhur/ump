@@ -304,7 +304,7 @@ by everything the provider reports about it, grouped in sections:
 
 | Provider | Sections |
 |---|---|
-| `hetzner-robot` | Contract (product, traffic, paid until, cancellation, storage box), Hardware (CPU, cores, memory, disks, architecture and the catalog's description of the product, from Robot's product catalog; none for a product the catalog does not list), Addresses, Features (reset, rescue, VNC, ...), Power (state and reset types from `/reset`), Rescue (active, systems, authorized keys from `/boot/rescue`) |
+| `hetzner-robot` | Contract (product, traffic, paid until, cancellation, storage box), Hardware (CPU, cores, memory, disks, architecture and the catalog's description of the product, from Robot's product catalog; none for a product the catalog does not list or describe), Addresses, Features (reset, rescue, VNC, ...), Power (state and reset types from `/reset`), Rescue (active, systems, authorized keys from `/boot/rescue`) |
 | `hetzner-cloud` | Server (created, locked, rescue, backups, volumes), Type, Image, Location, Network (PTR records, floating IPs, private networks, firewalls), Traffic, Protection |
 | `ovh` dedicated | Server, Location, Boot (boot option, root device, rescue mail), Addresses, Service (creation, expiration, renewal), Hardware (memory, CPU, disks, boot mode) |
 | `ovh` instance | Instance (created, plan, billing), Flavor, Image, Addresses, Access (SSH key), Project |

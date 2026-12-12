@@ -66,10 +66,11 @@ the two Hetzner types:
 | `hetzner-robot` | `login` (`#ws+...`) and `password`: the Robot web service user |
 
 `ump config isp types` prints every type's settings, and
-`Type.Fields` carries the same with their labels and help. Every API
-type also has a hidden setting `url`, the API's base URL, which an
-account leaves out; tests point it at a fake of the API, and a proxy
-can stand in for the provider there.
+`Type.Fields` carries the same with their labels and help. The API
+types other than `ovh` also have a hidden setting `url`, the API's base
+URL, which an account leaves out; tests point it at a fake of the API,
+and a proxy can stand in for the provider there. `ovh` has no `url`:
+its `endpoint` takes a URL as well as `ovh-eu`, `ovh-ca` or `ovh-us`.
 
 `Options` hand the provider its dependencies:
 
@@ -171,6 +172,11 @@ each is sold by:
   measurement; the block device the system sees can be a little
   larger.
 
+The sections of `Describe` are not held to this rule: those of
+`hetzner-cloud` (Server, Type) take the API's disk GB as 2^30 bytes,
+like its memory, so a 40 GB disk is 40 × 2^30 bytes there and
+40 × 10^9 in `Hardware`.
+
 `Bytes` prints in 1024-based units, which suits memory (`64 GB`); a
 `Disk` prints as it is sold (`512 GB nvme`).
 
@@ -186,11 +192,15 @@ Per provider:
   line per component (`AMD Ryzen 5 3600 Hexa-Core`, `64 GB DDR4 RAM`,
   `2 x 512 GB NVMe SSD`). Robot allows 200 requests an hour, so a
   provider asks for the catalog at most once in six hours, and keeps a
-  refusal of it (HTTP 401, 403, 404) as long; another failure (the
-  rate limit, a server error) is kept for a minute, and callers at the
-  same time share one request. The product is the machine's `Product`
-  as the listing has it, else the server's own record, and it is found
-  in the catalog by ID or by name, ignoring case, spaces and hyphens.
+  refusal of it (HTTP 401, 403, 404) as long. Another failure (the
+  rate limit, a server error, no answer within two minutes) is kept
+  for a minute, and meanwhile the catalog fetched before, if there is
+  one, still serves. Callers at the same time share one request, and
+  each waits for it only as long as its own context lets it: a caller
+  that gives up gets an error that wraps its context's and leaves the
+  request to the others. The product is the machine's `Product` as the
+  listing has it, else the server's own record, and it is found in the
+  catalog by ID or by name, ignoring case, spaces and hyphens.
   The CPU line gives the model (without ® and ™) and the cores, in words
   (`Hexa-Core`) or figures (`14-Core`, `16 Cores`); threads only where
   the line states them. A drive line gives a disk per drive. The
@@ -199,7 +209,8 @@ Per provider:
   only. `Source` is `catalog`. The catalog describes the product as it
   is sold: a drive added to a server later is not in it. A server bought
   at the server auction, and a product no longer sold, are not in the
-  catalog: their hardware is unknown. `ump server show` prints the
+  catalog: their hardware is unknown, as is a product whose description
+  names no CPU, memory or disk. `ump server show` prints the
   same facts in its section Hardware.
 
 The other types do not report hardware yet.
@@ -213,8 +224,9 @@ The other types do not report hardware yet.
   ID, the machine is gone.
 - **`ErrHardwareUnknown`** comes from `Hardware` when the provider does
   not say what hardware the machine has. The error returned wraps it
-  with the reason (the catalog does not list the product, Robot refused
-  the catalog), so test for it with `errors.Is`, not with `==`.
+  with the reason (the catalog does not list the product or names no
+  hardware for it, Robot refused the catalog), so test for it with
+  `errors.Is`, not with `==`.
 - **`*FieldError`** and **`*UnknownTypeError`** come from `Build`.
 - A machine whose `ID` the provider cannot read (not a number where the
   provider numbers its servers) is refused before any request, with a

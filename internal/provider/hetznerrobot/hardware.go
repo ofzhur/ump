@@ -27,8 +27,14 @@ var catalogTTL = 6 * time.Hour
 
 // catalogRetry is how long another failure to fetch the catalog (a rate
 // limit, a server error, no network) is kept, so that the servers of a
-// fleet asked one after another do not each ask Robot again.
+// fleet asked one after another do not each ask Robot again. A catalog
+// fetched before is used meanwhile.
 var catalogRetry = time.Minute
+
+// catalogFetchTimeout bounds a fetch of the catalog, which goes on when
+// the caller that started it gives up: callers without a deadline, and an
+// HTTP client without a timeout, do not wait for ever.
+var catalogFetchTimeout = 2 * time.Minute
 
 // now is the catalog cache's clock; tests replace it.
 var now = time.Now
@@ -60,39 +66,75 @@ func (c *Client) ListProducts(ctx context.Context) ([]Product, error) {
 
 // catalogCache is the product catalog as a Provider last fetched it, by
 // the normalized ID and name of each product (productKey), or why it has
-// none; valid until until. The mutex is held during a fetch, so callers
-// at the same time share one request.
+// none; valid until until. One fetch runs at a time, and the callers at
+// the same time wait for it; fetching is closed when it ends.
 type catalogCache struct {
 	mu       sync.Mutex
 	products map[string]Product
 	err      error
 	until    time.Time
+	fetching chan struct{}
 }
 
 // products returns the catalog, from the cache while it is valid. A
 // refusal of the catalog (HTTP 401, 403 other than the rate limit, 404)
-// is kept as ErrHardwareUnknown for catalogTTL, another failure for
-// catalogRetry; a request the caller's context ended is not kept.
+// is kept as ErrHardwareUnknown for catalogTTL; another failure is kept
+// for catalogRetry, during which the catalog fetched before, if any, is
+// returned in its place. The fetch does not end with the context of the
+// caller that started it: each caller waits for it only as long as its
+// own context lets it, and one that leaves early leaves the fetch to the
+// others.
 func (p *Provider) products(ctx context.Context) (map[string]Product, error) {
 	c := &p.catalog
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if now().Before(c.until) {
+		defer c.mu.Unlock()
 		return c.products, c.err
 	}
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%s: product catalog: %w", TypeName, err)
+	}
+	done := c.fetching
+	if done == nil {
+		done = make(chan struct{})
+		c.fetching = done
+		go p.fetchCatalog(context.WithoutCancel(ctx), done)
+	}
+	c.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%s: waiting for the product catalog: %w", TypeName, ctx.Err())
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.products, c.err
+}
+
+// fetchCatalog asks Robot for the catalog, keeps the result in the cache
+// (see products) and closes done.
+func (p *Provider) fetchCatalog(ctx context.Context, done chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, catalogFetchTimeout)
+	defer cancel()
 	list, err := p.client.ListProducts(ctx)
+	c := &p.catalog
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	switch {
 	case err == nil:
 		c.products, c.err, c.until = indexProducts(list), nil, now().Add(catalogTTL)
 	case catalogRefused(err):
 		c.products, c.until = nil, now().Add(catalogTTL)
 		c.err = fmt.Errorf("%w: Robot refused its product catalog: %v", provider.ErrHardwareUnknown, err)
-	case ctx.Err() != nil:
-		return nil, err
+	case c.products != nil:
+		// for now: the catalog fetched before serves until Robot is asked again
+		c.err, c.until = nil, now().Add(catalogRetry)
 	default:
-		c.products, c.err, c.until = nil, err, now().Add(catalogRetry)
+		c.err, c.until = err, now().Add(catalogRetry)
 	}
-	return c.products, c.err
+	c.fetching = nil
+	close(done)
 }
 
 // catalogRefused reports whether Robot refused the catalog to these
@@ -186,6 +228,9 @@ func (p *Provider) hardware(ctx context.Context, product string) (*provider.Hard
 		return nil, fmt.Errorf("%w: Robot's product catalog does not list %s", provider.ErrHardwareUnknown, product)
 	}
 	hw := parseDescription(pr.Description)
+	if hw.CPU.Model == "" && hw.CPU.Cores == 0 && hw.Memory == 0 && len(hw.Disks) == 0 {
+		return nil, fmt.Errorf("%w: Robot's product catalog names no hardware for %s", provider.ErrHardwareUnknown, product)
+	}
 	// Hetzner's Ampere servers are the RX line
 	hw.Arch = "amd64"
 	if strings.HasPrefix(productKey(product), "rx") || strings.HasPrefix(productKey(pr.ID), "rx") ||

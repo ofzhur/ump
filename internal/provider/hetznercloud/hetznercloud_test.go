@@ -102,6 +102,51 @@ func TestNoPublicNet(t *testing.T) {
 	}
 }
 
+// TestPriceWithDatacenter: the type's prices are per location ("fsn1"),
+// while the machine's Location is the datacenter ("fsn1-dc14") where the
+// API sends one; the price is found by the location all the same.
+func TestPriceWithDatacenter(t *testing.T) {
+	const server = `{"id":%d,"name":"edge-0%d","status":"running","public_net":{"ipv4":{"ip":"198.51.100.%d"},"ipv6":null},
+	  "server_type":{"name":"cx22","architecture":"x86","prices":[
+	    {"location":"fsn1","price_monthly":{"net":"3.7900000000","gross":"4.5101000000"}},
+	    {"location":"hel1","price_monthly":{"net":"4.1500000000","gross":"4.9385000000"}}]},
+	  "datacenter":%s,"location":%s,"labels":{}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/servers":
+			fmt.Fprintf(w, `{"servers":[`+server+`,`+server+`],"meta":{"pagination":{"page":1,"next_page":null}}}`,
+				1, 1, 1, `{"name":"fsn1-dc14","location":{"name":"fsn1"}}`, `{"name":"fsn1"}`,
+				2, 2, 2, `{"name":"HEL1-DC2","location":{"name":"HEL1"}}`, `null`)
+		case "/servers/1":
+			fmt.Fprintf(w, `{"server":`+server+`}`, 1, 1, 1, `{"name":"fsn1-dc14","location":{"name":"fsn1"}}`, `{"name":"fsn1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	ms, err := p.(provider.Inventory).List(context.Background())
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("got %v, %v", ms, err)
+	}
+	for i, want := range []struct {
+		location string
+		price    float64
+	}{{"fsn1-dc14", 3.79}, {"hel1-dc2", 4.15}} {
+		m := ms[i]
+		if m.Location != want.location || m.Price == nil || m.Price.Amount != want.price {
+			t.Errorf("machine %s: location %q, price %+v; want %q, %v", m.ID, m.Location, m.Price, want.location, want.price)
+		}
+	}
+	d, err := p.(provider.Describer).Describe(context.Background(), provider.Machine{ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Location != "fsn1-dc14" || d.Price == nil || d.Price.Amount != 3.79 {
+		t.Errorf("described: location %q, price %+v", d.Location, d.Price)
+	}
+}
+
 const serverDetailJSON = `{"server":{"id":42,"name":"edge-01","status":"running","created":"2026-01-02T03:04:05+00:00",
   "public_net":{"ipv4":{"ip":"198.51.100.1","blocked":false,"dns_ptr":"edge-01.example.net"},
     "ipv6":{"ip":"2001:db8:c0ff:ee1::/64","blocked":false,"dns_ptr":[{"ip":"2001:db8:c0ff:ee1::1","dns_ptr":"edge-01.example.net"}]},

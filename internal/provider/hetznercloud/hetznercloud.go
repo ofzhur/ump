@@ -466,9 +466,11 @@ func (p *Provider) machine(s Server) provider.Machine {
 		}
 	}
 	// the server's record carries its type's prices per location, for
-	// retired types too (which the catalog no longer lists)
+	// retired types too (which the catalog no longer lists); they name
+	// the location (fsn1), not the datacenter m.Location may be
+	place := s.location().Name
 	for _, pr := range s.ServerType.Prices {
-		if strings.EqualFold(pr.Location, m.Location) {
+		if place != "" && strings.EqualFold(pr.Location, place) {
 			if v, err := strconv.ParseFloat(pr.PriceMonthly.Net, 64); err == nil {
 				m.Price = &provider.Price{Amount: v, Currency: "EUR", Period: "month", Source: "provider", Note: "net"}
 			}

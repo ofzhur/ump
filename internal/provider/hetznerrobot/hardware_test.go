@@ -461,3 +461,219 @@ func TestProductKey(t *testing.T) {
 		}
 	}
 }
+
+// TestHardwareCatalogWaitersLeave: while a fetch of the catalog hangs, a
+// caller whose context ends returns at once instead of waiting for it.
+func TestHardwareCatalogWaitersLeave(t *testing.T) {
+	fakeClock(t)
+	arrived, release := make(chan struct{}, 10), make(chan struct{})
+	p, count := robotWithCatalog(t, func(w http.ResponseWriter) {
+		arrived <- struct{}{}
+		<-release
+		serveCatalog(w)
+	})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	hr := p.(provider.HardwareReporter)
+	m := provider.Machine{ID: "321", Product: "AX41-NVMe"}
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := hr.Hardware(context.Background(), m)
+		first <- err
+	}()
+	<-arrived
+
+	// a caller with a deadline, and one that gives up
+	timed, cancelTimed := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelTimed()
+	canceled, cancel := context.WithCancel(context.Background())
+	results := make(chan error, 2)
+	for _, ctx := range []context.Context{timed, canceled} {
+		go func() {
+			_, err := hr.Hardware(ctx, m)
+			results <- err
+		}()
+	}
+	cancel()
+	for range 2 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+				t.Errorf("a caller whose context ended: %v; want its context's error", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("a caller whose context ended still waits for another caller's fetch")
+			unblock()
+		}
+	}
+
+	unblock()
+	if err := <-first; err != nil {
+		t.Errorf("the caller that waited: %v", err)
+	}
+	if n := count("/order/server/product"); n != 1 {
+		t.Errorf("%d catalog requests, want 1", n)
+	}
+}
+
+// TestHardwareCatalogFirstCallerLeaves: the caller whose call started the
+// fetch gives up; the fetch goes on, and the callers that wait get its
+// catalog without a second request.
+func TestHardwareCatalogFirstCallerLeaves(t *testing.T) {
+	fakeClock(t)
+	arrived, release := make(chan struct{}, 10), make(chan struct{})
+	p, count := robotWithCatalog(t, func(w http.ResponseWriter) {
+		arrived <- struct{}{}
+		<-release
+		serveCatalog(w)
+	})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	hr := p.(provider.HardwareReporter)
+	m := provider.Machine{ID: "321", Product: "AX41-NVMe"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() {
+		_, err := hr.Hardware(ctx, m)
+		first <- err
+	}()
+	<-arrived
+	second := make(chan error, 1)
+	go func() {
+		_, err := hr.Hardware(context.Background(), m)
+		second <- err
+	}()
+	cancel()
+	select {
+	case err := <-first:
+		if err == nil {
+			t.Error("the caller that gave up got the catalog")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the caller that gave up still waits")
+	}
+	unblock()
+	if err := <-second; err != nil {
+		t.Errorf("the caller that waited: %v", err)
+	}
+	if n := count("/order/server/product"); n != 1 {
+		t.Errorf("%d catalog requests, want 1", n)
+	}
+	if _, err := hr.Hardware(context.Background(), m); err != nil || count("/order/server/product") != 1 {
+		t.Errorf("afterwards: %v, %d catalog requests", err, count("/order/server/product"))
+	}
+}
+
+// TestHardwareCatalogFetchTimeout: a fetch has a time limit of its own,
+// so that callers without a deadline do not wait for ever on an API that
+// does not answer; its failure is kept like another.
+func TestHardwareCatalogFetchTimeout(t *testing.T) {
+	fakeClock(t)
+	saved := catalogFetchTimeout
+	catalogFetchTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { catalogFetchTimeout = saved })
+	release := make(chan struct{})
+	p, count := robotWithCatalog(t, func(w http.ResponseWriter) {
+		<-release
+		serveCatalog(w)
+	})
+	t.Cleanup(func() { close(release) })
+	hr := p.(provider.HardwareReporter)
+	m := provider.Machine{ID: "321", Product: "AX41-NVMe"}
+	done := make(chan error, 1)
+	go func() {
+		_, err := hr.Hardware(context.Background(), m)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || errors.Is(err, provider.ErrHardwareUnknown) {
+			t.Errorf("got %v; want the failed request", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a fetch that hangs is not given up")
+	}
+	if _, err := hr.Hardware(context.Background(), m); err == nil || count("/order/server/product") != 1 {
+		t.Errorf("again: %v, %d catalog requests; want the kept failure", err, count("/order/server/product"))
+	}
+}
+
+// TestHardwareCatalogKeptOnFailure: when the catalog is due again and
+// Robot fails for now, the catalog fetched before is still used, and Robot
+// is asked again after catalogRetry; a refusal is not a failure for now,
+// and drops it.
+func TestHardwareCatalogKeptOnFailure(t *testing.T) {
+	clock := fakeClock(t)
+	var mu sync.Mutex
+	status, body := http.StatusOK, catalogJSON
+	set := func(s int, b string) {
+		mu.Lock()
+		defer mu.Unlock()
+		status, body = s, b
+	}
+	p, count := robotWithCatalog(t, func(w http.ResponseWriter) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	})
+	hr := p.(provider.HardwareReporter)
+	m := provider.Machine{ID: "321", Product: "AX41-NVMe"}
+	check := func(when string, requests int, ok bool) {
+		t.Helper()
+		hw, err := hr.Hardware(context.Background(), m)
+		switch {
+		case ok && (err != nil || hw.CPU.Model != "AMD Ryzen 5 3600"):
+			t.Errorf("%s: %+v, %v; want the AX41-NVMe", when, hw, err)
+		case !ok && !errors.Is(err, provider.ErrHardwareUnknown):
+			t.Errorf("%s: %+v, %v; want ErrHardwareUnknown", when, hw, err)
+		}
+		if n := count("/order/server/product"); n != requests {
+			t.Errorf("%s: %d catalog requests, want %d", when, n, requests)
+		}
+	}
+	check("fetched", 1, true)
+	set(http.StatusInternalServerError, `{"error":{"status":500,"code":"INTERNAL_ERROR","message":"Internal error"}}`)
+	*clock = clock.Add(catalogTTL + time.Second)
+	check("due, Robot fails", 2, true)
+	check("within the retry", 2, true)
+	set(http.StatusForbidden, `{"error":{"status":403,"code":"RATE_LIMIT_EXCEEDED","message":"rate limit exceeded"}}`)
+	*clock = clock.Add(catalogRetry + time.Second)
+	check("after the retry, rate limited", 3, true)
+	set(http.StatusOK, catalogJSON)
+	*clock = clock.Add(catalogRetry + time.Second)
+	check("after the retry, fetched", 4, true)
+	*clock = clock.Add(catalogRetry + time.Second)
+	check("fresh again", 4, true)
+	set(http.StatusUnauthorized, `{"error":{"status":401,"code":"UNAUTHORIZED","message":"Unauthorized"}}`)
+	*clock = clock.Add(catalogTTL + time.Second)
+	check("due, refused", 5, false)
+}
+
+// TestHardwareDescriptionSaysNothing: a product the catalog lists with a
+// description that names no hardware is ErrHardwareUnknown, not hardware
+// without facts.
+func TestHardwareDescriptionSaysNothing(t *testing.T) {
+	fakeClock(t)
+	p, _ := robotWithCatalog(t, func(w http.ResponseWriter) {
+		w.Write([]byte(`[
+		  {"product": {"id": "XY1", "name": "Dedicated Server XY1", "description": []}},
+		  {"product": {"id": "XY2", "name": "Dedicated Server XY2", "description": ["Configurable server", "Unlimited traffic"]}},
+		  {"product": {"id": "XY3", "name": "Dedicated Server XY3", "description": ["2 x 4 TB SATA HDD"]}}
+		]`))
+	})
+	hr := p.(provider.HardwareReporter)
+	for _, product := range []string{"XY1", "XY2"} {
+		if hw, err := hr.Hardware(context.Background(), provider.Machine{ID: "321", Product: product}); !errors.Is(err, provider.ErrHardwareUnknown) || hw != nil {
+			t.Errorf("%s: %+v, %v; want ErrHardwareUnknown", product, hw, err)
+		}
+	}
+	// one fact is enough
+	if hw, err := hr.Hardware(context.Background(), provider.Machine{ID: "321", Product: "XY3"}); err != nil || len(hw.Disks) != 2 {
+		t.Errorf("XY3: %+v, %v", hw, err)
+	}
+}

@@ -64,10 +64,12 @@ real server of any provider has been installed with FreeBSD yet.
   disk per drive; `arm64` for the RX line (Ampere), else `amd64`. The
   catalog is asked for at most once in six hours per account in a
   process (Robot's limit is 200 requests an hour), and a refusal of it
-  is kept as long. A server bought at the server auction, or a product
-  no longer sold, is not in the catalog and has no hardware; neither
-  has a drive added to a server after it was ordered. See [the provider
-  library](library.md#hardware).
+  is kept as long; when Robot fails for now, the catalog fetched before
+  still serves, and Robot is asked again after a minute. A server bought
+  at the server auction, or a product no longer sold, is not in the
+  catalog and has no hardware, nor has a product whose description
+  names none; neither has a drive added to a server after it was
+  ordered. See [the provider library](library.md#hardware).
 - `ump server show` adds the contract (product, traffic, paid until,
   cancellation), the hardware, addresses, features, power state and
   reset types, and the rescue state.
