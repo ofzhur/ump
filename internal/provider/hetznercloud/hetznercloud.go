@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -55,7 +56,7 @@ var Type = provider.Type{
 	New: newProvider,
 }
 
-var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue}
+var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue, provider.CapHardware}
 
 // RescueType is the rescue system Hetzner Cloud boots.
 const RescueType = "linux64"
@@ -360,6 +361,55 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 	return d, nil
 }
 
+// Hardware implements provider.HardwareReporter from GET /servers/{id}:
+// the server type's vCPUs and their type (shared, dedicated), its memory
+// and architecture, and the server's local disk. Hetzner Cloud's local
+// disks are NVMe SSDs; the disk is the server's primary disk, which stays
+// at its size when the server was rescaled without its disk, else the
+// type's. Hetzner names no CPU model.
+func (p *Provider) Hardware(ctx context.Context, m provider.Machine) (*provider.Hardware, error) {
+	id, err := p.serverID(m)
+	if err != nil {
+		return nil, err
+	}
+	s, err := p.client.GetServer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return hardware(s.ServerType, s.PrimaryDiskSize)
+}
+
+// hardware reads a server type, and the size of the server's primary
+// disk in GB (0: the type's), into provider.Hardware: memory GB are
+// 1024-based, disk GB 1000-based (see provider.Hardware).
+func hardware(t ServerType, primaryDiskGB int) (*provider.Hardware, error) {
+	disk := primaryDiskGB
+	if disk <= 0 {
+		disk = t.Disk
+	}
+	if t.Cores <= 0 && t.Memory <= 0 && disk <= 0 {
+		return nil, provider.ErrHardwareUnknown
+	}
+	hw := &provider.Hardware{
+		Source: provider.HardwareFromAPI,
+		Arch:   map[string]string{"x86": "amd64", "arm": "arm64"}[t.Architecture],
+		CPU:    provider.CPU{Cores: t.Cores, Type: t.CPUType},
+		Memory: provider.Bytes(math.Round(t.Memory * (1 << 30))),
+	}
+	if disk > 0 {
+		d := provider.Disk{Size: provider.Bytes(disk) * 1_000_000_000}
+		// the types of old had their disk on network storage (Ceph)
+		if t.StorageType != "network" {
+			d.Type = provider.DiskNVMe
+		}
+		hw.Disks = []provider.Disk{d}
+	}
+	if t.Description != "" {
+		hw.Description = []string{t.Description}
+	}
+	return hw, nil
+}
+
 func ids(list []int64) []string {
 	out := make([]string, 0, len(list))
 	for _, id := range list {
@@ -447,21 +497,7 @@ type Server struct {
 		IP         string `json:"ip"`
 		MACAddress string `json:"mac_address"`
 	} `json:"private_net"`
-	ServerType struct {
-		Name         string  `json:"name"`
-		Description  string  `json:"description"`
-		Cores        int     `json:"cores"`
-		Memory       float64 `json:"memory"`
-		Disk         int     `json:"disk"`
-		CPUType      string  `json:"cpu_type"`
-		Architecture string  `json:"architecture"`
-		Prices       []struct {
-			Location     string `json:"location"`
-			PriceMonthly struct {
-				Net string `json:"net"`
-			} `json:"price_monthly"`
-		} `json:"prices"`
-	} `json:"server_type"`
+	ServerType ServerType `json:"server_type"`
 	// Datacenter is null in current API responses; Location carries the
 	// place. Both are read so that older responses still work.
 	Datacenter *struct {
@@ -496,6 +532,26 @@ type Server struct {
 	IncludedTraffic *int64 `json:"included_traffic"`
 	OutgoingTraffic *int64 `json:"outgoing_traffic"`
 	IngoingTraffic  *int64 `json:"ingoing_traffic"`
+}
+
+// ServerType is a server's type as GET /servers carries it: its vCPUs,
+// memory in GB (GiB), disk in GB, CPU type (shared, dedicated) and
+// architecture (x86, arm).
+type ServerType struct {
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
+	Cores        int     `json:"cores"`
+	Memory       float64 `json:"memory"`
+	Disk         int     `json:"disk"`
+	CPUType      string  `json:"cpu_type"`
+	StorageType  string  `json:"storage_type"`
+	Architecture string  `json:"architecture"`
+	Prices       []struct {
+		Location     string `json:"location"`
+		PriceMonthly struct {
+			Net string `json:"net"`
+		} `json:"price_monthly"`
+	} `json:"prices"`
 }
 
 // Location is a Hetzner Cloud location such as fsn1.

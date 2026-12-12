@@ -60,7 +60,7 @@ var Type = provider.Type{
 	New: newProvider,
 }
 
-var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue}
+var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue, provider.CapHardware}
 
 // RescueOS is the rescue system Robot boots.
 const RescueOS = "linux"
@@ -78,6 +78,8 @@ type Provider struct {
 	servers map[int]Server // from the last listing, so PTRs needs no second lookup
 	rdns    []RDNS         // the account's entries, fetched once per process
 	rdnsOK  bool
+
+	catalog catalogCache // the product catalog, for Hardware
 }
 
 func newProvider(account string, settings map[string]string, opts provider.Options) (provider.Provider, error) {
@@ -457,9 +459,11 @@ func (p *Provider) Rename(ctx context.Context, m provider.Machine, name string) 
 	return p.machine(s.Server), nil
 }
 
-// Describe implements provider.Describer: the server's contract, its
-// addresses and features, and when the server supports them its power
-// state (GET /reset) and rescue system state (GET /boot/rescue).
+// Describe implements provider.Describer: the server's contract, the
+// hardware of its product where the product catalog describes it (see
+// Hardware), its addresses and features, and when the server supports
+// them its power state (GET /reset) and rescue system state (GET
+// /boot/rescue).
 func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.Details, error) {
 	number, err := strconv.Atoi(m.ID)
 	if err != nil {
@@ -479,6 +483,15 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 		storagebox = *s.LinkedStoragebox
 	}
 	contract.Add("linked_storagebox", storagebox)
+	d.Sections = append(d.Sections, contract)
+
+	// a product the catalog does not describe (an auction server) has no
+	// hardware section
+	if hw, err := p.hardware(ctx, s.Product); err == nil {
+		d.Sections = append(d.Sections, hardwareSection(hw))
+	} else if !errors.Is(err, provider.ErrHardwareUnknown) {
+		d.Sections = append(d.Sections, provider.ErrorSection("Hardware", err))
+	}
 
 	extra, subnets := []string{}, []string{}
 	for _, ip := range s.IP {
@@ -495,7 +508,7 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 	features := provider.Section{Name: "Features"}
 	features.Add("reset", s.Reset).Add("rescue", s.Rescue).Add("vnc", s.VNC).Add("windows", s.Windows).
 		Add("plesk", s.Plesk).Add("cpanel", s.CPanel).Add("wol", s.WOL).Add("hot_swap", s.HotSwap)
-	d.Sections = append(d.Sections, contract, addresses, features)
+	d.Sections = append(d.Sections, addresses, features)
 
 	if r, err := p.client.GetReset(ctx, number); err == nil {
 		power := provider.Section{Name: "Power"}

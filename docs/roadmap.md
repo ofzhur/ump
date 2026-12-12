@@ -85,6 +85,10 @@ As of November 2026, ump does what the [README](../README.md) and the
 - **Distribution:** `get.sh` and the binaries for Linux, macOS and
   Windows on the storage, deb and rpm packages there and with the
   GitHub releases, `make release`.
+- **The provider library:** the providers as a Go library for other
+  programs (`pkg/provider`), with the hardware Hetzner Cloud's server
+  types and Hetzner Robot's product catalog state ([provider
+  library](library.md)).
 
 ## Next
 

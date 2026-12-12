@@ -165,7 +165,8 @@ const (
 )
 
 // ErrHardwareUnknown is returned by HardwareReporter.Hardware when the
-// provider does not say what hardware the machine has.
+// provider does not say what hardware the machine has, wrapped with the
+// reason: test for it with errors.Is.
 var ErrHardwareUnknown = iprov.ErrHardwareUnknown
 
 // Errors.

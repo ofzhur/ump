@@ -159,6 +159,8 @@ func TestDescribe(t *testing.T) {
 		case "/boot/321/rescue":
 			w.Write([]byte(`{"rescue":{"server_ip":"203.0.113.10","server_number":321,"os":["linux","linuxold","vkvm"],"arch":[64],
 			  "active":true,"password":"secret","authorized_key":[{"key":{"name":"laptop","fingerprint":"aa:bb","type":"ED25519","size":256}}],"host_key":[]}}`))
+		case "/order/server/product":
+			w.Write([]byte(catalogJSON))
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -175,11 +177,12 @@ func TestDescribe(t *testing.T) {
 	for _, s := range d.Sections {
 		names = append(names, s.Name)
 	}
-	if strings.Join(names, ",") != "Contract,Addresses,Features,Power,Rescue" {
+	if strings.Join(names, ",") != "Contract,Hardware,Addresses,Features,Power,Rescue" {
 		t.Fatalf("sections: %v", names)
 	}
 	want := map[string]any{
 		"Contract/paid_until": "2026-11-01", "Contract/linked_storagebox": 12345,
+		"Hardware/cpu": "AMD Ryzen 5 3600", "Hardware/disks": []string{"512 GB nvme", "512 GB nvme"},
 		"Addresses/additional_ips": []string{"203.0.113.50"}, "Addresses/subnets": []string{"2001:db8:111:4221::/64"},
 		"Features/wol": true, "Features/vnc": false,
 		"Power/state": "running", "Power/reset_types": []string{"sw", "hw", "man"},

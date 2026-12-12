@@ -405,6 +405,142 @@ func TestPowerAndRescue(t *testing.T) {
 	}
 }
 
+func TestHardware(t *testing.T) {
+	status := http.StatusOK
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/servers/42" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			w.Write([]byte(`{"error":{"code":"not_found","message":"server with ID '42' not found"}}`))
+			return
+		}
+		w.Write([]byte(serverDetailJSON))
+	}))
+	defer srv.Close()
+	p, err := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, ok := p.(provider.HardwareReporter)
+	if !ok {
+		t.Fatal("hetzner-cloud does not implement provider.HardwareReporter")
+	}
+	if !hasCapability(p, provider.CapHardware) || !hasCapability(Type, provider.CapHardware) {
+		t.Errorf("capabilities without hardware: %v", p.Capabilities())
+	}
+	hw, err := hr.Hardware(context.Background(), provider.Machine{ID: "42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &provider.Hardware{
+		Source:      provider.HardwareFromAPI,
+		Arch:        "amd64",
+		CPU:         provider.CPU{Cores: 2, Type: "shared"},
+		Memory:      4 << 30,
+		Disks:       []provider.Disk{{Size: 40_000_000_000, Type: provider.DiskNVMe}},
+		Description: []string{"CX22"},
+	}
+	if !reflect.DeepEqual(hw, want) {
+		t.Errorf("hardware:\n got %+v\nwant %+v", hw, want)
+	}
+	if len(requests) != 1 {
+		t.Errorf("requests: %v", requests)
+	}
+
+	if _, err := hr.Hardware(context.Background(), provider.Machine{ID: "edge-01"}); err == nil || !strings.Contains(err.Error(), "not a server ID") {
+		t.Errorf("non-numeric ID: %v", err)
+	}
+	status = http.StatusNotFound
+	if _, err := hr.Hardware(context.Background(), provider.Machine{ID: "42"}); !provider.IsNotFound(err) || errors.Is(err, provider.ErrHardwareUnknown) {
+		t.Errorf("a server the project no longer has: %v", err)
+	}
+}
+
+func TestHardwareFromServerType(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		typ         string // the server_type object
+		primaryDisk int
+		want        *provider.Hardware
+	}{
+		{
+			name: "arm",
+			typ:  `{"name":"cax21","description":"CAX21","cores":4,"memory":8.0,"disk":80,"cpu_type":"shared","storage_type":"local","architecture":"arm"}`,
+			want: &provider.Hardware{Source: "api", Arch: "arm64", CPU: provider.CPU{Cores: 4, Type: "shared"}, Memory: 8 << 30,
+				Disks: []provider.Disk{{Size: 80e9, Type: "nvme"}}, Description: []string{"CAX21"}},
+		},
+		{
+			name: "dedicated vCPUs",
+			typ:  `{"name":"ccx13","description":"CCX13 Dedicated CPU","cores":2,"memory":8,"disk":80,"cpu_type":"dedicated","storage_type":"local","architecture":"x86"}`,
+			want: &provider.Hardware{Source: "api", Arch: "amd64", CPU: provider.CPU{Cores: 2, Type: "dedicated"}, Memory: 8 << 30,
+				Disks: []provider.Disk{{Size: 80e9, Type: "nvme"}}, Description: []string{"CCX13 Dedicated CPU"}},
+		},
+		{
+			name:        "rescaled without the disk",
+			typ:         `{"name":"cpx31","description":"CPX 31","cores":4,"memory":8,"disk":160,"cpu_type":"shared","architecture":"x86"}`,
+			primaryDisk: 80,
+			want: &provider.Hardware{Source: "api", Arch: "amd64", CPU: provider.CPU{Cores: 4, Type: "shared"}, Memory: 8 << 30,
+				Disks: []provider.Disk{{Size: 80e9, Type: "nvme"}}, Description: []string{"CPX 31"}},
+		},
+		{
+			name: "fractional memory, network storage",
+			typ:  `{"name":"cx11-ceph","description":"CX11 Network","cores":1,"memory":0.5,"disk":20,"cpu_type":"shared","storage_type":"network","architecture":"x86"}`,
+			want: &provider.Hardware{Source: "api", Arch: "amd64", CPU: provider.CPU{Cores: 1, Type: "shared"}, Memory: 512 << 20,
+				Disks: []provider.Disk{{Size: 20e9}}, Description: []string{"CX11 Network"}},
+		},
+		{
+			name: "unknown architecture, no description",
+			typ:  `{"name":"zz1","cores":1,"memory":1,"disk":10,"cpu_type":"shared","architecture":"riscv"}`,
+			want: &provider.Hardware{Source: "api", CPU: provider.CPU{Cores: 1, Type: "shared"}, Memory: 1 << 30,
+				Disks: []provider.Disk{{Size: 10e9, Type: "nvme"}}},
+		},
+		{name: "a type that says nothing", typ: `{"name":"cx22"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var st ServerType
+			if err := json.Unmarshal([]byte(c.typ), &st); err != nil {
+				t.Fatal(err)
+			}
+			hw, err := hardware(st, c.primaryDisk)
+			if c.want == nil {
+				if !errors.Is(err, provider.ErrHardwareUnknown) {
+					t.Fatalf("got %+v, %v; want ErrHardwareUnknown", hw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(hw, c.want) {
+				t.Errorf("\n got %+v\nwant %+v", hw, c.want)
+			}
+		})
+	}
+}
+
+// hasCapability reports whether a provider or a type names the capability.
+func hasCapability(v any, c provider.Capability) bool {
+	var caps []provider.Capability
+	switch x := v.(type) {
+	case provider.Provider:
+		caps = x.Capabilities()
+	case provider.Type:
+		caps = x.Capabilities
+	}
+	for _, have := range caps {
+		if have == c {
+			return true
+		}
+	}
+	return false
+}
+
 // TestDescribeGone: asked for a server it no longer has, the API answers
 // 404, which tells ump that the server is gone (provider.IsNotFound);
 // another failure does not.
