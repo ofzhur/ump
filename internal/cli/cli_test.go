@@ -67,6 +67,9 @@ var fakePower = struct {
 	actions []string
 	rescue  map[string]bool
 	keys    []string
+	// rebootErr, when set, is what Reboot returns after it recorded
+	// the reboot (an action the provider accepted, say)
+	rebootErr error
 }{rescue: map[string]bool{}}
 
 func (f *fakeProvider) PowerState(ctx context.Context, m provider.Machine) (provider.PowerState, error) {
@@ -78,7 +81,7 @@ func (f *fakeProvider) Reboot(ctx context.Context, m provider.Machine, mode prov
 		return &provider.APIError{Provider: "fake", Status: 423, Code: "locked", Message: "server is locked"}
 	}
 	fakePower.actions = append(fakePower.actions, "reboot:"+string(mode))
-	return nil
+	return fakePower.rebootErr
 }
 
 func (f *fakeProvider) PowerOn(ctx context.Context, m provider.Machine) error {
@@ -2194,6 +2197,7 @@ func resetFakePower() {
 	fakePower.actions = nil
 	fakePower.rescue = map[string]bool{}
 	fakePower.keys = nil
+	fakePower.rebootErr = nil
 }
 
 func TestPowerCommands(t *testing.T) {

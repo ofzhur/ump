@@ -179,8 +179,8 @@ func TestDescribe(t *testing.T) {
 	}
 	want := map[string]any{
 		"Server/backup_window": "22-02", "Server/placement_group": nil, "Server/volumes": []string{"11", "12"},
-		"Server/primary_disk": provider.Bytes(40 << 30),
-		"Type/memory":         provider.Bytes(4 << 30), "Type/cores": 2, "Type/cpu_type": "shared",
+		"Server/primary_disk": provider.DecimalBytes(40_000_000_000), "Type/disk": provider.DecimalBytes(40_000_000_000),
+		"Type/memory": provider.Bytes(4 << 30), "Type/cores": 2, "Type/cpu_type": "shared",
 		"Image/name": "Debian 12", "Image/os_version": "12", "Image/iso": nil,
 		"Location/location": "fsn1", "Location/datacenter": "fsn1-dc14", "Location/city": "Falkenstein", "Location/network_zone": "eu-central",
 		"Network/ipv4_dns_ptr": "edge-01.example.net", "Network/ipv6_dns_ptr": []string{"2001:db8:c0ff:ee1::1 edge-01.example.net"},
@@ -193,6 +193,14 @@ func TestDescribe(t *testing.T) {
 		if got := field(d, path); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s: got %#v (%T), want %#v", path, got, got, w)
 		}
+	}
+	// disks print as they are sold, 1000-based, like Hardware's; memory
+	// 1024-based
+	if got := fmt.Sprint(field(d, "Server/primary_disk")); got != "40 GB" {
+		t.Errorf("primary disk prints %q", got)
+	}
+	if got := fmt.Sprint(field(d, "Type/memory")); got != "4 GB" {
+		t.Errorf("memory prints %q", got)
 	}
 	if _, err := p.(provider.Describer).Describe(context.Background(), provider.Machine{ID: "x"}); err == nil {
 		t.Error("non-numeric ID accepted")
@@ -612,5 +620,101 @@ func TestDescribeGone(t *testing.T) {
 	status = http.StatusInternalServerError
 	if _, err := p.(provider.Describer).Describe(context.Background(), m); err == nil || provider.IsNotFound(err) {
 		t.Errorf("500: %v", err)
+	}
+}
+
+// TestActionAcceptedThenWaitFails: once Hetzner accepted an action, a
+// failure while waiting for it (here the rate limit) is no refusal: the
+// error is an AcceptedError that does not unwrap to the API error, so a
+// caller that sends refused requests again does not reboot twice. A
+// refusal of the action itself stays the API error.
+func TestActionAcceptedThenWaitFails(t *testing.T) {
+	old := actionPoll
+	actionPoll = time.Millisecond
+	t.Cleanup(func() { actionPoll = old })
+	posts := map[string]int{}
+	refuse := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/servers/42/actions/"):
+			action := strings.TrimPrefix(r.URL.Path, "/servers/42/actions/")
+			posts[action]++
+			if refuse[action] {
+				w.WriteHeader(http.StatusTooManyRequests)
+				w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"limit of 3600 requests per hour reached"}}`))
+				return
+			}
+			status := "running"
+			if action == "poweroff" {
+				status = "success"
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"action":{"id":900,"command":"%s","status":"%s","progress":0}}`, action, status)
+		case r.Method == http.MethodGet && r.URL.Path == "/servers/actions/900":
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"limit of 3600 requests per hour reached"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	pw := p.(provider.Power)
+	m := provider.Machine{ID: "42"}
+	ctx := context.Background()
+
+	checkAccepted := func(what string, err error, action, step string) {
+		t.Helper()
+		var accepted *provider.AcceptedError
+		var apiErr *provider.APIError
+		switch {
+		case !errors.Is(err, provider.ErrActionAccepted) || !errors.As(err, &accepted):
+			t.Errorf("%s: %v; want an AcceptedError", what, err)
+		case accepted.Action != action || accepted.Step != step:
+			t.Errorf("%s: action %q, step %q", what, accepted.Action, accepted.Step)
+		case errors.As(err, &apiErr):
+			t.Errorf("%s: the accepted action's error unwraps to %v", what, apiErr)
+		case !errors.As(accepted.Err, &apiErr) || apiErr.Status != http.StatusTooManyRequests:
+			t.Errorf("%s: the waiting error is %v", what, accepted.Err)
+		}
+	}
+
+	err := pw.Reboot(ctx, m, provider.RebootSoft)
+	checkAccepted("reboot", err, "reboot", "")
+	if want := "hetzner-cloud: action reboot was accepted, but waiting for it to finish failed: rate limit exceeded (rate_limit_exceeded, HTTP 429)"; err == nil || err.Error() != want {
+		t.Errorf("reboot: %v\nwant %s", err, want)
+	}
+	checkAccepted("reset", pw.Reboot(ctx, m, provider.RebootHard), "reset", "")
+	checkAccepted("power on", pw.PowerOn(ctx, m), "poweron", "")
+	checkAccepted("shutdown", pw.PowerOff(ctx, m, false), "shutdown", "")
+	// a power cycle whose poweroff went through and whose poweron Hetzner
+	// refused is accepted as well: the server is off now
+	refuse["poweron"] = true
+	checkAccepted("power cycle", pw.Reboot(ctx, m, provider.RebootPowerCycle), "poweroff", "switching the power on again")
+
+	// a refused action is the API's refusal
+	refuse["reboot"] = true
+	err = pw.Reboot(ctx, m, provider.RebootSoft)
+	var apiErr *provider.APIError
+	if errors.Is(err, provider.ErrActionAccepted) || !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests {
+		t.Errorf("refused reboot: %v", err)
+	}
+	if posts["reboot"] != 2 || posts["reset"] != 1 || posts["poweron"] != 2 || posts["shutdown"] != 1 || posts["poweroff"] != 1 {
+		t.Errorf("actions sent: %v", posts)
+	}
+
+	// the context's end while waiting: accepted, and the action is not sent again
+	refuse["reboot"] = false
+	actionPoll = time.Hour
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	err = pw.Reboot(cctx, m, provider.RebootSoft)
+	var accepted *provider.AcceptedError
+	if !errors.As(err, &accepted) || !errors.Is(accepted.Err, context.DeadlineExceeded) {
+		t.Errorf("reboot cut short: %v", err)
+	}
+	if posts["reboot"] != 3 {
+		t.Errorf("reboots sent: %d", posts["reboot"])
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ofzhur/ump/pkg/provider"
 	_ "github.com/ofzhur/ump/pkg/provider/all"
@@ -217,5 +218,45 @@ func TestHardwareUnknownThroughFacade(t *testing.T) {
 	}
 	if _, err := hr.Hardware(context.Background(), provider.Machine{ID: "322", Product: "Server Auction"}); !errors.Is(err, provider.ErrHardwareUnknown) {
 		t.Errorf("auction server: %v; want ErrHardwareUnknown", err)
+	}
+}
+
+// TestAcceptedThroughFacade: Hetzner Cloud accepted the reboot, and the
+// caller stopped waiting for it; the error says so (ErrActionAccepted,
+// *AcceptedError) and is no *APIError, so it is not taken for a refusal.
+func TestAcceptedThroughFacade(t *testing.T) {
+	reboots := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/servers/42/actions/reboot":
+			reboots++
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"action":{"id":900,"command":"reboot_server","status":"running","progress":0}}`)
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":{"code":"rate_limit_exceeded","message":"limit reached"}}`)
+		}
+	}))
+	defer api.Close()
+	p, err := provider.Build("hetzner-cloud", "main", map[string]string{"token": "tok", "url": api.URL}, provider.Options{HTTPClient: api.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err = p.(provider.Power).Reboot(ctx, provider.Machine{ID: "42"}, provider.RebootSoft)
+	var accepted *provider.AcceptedError
+	var apiErr *provider.APIError
+	if !errors.Is(err, provider.ErrActionAccepted) || !errors.As(err, &accepted) || accepted.Action != "reboot" || errors.As(err, &apiErr) {
+		t.Errorf("reboot: %v", err)
+	}
+	if reboots != 1 {
+		t.Errorf("%d reboots sent", reboots)
+	}
+}
+
+func TestDecimalBytesThroughFacade(t *testing.T) {
+	if got := fmt.Sprint(provider.DecimalBytes(40_000_000_000)); got != "40 GB" {
+		t.Errorf("DecimalBytes prints %q", got)
 	}
 }

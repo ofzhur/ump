@@ -24,8 +24,8 @@ import (
 
 - **The machine model:** `Machine` (provider, account, ID, name, kind,
   architecture, addresses, location, product, status, labels, price),
-  `Kind`, `Price`, and `Bytes`, a size in bytes that prints
-  human-readable.
+  `Kind`, `Price`, and `Bytes` and `DecimalBytes`, sizes in bytes that
+  print human-readable, 1024-based and 1000-based.
 - **The provider types and the registry:** `Types`, `TypeNames`,
   `Lookup` and `Build`. A `Type` names its kind, its capabilities and
   its settings (`Fields`).
@@ -34,7 +34,8 @@ import (
   `Power`, `Rescue` and `HardwareReporter` (see
   [below](#capabilities)).
 - **Errors:** `APIError`, `IsNotFound`, `ErrHardwareUnknown`,
-  `FieldError` and `UnknownTypeError` (see [errors](#errors)).
+  `AcceptedError`, `ErrActionAccepted`, `FieldError` and
+  `UnknownTypeError` (see [errors](#errors)).
 
 What the CLI does around the providers is not in the library: the
 configuration file and its secret references, the home and its state,
@@ -127,6 +128,55 @@ methods that change something (`Rename`, `SetPTR`, `Reboot`, `PowerOn`,
 asks no questions, so a program that needs a confirmation asks for it
 before the call.
 
+### Actions the provider accepted
+
+Some providers run an action in the background and ump follows it to
+the end: `hetzner-cloud` sends the action (`POST
+/servers/{id}/actions/reboot`) and asks how it goes (`GET
+/servers/actions/{id}`) until it is done, `digitalocean` the same. When
+the provider accepted the action but asking how it goes failed (the
+rate limit, a network error, the context's end), the action may still
+run or may have done its work. Such an error is an `*AcceptedError`,
+not the `*APIError` of the failed request:
+
+```go
+err := pw.Reboot(ctx, m, provider.RebootHard)
+var apiErr *provider.APIError
+switch {
+case errors.Is(err, provider.ErrActionAccepted):
+	// the reboot went out: do not send it again, look at the machine
+case errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests:
+	// refused for the rate limit: nothing happened, try again later
+case err != nil:
+	return err
+}
+```
+
+An `*AcceptedError` holds the `Action` the provider accepted, the
+`Step` that failed after (empty: waiting for the action to finish) and
+that failure in `Err`. It does not unwrap to `Err`, so `errors.As` finds
+no `*APIError` in it: a program that sends a request again after a rate
+limit does not reboot a machine twice. Only the context's end stays
+visible: when it cut the waiting short, `errors.Is` finds
+`context.Canceled` or `context.DeadlineExceeded` as well. The error
+reads `hetzner-cloud: action reboot was accepted, but waiting for it to
+finish failed: rate limit exceeded (rate_limit_exceeded, HTTP 429)`.
+
+A call of several steps is accepted once its first action went
+through: `hetzner-cloud`'s power cycle is a `poweroff` and a `poweron`,
+and when the `poweron` fails the server is off. `hetzner-robot` runs a
+reset when it answers the request (`POST /reset/{number}` has nothing
+to follow), so an error of a reboot, a start or a stop there is a
+refusal and nothing was done; only its power cycle, a long press of the
+power button, a wait until the server is off and a short press, fails
+with an `*AcceptedError` after the long press. `Rename` is a single
+request on both Hetzner types. A request that got no answer at all (an
+`*APIError` with `Status` 0) leaves open whether the provider took it,
+on every type. `EnableRescue` on `hetzner-cloud` returns the rescue
+system's password only when the action finished: after an
+`*AcceptedError` the rescue system may be armed with a password the
+caller did not get.
+
 ## Hardware
 
 `HardwareReporter.Hardware` says what hardware a machine has as its
@@ -172,13 +222,15 @@ each is sold by:
   measurement; the block device the system sees can be a little
   larger.
 
-The sections of `Describe` are not held to this rule: those of
-`hetzner-cloud` (Server, Type) take the API's disk GB as 2^30 bytes,
-like its memory, so a 40 GB disk is 40 × 2^30 bytes there and
-40 × 10^9 in `Hardware`.
-
 `Bytes` prints in 1024-based units, which suits memory (`64 GB`); a
 `Disk` prints as it is sold (`512 GB nvme`).
+
+The sections of `Describe` follow the same rule for `hetzner-cloud`:
+its disks (`primary_disk` in Server, `disk` in Type) are
+`DecimalBytes`, 40 × 10^9 bytes for a 40 GB disk as in `Hardware`,
+which print 1000-based (`40 GB`) and are a plain number in JSON; its
+memory is `Bytes`. The other types' sections still give their API's
+disk sizes 1024-based, as `Bytes`.
 
 Per provider:
 
@@ -222,6 +274,11 @@ The other types do not report hardware yet.
   a `Message`. `IsNotFound` reports whether it is the API's 404, the
   answer that the provider has no such thing: asked for a machine by its
   ID, the machine is gone.
+- **`*AcceptedError`** comes from a call whose action the provider
+  accepted when what came after failed: waiting for the action, or a
+  later step of the call. It matches **`ErrActionAccepted`** with
+  `errors.Is` and does not unwrap to the failure, which is in its `Err`.
+  See [actions the provider accepted](#actions-the-provider-accepted).
 - **`ErrHardwareUnknown`** comes from `Hardware` when the provider does
   not say what hardware the machine has. The error returned wraps it
   with the reason (the catalog does not list the product or names no

@@ -108,11 +108,23 @@ func TestIsNotFound(t *testing.T) {
 	}
 }
 
+// registerForTest registers a type for the length of a test, so that the
+// test can run again in the same process (go test -count=2).
+func registerForTest(t *testing.T, typ Type) {
+	t.Helper()
+	Register(typ)
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		delete(registry, typ.Name)
+	})
+}
+
 func TestRegistry(t *testing.T) {
 	typ := Type{Name: "registry-test", New: func(account string, s map[string]string, _ Options) (Provider, error) {
 		return nil, errors.New("built " + account + " with " + s["k"])
 	}, Fields: []Field{{Key: "k", Required: true}}}
-	Register(typ)
+	registerForTest(t, typ)
 	if _, ok := Lookup("registry-test"); !ok {
 		t.Fatal("type not found after Register")
 	}
@@ -135,8 +147,8 @@ func TestRegistry(t *testing.T) {
 }
 
 func TestHomeListed(t *testing.T) {
-	Register(Type{Name: "home-listed-test", HomeListed: true, New: func(string, map[string]string, Options) (Provider, error) { return nil, nil }})
-	Register(Type{Name: "api-listed-test", New: func(string, map[string]string, Options) (Provider, error) { return nil, nil }})
+	registerForTest(t, Type{Name: "home-listed-test", HomeListed: true, New: func(string, map[string]string, Options) (Provider, error) { return nil, nil }})
+	registerForTest(t, Type{Name: "api-listed-test", New: func(string, map[string]string, Options) (Provider, error) { return nil, nil }})
 	for name, want := range map[string]bool{"home-listed-test": true, "api-listed-test": false, "nope": false} {
 		if got := HomeListed(name); got != want {
 			t.Errorf("HomeListed(%q) = %v", name, got)

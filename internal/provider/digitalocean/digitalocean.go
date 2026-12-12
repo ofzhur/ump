@@ -396,7 +396,11 @@ func (c *Client) GetDroplet(ctx context.Context, id int64) (*Droplet, error) {
 	return &raw.Droplet, nil
 }
 
-// WaitAction polls an action until it completed or errored.
+// WaitAction polls an action until it completed or errored. The action
+// is one DigitalOcean accepted: a failure to poll it, the context's end
+// and the action still running after a while are a
+// *provider.AcceptedError; the action's own failure is an
+// *provider.APIError.
 func (c *Client) WaitAction(ctx context.Context, a Action) error {
 	return c.waitAction(ctx, a, actionWait)
 }
@@ -405,18 +409,18 @@ func (c *Client) waitAction(ctx context.Context, a Action, limit time.Duration) 
 	deadline := time.Now().Add(limit)
 	for a.Status == "in-progress" {
 		if time.Now().After(deadline) {
-			return &provider.APIError{Provider: TypeName, Message: fmt.Sprintf("action %s still in progress after %s", a.Type, limit)}
+			return provider.Accepted(TypeName, a.Type, "", &provider.APIError{Provider: TypeName, Message: fmt.Sprintf("action %s still in progress after %s", a.Type, limit)})
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return provider.Accepted(TypeName, a.Type, "", ctx.Err())
 		case <-time.After(actionPoll):
 		}
 		var raw struct {
 			Action Action `json:"action"`
 		}
 		if err := c.do(ctx, http.MethodGet, "/actions/"+strconv.FormatInt(a.ID, 10), nil, &raw); err != nil {
-			return err
+			return provider.Accepted(TypeName, a.Type, "", err)
 		}
 		a = raw.Action
 	}

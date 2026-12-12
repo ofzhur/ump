@@ -38,8 +38,11 @@ type (
 	Price = iprov.Price
 	// Private is a machine's address in one of ump's private networks.
 	Private = iprov.Private
-	// Bytes is a size in bytes that prints human-readable.
+	// Bytes is a size in bytes that prints human-readable, 1024-based.
 	Bytes = iprov.Bytes
+	// DecimalBytes is a size in bytes that prints 1000-based, as disks
+	// are sold.
+	DecimalBytes = iprov.DecimalBytes
 )
 
 // Kinds of machines.
@@ -169,6 +172,13 @@ const (
 // reason: test for it with errors.Is.
 var ErrHardwareUnknown = iprov.ErrHardwareUnknown
 
+// ErrActionAccepted is matched (errors.Is) by the error of a call whose
+// action the provider accepted when what came after failed, such as
+// waiting for the action to finish: the action may have run, so it is
+// not to be sent again as if it had been refused. The error is an
+// *AcceptedError.
+var ErrActionAccepted = iprov.ErrActionAccepted
+
 // Errors.
 type (
 	// APIError is a provider API's refusal or failure.
@@ -177,6 +187,12 @@ type (
 	FieldError = iprov.FieldError
 	// UnknownTypeError is returned for a provider type not registered.
 	UnknownTypeError = iprov.UnknownTypeError
+	// AcceptedError is returned when the provider accepted an action
+	// (a reboot, a reset, a power change) but what came after failed:
+	// waiting for it to finish, or a later step of the call. It does not
+	// unwrap to that error, so a rate limit while waiting is not taken
+	// for a refusal.
+	AcceptedError = iprov.AcceptedError
 )
 
 // IsNotFound reports whether err is the provider's answer that it has no

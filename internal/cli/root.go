@@ -276,7 +276,12 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return exitOK
 	}
 	if errors.Is(err, context.Canceled) {
-		fmt.Fprintln(a.stderr, "ump: interrupted")
+		if errors.Is(err, provider.ErrActionAccepted) {
+			// the action went out before the interruption: say which
+			fmt.Fprintf(a.stderr, "ump: interrupted: %v\n", err)
+		} else {
+			fmt.Fprintln(a.stderr, "ump: interrupted")
+		}
 		return exitAborted
 	}
 	var silent exitCode
@@ -444,7 +449,7 @@ func exitCodeFor(err error) int {
 		return ee.code
 	}
 	var apiErr *provider.APIError
-	if errors.As(err, &apiErr) {
+	if errors.As(err, &apiErr) || errors.Is(err, provider.ErrActionAccepted) {
 		return exitProvider
 	}
 	msg := err.Error()

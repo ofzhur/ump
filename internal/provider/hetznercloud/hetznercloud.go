@@ -123,7 +123,9 @@ func (p *Provider) PowerState(ctx context.Context, m provider.Machine) (provider
 }
 
 // Reboot implements provider.Power with the reboot (ACPI), reset or
-// poweroff+poweron actions; it returns when the action completed.
+// poweroff+poweron actions; it returns when the action completed. Once
+// Hetzner accepted an action, a failure after (waiting for it, or the
+// poweron of a power cycle) is a *provider.AcceptedError.
 func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider.RebootMode) error {
 	id, err := p.serverID(m)
 	if err != nil {
@@ -136,7 +138,7 @@ func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider
 		if err := p.client.RunServerAction(ctx, id, "poweroff"); err != nil {
 			return err
 		}
-		return p.client.RunServerAction(ctx, id, "poweron")
+		return provider.Accepted(TypeName, "poweroff", "switching the power on again", p.client.RunServerAction(ctx, id, "poweron"))
 	}
 	return p.client.RunServerAction(ctx, id, "reset")
 }
@@ -277,7 +279,9 @@ func (p *Provider) Rename(ctx context.Context, m provider.Machine, name string) 
 	return p.machine(*s), nil
 }
 
-// Describe implements provider.Describer from GET /servers/{id}.
+// Describe implements provider.Describer from GET /servers/{id}. Memory
+// GB are 1024-based (provider.Bytes), disk GB 1000-based
+// (provider.DecimalBytes), as in Hardware.
 func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.Details, error) {
 	id, err := strconv.ParseInt(m.ID, 10, 64)
 	if err != nil {
@@ -299,11 +303,11 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 	}
 	server.Add("created", s.Created).Add("locked", s.Locked).Add("rescue_enabled", s.RescueEnabled).
 		Add("backup_window", backup).Add("placement_group", placement).Add("volumes", ids(s.Volumes)).
-		Add("primary_disk", provider.Bytes(s.PrimaryDiskSize)<<30)
+		Add("primary_disk", provider.DecimalBytes(s.PrimaryDiskSize)*1_000_000_000)
 
 	typ := provider.Section{Name: "Type"}
 	typ.Add("name", s.ServerType.Name).Add("description", s.ServerType.Description).Add("cores", s.ServerType.Cores).
-		Add("memory", provider.Bytes(s.ServerType.Memory*float64(1<<30))).Add("disk", provider.Bytes(s.ServerType.Disk)<<30).
+		Add("memory", provider.Bytes(s.ServerType.Memory*float64(1<<30))).Add("disk", provider.DecimalBytes(s.ServerType.Disk)*1_000_000_000).
 		Add("cpu_type", s.ServerType.CPUType).Add("architecture", s.ServerType.Architecture)
 
 	image := provider.Section{Name: "Image"}
@@ -687,6 +691,10 @@ type SSHKey struct {
 }
 
 // RunServerAction starts a server action without body and waits for it.
+// A refusal of the action is an *provider.APIError; once Hetzner accepted
+// it, a failure to wait for it (a rate limit or a network error while
+// polling, the context's end) is a *provider.AcceptedError, and the
+// action's own failure an *provider.APIError again.
 func (c *Client) RunServerAction(ctx context.Context, id int64, name string) error {
 	var raw struct {
 		Action Action `json:"action"`
@@ -694,22 +702,32 @@ func (c *Client) RunServerAction(ctx context.Context, id int64, name string) err
 	if err := c.do(ctx, http.MethodPost, "/servers/"+strconv.FormatInt(id, 10)+"/actions/"+name, struct{}{}, &raw); err != nil {
 		return err
 	}
-	return c.WaitAction(ctx, raw.Action)
+	return c.waitAction(ctx, name, raw.Action)
 }
 
-// WaitAction polls an action until it succeeded or failed.
+// WaitAction polls an action until it succeeded or failed. The action
+// is one Hetzner accepted: a failure to poll it, or the context's end, is
+// a *provider.AcceptedError.
 func (c *Client) WaitAction(ctx context.Context, a Action) error {
+	return c.waitAction(ctx, a.Command, a)
+}
+
+// waitAction is WaitAction for an action started as name.
+func (c *Client) waitAction(ctx context.Context, name string, a Action) error {
+	if name == "" {
+		name = strconv.FormatInt(a.ID, 10)
+	}
 	for a.Status == "running" {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return provider.Accepted(TypeName, name, "", ctx.Err())
 		case <-time.After(actionPoll):
 		}
 		var raw struct {
 			Action Action `json:"action"`
 		}
 		if err := c.get(ctx, "/servers/actions/"+strconv.FormatInt(a.ID, 10), &raw); err != nil {
-			return err
+			return provider.Accepted(TypeName, name, "", err)
 		}
 		a = raw.Action
 	}
@@ -744,7 +762,7 @@ func (c *Client) EnableRescue(ctx context.Context, id int64, keyIDs []int64) (st
 	if err := c.do(ctx, http.MethodPost, "/servers/"+strconv.FormatInt(id, 10)+"/actions/enable_rescue", body, &raw); err != nil {
 		return "", err
 	}
-	if err := c.WaitAction(ctx, raw.Action); err != nil {
+	if err := c.waitAction(ctx, "enable_rescue", raw.Action); err != nil {
 		return "", err
 	}
 	return raw.RootPassword, nil

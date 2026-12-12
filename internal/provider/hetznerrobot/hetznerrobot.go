@@ -176,6 +176,11 @@ func powerState(operatingStatus string) provider.PowerState {
 // nothing on a server that is switched off, so one that is off is
 // switched on instead. A power cycle is a long press of the power button,
 // a wait until the server is off, and a short press.
+//
+// Robot runs a reset when it answers the request (POST /reset has no job
+// to wait for), so an error of one reset is a refusal: nothing was done.
+// The power cycle's steps after the long press, which Robot carried out,
+// fail with a *provider.AcceptedError.
 func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider.RebootMode) error {
 	n, err := p.number(m)
 	if err != nil {
@@ -196,9 +201,9 @@ func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider
 			return err
 		}
 		if err := p.waitPower(ctx, n, provider.PowerOff); err != nil {
-			return err
+			return provider.Accepted(TypeName, "reset power_long", "waiting for the server to switch off", err)
 		}
-		return p.client.Reset(ctx, n, "power")
+		return provider.Accepted(TypeName, "reset power_long", "switching the server on again", p.client.Reset(ctx, n, "power"))
 	}
 	return p.client.Reset(ctx, n, "hw")
 }
