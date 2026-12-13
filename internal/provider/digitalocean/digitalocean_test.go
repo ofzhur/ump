@@ -212,3 +212,37 @@ func TestDescribeGone(t *testing.T) {
 		t.Errorf("500: %v", err)
 	}
 }
+
+// TestActionAcceptedThenWaitFails: a failure while polling an action
+// DigitalOcean accepted is an AcceptedError, not the API's refusal.
+func TestActionAcceptedThenWaitFails(t *testing.T) {
+	old := actionPoll
+	actionPoll = 0
+	t.Cleanup(func() { actionPoll = old })
+	posts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/droplets/101/actions":
+			posts++
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"action":{"id":9,"status":"in-progress","type":"reboot"}}`))
+		case r.URL.Path == "/actions/9":
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(`{"id":"too_many_requests","message":"API Rate limit exceeded."}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("do", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	err := p.(provider.Power).Reboot(context.Background(), provider.Machine{ID: "101"}, provider.RebootSoft)
+	var accepted *provider.AcceptedError
+	var apiErr *provider.APIError
+	if !errors.As(err, &accepted) || accepted.Action != "reboot" || errors.As(err, &apiErr) || posts != 1 {
+		t.Errorf("reboot: %v, %d sent", err, posts)
+	}
+	if !errors.As(accepted.Err, &apiErr) || apiErr.Status != http.StatusTooManyRequests {
+		t.Errorf("waiting error: %v", accepted.Err)
+	}
+}

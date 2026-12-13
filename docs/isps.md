@@ -58,9 +58,21 @@ real server of any provider has been installed with FreeBSD yet.
   minute or more after every boot) and downloads fail meanwhile. An
   input rule `udp`, source port `53`, `accept` (or Hetzner's template
   rule for UDP to ports 32768-65535) lets them in.
+- Hardware: from Robot's product catalog, the description of the
+  server's product (`AMD Ryzen 5 3600 Hexa-Core`, `64 GB DDR4 RAM`, `2 x
+  512 GB NVMe SSD`) read for the CPU model and cores, the memory and a
+  disk per drive; `arm64` for the RX line (Ampere), else `amd64`. The
+  catalog is asked for at most once in six hours per account in a
+  process (Robot's limit is 200 requests an hour), and a refusal of it
+  is kept as long; when Robot fails for now, the catalog fetched before
+  still serves, and Robot is asked again after a minute. A server bought
+  at the server auction, or a product no longer sold, is not in the
+  catalog and has no hardware, nor has a product whose description
+  names none; neither has a drive added to a server after it was
+  ordered. See [the provider library](library.md#hardware).
 - `ump server show` adds the contract (product, traffic, paid until,
-  cancellation), addresses, features, power state and reset types, and
-  the rescue state.
+  cancellation), the hardware, addresses, features, power state and
+  reset types, and the rescue state.
 
 ## Hetzner Cloud (`hetzner-cloud`)
 
@@ -73,6 +85,10 @@ real server of any provider has been installed with FreeBSD yet.
 - Power: soft reboot, hard reset, power cycle, start and stop all exist.
 - Reverse DNS works for the IPv4 and for single addresses inside the
   IPv6 /64; deleting an entry restores Hetzner's default name.
+- Hardware: the server type's vCPUs (shared or dedicated), memory and
+  architecture, and the server's local disk, an NVMe SSD, at the size
+  of its primary disk; Hetzner names no CPU model. See [the provider
+  library](library.md#hardware).
 - `ump server show` adds the server type, image, location, networks
   (PTR records, floating IPs, private networks, cloud firewalls), traffic
   and protection.

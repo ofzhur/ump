@@ -38,9 +38,11 @@ Hetzner Cloud, OVHcloud, DigitalOcean, Linode, Vultr ([ISPs](isps.md)
 says what each does). An **account** is one set of credentials for one
 provider, under a name of your choice (`ump config isp`); several
 accounts of the same type are fine. Each provider type declares its
-**capabilities** (inventory, describe, rename, rdns, power, rescue), and
-a command that needs one the provider lacks says so instead of failing
-half-way. See [provider accounts](providers.md).
+**capabilities** (inventory, describe, rename, rdns, power, rescue,
+hardware), and a command that needs one the provider lacks says so
+instead of failing half-way. See [provider accounts](providers.md). The
+providers are a Go library for other programs as well: see [the
+provider library](library.md).
 
 ## The rescue system
 

@@ -74,10 +74,13 @@ reinstalls them and sets their reverse DNS:
 
 Several accounts per provider are fine. [ISPs](docs/isps.md) says
 what each does in detail, [provider accounts](docs/providers.md) how to
-set them up. Machines without a provider, your own or on an ISP's
-private network, boot UMP's rescue system over the network from `ump
-pxe serve`, the PXE server of their site, to which the site's DHCP
-server points them ([PXE serving](docs/pxe.md)).
+set them up. The providers are a Go library too, for programs that list
+and control servers without the CLI, with the hardware the Hetzner APIs
+state ([provider library](docs/library.md)). Machines without a
+provider, your own or on an ISP's private network, boot UMP's rescue
+system over the network from `ump pxe serve`, the PXE server of their
+site, to which the site's DHCP server points them ([PXE
+serving](docs/pxe.md)).
 
 **Operating systems.** Server systems out of the box, the same on every
 machine, for amd64 and arm64, booting from UEFI and, on amd64, BIOS:
@@ -223,6 +226,7 @@ own](images/rescue/README.md#your-own-storage).
 | [Troubleshooting](docs/troubleshooting.md) | when the rescue system does not answer or the installed system does not boot: getting a server back, finding out without a console, a case study, contributing fixes |
 | [Installer](install/README.md) | what runs in the rescue system: disks, md and LVM, the system, users, userdata, firewall, the boot loader |
 | [Published profiles](profiles/README.md) | the directory the published profiles, layouts, firewalls, networks, users and userdata come from |
+| [Provider library](docs/library.md) | ump's providers as a Go library (`pkg/provider`) for other programs: building a provider from settings, listing, capabilities by type assertion, hardware facts and their units, errors, stability |
 | [Roadmap](docs/roadmap.md) | what is there, what comes next, open questions |
 | [Skill](docs/skill.md) | operating a fleet and its Ansible repository with an AI agent: the skill for today's commands in [skills/ump](skills/ump/SKILL.md), and the design outline of what it grows into |
 

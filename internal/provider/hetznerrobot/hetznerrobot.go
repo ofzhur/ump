@@ -60,7 +60,7 @@ var Type = provider.Type{
 	New: newProvider,
 }
 
-var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue}
+var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue, provider.CapHardware}
 
 // RescueOS is the rescue system Robot boots.
 const RescueOS = "linux"
@@ -78,6 +78,8 @@ type Provider struct {
 	servers map[int]Server // from the last listing, so PTRs needs no second lookup
 	rdns    []RDNS         // the account's entries, fetched once per process
 	rdnsOK  bool
+
+	catalog catalogCache // the product catalog, for Hardware
 }
 
 func newProvider(account string, settings map[string]string, opts provider.Options) (provider.Provider, error) {
@@ -174,6 +176,11 @@ func powerState(operatingStatus string) provider.PowerState {
 // nothing on a server that is switched off, so one that is off is
 // switched on instead. A power cycle is a long press of the power button,
 // a wait until the server is off, and a short press.
+//
+// Robot runs a reset when it answers the request (POST /reset has no job
+// to wait for), so an error of one reset is a refusal: nothing was done.
+// The power cycle's steps after the long press, which Robot carried out,
+// fail with a *provider.AcceptedError.
 func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider.RebootMode) error {
 	n, err := p.number(m)
 	if err != nil {
@@ -194,9 +201,9 @@ func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider
 			return err
 		}
 		if err := p.waitPower(ctx, n, provider.PowerOff); err != nil {
-			return err
+			return provider.Accepted(TypeName, "reset power_long", "waiting for the server to switch off", err)
 		}
-		return p.client.Reset(ctx, n, "power")
+		return provider.Accepted(TypeName, "reset power_long", "switching the server on again", p.client.Reset(ctx, n, "power"))
 	}
 	return p.client.Reset(ctx, n, "hw")
 }
@@ -457,9 +464,11 @@ func (p *Provider) Rename(ctx context.Context, m provider.Machine, name string) 
 	return p.machine(s.Server), nil
 }
 
-// Describe implements provider.Describer: the server's contract, its
-// addresses and features, and when the server supports them its power
-// state (GET /reset) and rescue system state (GET /boot/rescue).
+// Describe implements provider.Describer: the server's contract, the
+// hardware of its product where the product catalog describes it (see
+// Hardware), its addresses and features, and when the server supports
+// them its power state (GET /reset) and rescue system state (GET
+// /boot/rescue).
 func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.Details, error) {
 	number, err := strconv.Atoi(m.ID)
 	if err != nil {
@@ -479,6 +488,15 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 		storagebox = *s.LinkedStoragebox
 	}
 	contract.Add("linked_storagebox", storagebox)
+	d.Sections = append(d.Sections, contract)
+
+	// a product the catalog does not describe (an auction server) has no
+	// hardware section
+	if hw, err := p.hardware(ctx, s.Product); err == nil {
+		d.Sections = append(d.Sections, hardwareSection(hw))
+	} else if !errors.Is(err, provider.ErrHardwareUnknown) {
+		d.Sections = append(d.Sections, provider.ErrorSection("Hardware", err))
+	}
 
 	extra, subnets := []string{}, []string{}
 	for _, ip := range s.IP {
@@ -495,7 +513,7 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 	features := provider.Section{Name: "Features"}
 	features.Add("reset", s.Reset).Add("rescue", s.Rescue).Add("vnc", s.VNC).Add("windows", s.Windows).
 		Add("plesk", s.Plesk).Add("cpanel", s.CPanel).Add("wol", s.WOL).Add("hot_swap", s.HotSwap)
-	d.Sections = append(d.Sections, contract, addresses, features)
+	d.Sections = append(d.Sections, addresses, features)
 
 	if r, err := p.client.GetReset(ctx, number); err == nil {
 		power := provider.Section{Name: "Power"}

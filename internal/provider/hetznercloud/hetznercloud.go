@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -55,7 +56,7 @@ var Type = provider.Type{
 	New: newProvider,
 }
 
-var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue}
+var capabilities = []provider.Capability{provider.CapInventory, provider.CapDescribe, provider.CapRename, provider.CapReverseDNS, provider.CapPower, provider.CapRescue, provider.CapHardware}
 
 // RescueType is the rescue system Hetzner Cloud boots.
 const RescueType = "linux64"
@@ -122,7 +123,9 @@ func (p *Provider) PowerState(ctx context.Context, m provider.Machine) (provider
 }
 
 // Reboot implements provider.Power with the reboot (ACPI), reset or
-// poweroff+poweron actions; it returns when the action completed.
+// poweroff+poweron actions; it returns when the action completed. Once
+// Hetzner accepted an action, a failure after (waiting for it, or the
+// poweron of a power cycle) is a *provider.AcceptedError.
 func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider.RebootMode) error {
 	id, err := p.serverID(m)
 	if err != nil {
@@ -135,7 +138,7 @@ func (p *Provider) Reboot(ctx context.Context, m provider.Machine, mode provider
 		if err := p.client.RunServerAction(ctx, id, "poweroff"); err != nil {
 			return err
 		}
-		return p.client.RunServerAction(ctx, id, "poweron")
+		return provider.Accepted(TypeName, "poweroff", "switching the power on again", p.client.RunServerAction(ctx, id, "poweron"))
 	}
 	return p.client.RunServerAction(ctx, id, "reset")
 }
@@ -276,7 +279,9 @@ func (p *Provider) Rename(ctx context.Context, m provider.Machine, name string) 
 	return p.machine(*s), nil
 }
 
-// Describe implements provider.Describer from GET /servers/{id}.
+// Describe implements provider.Describer from GET /servers/{id}. Memory
+// GB are 1024-based (provider.Bytes), disk GB 1000-based
+// (provider.DecimalBytes), as in Hardware.
 func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.Details, error) {
 	id, err := strconv.ParseInt(m.ID, 10, 64)
 	if err != nil {
@@ -298,11 +303,11 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 	}
 	server.Add("created", s.Created).Add("locked", s.Locked).Add("rescue_enabled", s.RescueEnabled).
 		Add("backup_window", backup).Add("placement_group", placement).Add("volumes", ids(s.Volumes)).
-		Add("primary_disk", provider.Bytes(s.PrimaryDiskSize)<<30)
+		Add("primary_disk", provider.DecimalBytes(s.PrimaryDiskSize)*1_000_000_000)
 
 	typ := provider.Section{Name: "Type"}
 	typ.Add("name", s.ServerType.Name).Add("description", s.ServerType.Description).Add("cores", s.ServerType.Cores).
-		Add("memory", provider.Bytes(s.ServerType.Memory*float64(1<<30))).Add("disk", provider.Bytes(s.ServerType.Disk)<<30).
+		Add("memory", provider.Bytes(s.ServerType.Memory*float64(1<<30))).Add("disk", provider.DecimalBytes(s.ServerType.Disk)*1_000_000_000).
 		Add("cpu_type", s.ServerType.CPUType).Add("architecture", s.ServerType.Architecture)
 
 	image := provider.Section{Name: "Image"}
@@ -358,6 +363,55 @@ func (p *Provider) Describe(ctx context.Context, m provider.Machine) (*provider.
 
 	d.Sections = append(d.Sections, server, typ, image, location, network, traffic, protection)
 	return d, nil
+}
+
+// Hardware implements provider.HardwareReporter from GET /servers/{id}:
+// the server type's vCPUs and their type (shared, dedicated), its memory
+// and architecture, and the server's local disk. Hetzner Cloud's local
+// disks are NVMe SSDs; the disk is the server's primary disk, which stays
+// at its size when the server was rescaled without its disk, else the
+// type's. Hetzner names no CPU model.
+func (p *Provider) Hardware(ctx context.Context, m provider.Machine) (*provider.Hardware, error) {
+	id, err := p.serverID(m)
+	if err != nil {
+		return nil, err
+	}
+	s, err := p.client.GetServer(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return hardware(s.ServerType, s.PrimaryDiskSize)
+}
+
+// hardware reads a server type, and the size of the server's primary
+// disk in GB (0: the type's), into provider.Hardware: memory GB are
+// 1024-based, disk GB 1000-based (see provider.Hardware).
+func hardware(t ServerType, primaryDiskGB int) (*provider.Hardware, error) {
+	disk := primaryDiskGB
+	if disk <= 0 {
+		disk = t.Disk
+	}
+	if t.Cores <= 0 && t.Memory <= 0 && disk <= 0 {
+		return nil, provider.ErrHardwareUnknown
+	}
+	hw := &provider.Hardware{
+		Source: provider.HardwareFromAPI,
+		Arch:   map[string]string{"x86": "amd64", "arm": "arm64"}[t.Architecture],
+		CPU:    provider.CPU{Cores: t.Cores, Type: t.CPUType},
+		Memory: provider.Bytes(math.Round(t.Memory * (1 << 30))),
+	}
+	if disk > 0 {
+		d := provider.Disk{Size: provider.Bytes(disk) * 1_000_000_000}
+		// the types of old had their disk on network storage (Ceph)
+		if t.StorageType != "network" {
+			d.Type = provider.DiskNVMe
+		}
+		hw.Disks = []provider.Disk{d}
+	}
+	if t.Description != "" {
+		hw.Description = []string{t.Description}
+	}
+	return hw, nil
 }
 
 func ids(list []int64) []string {
@@ -416,9 +470,11 @@ func (p *Provider) machine(s Server) provider.Machine {
 		}
 	}
 	// the server's record carries its type's prices per location, for
-	// retired types too (which the catalog no longer lists)
+	// retired types too (which the catalog no longer lists); they name
+	// the location (fsn1), not the datacenter m.Location may be
+	place := s.location().Name
 	for _, pr := range s.ServerType.Prices {
-		if strings.EqualFold(pr.Location, m.Location) {
+		if place != "" && strings.EqualFold(pr.Location, place) {
 			if v, err := strconv.ParseFloat(pr.PriceMonthly.Net, 64); err == nil {
 				m.Price = &provider.Price{Amount: v, Currency: "EUR", Period: "month", Source: "provider", Note: "net"}
 			}
@@ -447,21 +503,7 @@ type Server struct {
 		IP         string `json:"ip"`
 		MACAddress string `json:"mac_address"`
 	} `json:"private_net"`
-	ServerType struct {
-		Name         string  `json:"name"`
-		Description  string  `json:"description"`
-		Cores        int     `json:"cores"`
-		Memory       float64 `json:"memory"`
-		Disk         int     `json:"disk"`
-		CPUType      string  `json:"cpu_type"`
-		Architecture string  `json:"architecture"`
-		Prices       []struct {
-			Location     string `json:"location"`
-			PriceMonthly struct {
-				Net string `json:"net"`
-			} `json:"price_monthly"`
-		} `json:"prices"`
-	} `json:"server_type"`
+	ServerType ServerType `json:"server_type"`
 	// Datacenter is null in current API responses; Location carries the
 	// place. Both are read so that older responses still work.
 	Datacenter *struct {
@@ -496,6 +538,26 @@ type Server struct {
 	IncludedTraffic *int64 `json:"included_traffic"`
 	OutgoingTraffic *int64 `json:"outgoing_traffic"`
 	IngoingTraffic  *int64 `json:"ingoing_traffic"`
+}
+
+// ServerType is a server's type as GET /servers carries it: its vCPUs,
+// memory in GB (GiB), disk in GB, CPU type (shared, dedicated) and
+// architecture (x86, arm).
+type ServerType struct {
+	Name         string  `json:"name"`
+	Description  string  `json:"description"`
+	Cores        int     `json:"cores"`
+	Memory       float64 `json:"memory"`
+	Disk         int     `json:"disk"`
+	CPUType      string  `json:"cpu_type"`
+	StorageType  string  `json:"storage_type"`
+	Architecture string  `json:"architecture"`
+	Prices       []struct {
+		Location     string `json:"location"`
+		PriceMonthly struct {
+			Net string `json:"net"`
+		} `json:"price_monthly"`
+	} `json:"prices"`
 }
 
 // Location is a Hetzner Cloud location such as fsn1.
@@ -629,6 +691,10 @@ type SSHKey struct {
 }
 
 // RunServerAction starts a server action without body and waits for it.
+// A refusal of the action is an *provider.APIError; once Hetzner accepted
+// it, a failure to wait for it (a rate limit or a network error while
+// polling, the context's end) is a *provider.AcceptedError, and the
+// action's own failure an *provider.APIError again.
 func (c *Client) RunServerAction(ctx context.Context, id int64, name string) error {
 	var raw struct {
 		Action Action `json:"action"`
@@ -636,22 +702,32 @@ func (c *Client) RunServerAction(ctx context.Context, id int64, name string) err
 	if err := c.do(ctx, http.MethodPost, "/servers/"+strconv.FormatInt(id, 10)+"/actions/"+name, struct{}{}, &raw); err != nil {
 		return err
 	}
-	return c.WaitAction(ctx, raw.Action)
+	return c.waitAction(ctx, name, raw.Action)
 }
 
-// WaitAction polls an action until it succeeded or failed.
+// WaitAction polls an action until it succeeded or failed. The action
+// is one Hetzner accepted: a failure to poll it, or the context's end, is
+// a *provider.AcceptedError.
 func (c *Client) WaitAction(ctx context.Context, a Action) error {
+	return c.waitAction(ctx, a.Command, a)
+}
+
+// waitAction is WaitAction for an action started as name.
+func (c *Client) waitAction(ctx context.Context, name string, a Action) error {
+	if name == "" {
+		name = strconv.FormatInt(a.ID, 10)
+	}
 	for a.Status == "running" {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return provider.Accepted(TypeName, name, "", ctx.Err())
 		case <-time.After(actionPoll):
 		}
 		var raw struct {
 			Action Action `json:"action"`
 		}
 		if err := c.get(ctx, "/servers/actions/"+strconv.FormatInt(a.ID, 10), &raw); err != nil {
-			return err
+			return provider.Accepted(TypeName, name, "", err)
 		}
 		a = raw.Action
 	}
@@ -686,7 +762,7 @@ func (c *Client) EnableRescue(ctx context.Context, id int64, keyIDs []int64) (st
 	if err := c.do(ctx, http.MethodPost, "/servers/"+strconv.FormatInt(id, 10)+"/actions/enable_rescue", body, &raw); err != nil {
 		return "", err
 	}
-	if err := c.WaitAction(ctx, raw.Action); err != nil {
+	if err := c.waitAction(ctx, "enable_rescue", raw.Action); err != nil {
 		return "", err
 	}
 	return raw.RootPassword, nil

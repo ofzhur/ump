@@ -159,6 +159,8 @@ func TestDescribe(t *testing.T) {
 		case "/boot/321/rescue":
 			w.Write([]byte(`{"rescue":{"server_ip":"203.0.113.10","server_number":321,"os":["linux","linuxold","vkvm"],"arch":[64],
 			  "active":true,"password":"secret","authorized_key":[{"key":{"name":"laptop","fingerprint":"aa:bb","type":"ED25519","size":256}}],"host_key":[]}}`))
+		case "/order/server/product":
+			w.Write([]byte(catalogJSON))
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 			http.NotFound(w, r)
@@ -175,11 +177,12 @@ func TestDescribe(t *testing.T) {
 	for _, s := range d.Sections {
 		names = append(names, s.Name)
 	}
-	if strings.Join(names, ",") != "Contract,Addresses,Features,Power,Rescue" {
+	if strings.Join(names, ",") != "Contract,Hardware,Addresses,Features,Power,Rescue" {
 		t.Fatalf("sections: %v", names)
 	}
 	want := map[string]any{
 		"Contract/paid_until": "2026-11-01", "Contract/linked_storagebox": 12345,
+		"Hardware/cpu": "AMD Ryzen 5 3600", "Hardware/disks": []string{"512 GB nvme", "512 GB nvme"},
 		"Addresses/additional_ips": []string{"203.0.113.50"}, "Addresses/subnets": []string{"2001:db8:111:4221::/64"},
 		"Features/wol": true, "Features/vnc": false,
 		"Power/state": "running", "Power/reset_types": []string{"sw", "hw", "man"},
@@ -556,5 +559,76 @@ func TestDescribeGone(t *testing.T) {
 	status = http.StatusInternalServerError
 	if _, err := p.(provider.Describer).Describe(context.Background(), m); err == nil || provider.IsNotFound(err) {
 		t.Errorf("500: %v", err)
+	}
+}
+
+// TestResetRefusedOrPowerCycleAccepted: Robot runs a reset when it
+// answers, so a refused reset (the rate limit) is the API's refusal and
+// nothing happened. A power cycle whose long press went through and
+// whose next step failed is an AcceptedError, which does not unwrap to
+// the rate limit.
+func TestResetRefusedOrPowerCycleAccepted(t *testing.T) {
+	powerPoll = time.Millisecond
+	status := "running"
+	limited := map[string]bool{}
+	var resets []string
+	rateLimit := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":{"status":403,"code":"RATE_LIMIT_EXCEEDED","message":"Rate limit exceeded","max_request":200,"interval":3600}}`))
+	}
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/reset/321":
+			if limited["GET"] {
+				rateLimit(w)
+				return
+			}
+			w.Write([]byte(`{"reset":{"server_ip":"203.0.113.10","server_number":321,"type":["sw","hw","power","power_long","man"],"operating_status":"` + status + `"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/reset/321":
+			r.ParseForm()
+			typ := r.PostForm.Get("type")
+			if limited[typ] {
+				rateLimit(w)
+				return
+			}
+			resets = append(resets, typ)
+			if typ == "power_long" {
+				status = "shut off"
+				limited["GET"] = limited["GET after power_long"]
+			}
+			w.Write([]byte(`{"reset":{"server_ip":"203.0.113.10","server_number":321,"type":"` + typ + `"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	pw := inv.(provider.Power)
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+	ctx := context.Background()
+
+	limited["hw"] = true
+	err := pw.Reboot(ctx, m, provider.RebootHard)
+	var apiErr *provider.APIError
+	if errors.Is(err, provider.ErrActionAccepted) || !errors.As(err, &apiErr) || apiErr.Code != "RATE_LIMIT_EXCEEDED" {
+		t.Errorf("refused reset: %v", err)
+	}
+
+	limited["power"] = true
+	err = pw.Reboot(ctx, m, provider.RebootPowerCycle)
+	var accepted *provider.AcceptedError
+	if !errors.As(err, &accepted) || accepted.Action != "reset power_long" || accepted.Step != "switching the server on again" || errors.As(err, &apiErr) {
+		t.Errorf("power cycle refused after the long press: %v", err)
+	}
+	if want := "hetzner-robot: action reset power_long was accepted, but switching the server on again failed: rate limit exceeded (the Robot API allows 200 requests per hour) (RATE_LIMIT_EXCEEDED, HTTP 403)"; err == nil || err.Error() != want {
+		t.Errorf("message: %v\nwant %s", err, want)
+	}
+
+	status, limited["power"], limited["GET after power_long"] = "running", false, true
+	err = pw.Reboot(ctx, m, provider.RebootPowerCycle)
+	if !errors.As(err, &accepted) || accepted.Step != "waiting for the server to switch off" || errors.As(err, &apiErr) {
+		t.Errorf("power cycle whose wait was refused: %v", err)
+	}
+	if got := strings.Join(resets, ","); got != "power_long,power_long" {
+		t.Errorf("resets: %s", got)
 	}
 }

@@ -304,7 +304,7 @@ by everything the provider reports about it, grouped in sections:
 
 | Provider | Sections |
 |---|---|
-| `hetzner-robot` | Contract (product, traffic, paid until, cancellation, storage box), Addresses, Features (reset, rescue, VNC, ...), Power (state and reset types from `/reset`), Rescue (active, systems, authorized keys from `/boot/rescue`) |
+| `hetzner-robot` | Contract (product, traffic, paid until, cancellation, storage box), Hardware (CPU, cores, memory, disks, architecture and the catalog's description of the product, from Robot's product catalog; none for a product the catalog does not list or describe), Addresses, Features (reset, rescue, VNC, ...), Power (state and reset types from `/reset`), Rescue (active, systems, authorized keys from `/boot/rescue`) |
 | `hetzner-cloud` | Server (created, locked, rescue, backups, volumes), Type, Image, Location, Network (PTR records, floating IPs, private networks, firewalls), Traffic, Protection |
 | `ovh` dedicated | Server, Location, Boot (boot option, root device, rescue mail), Addresses, Service (creation, expiration, renewal), Hardware (memory, CPU, disks, boot mode) |
 | `ovh` instance | Instance (created, plan, billing), Flavor, Image, Addresses, Access (SSH key), Project |
@@ -398,7 +398,11 @@ commands return when the provider accepted the action (Hetzner Cloud
 actions are followed to completion); `--wait` then waits until SSH stops
 answering and answers again (exit code 5 after 15 minutes, or the
 `wait` of the [configuration](configuration.md); the line says the
-limit and marks each minute waited).
+limit and marks each minute waited). When the provider accepted the
+action but following it failed, for example on the API's rate limit,
+the error says so (`hetzner-cloud: action reboot was accepted, but
+waiting for it to finish failed: ...`, exit code 4): the action may
+have run, so look at the server before you run the command again.
 
 Rebooting and stopping are disruptive: on a terminal they ask for
 confirmation, without one they need `--yes` (exit code 3 otherwise), as

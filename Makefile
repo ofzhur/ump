@@ -57,10 +57,10 @@ vet: ## run go vet
 	go vet ./...
 
 fmt: ## format the sources with gofmt
-	gofmt -w cmd internal packaging
+	gofmt -w cmd internal pkg packaging
 
 fmt-check:
-	@out="$$(gofmt -l cmd internal packaging)"; \
+	@out="$$(gofmt -l cmd internal pkg packaging)"; \
 	if [ -n "$$out" ]; then echo "files need gofmt:"; echo "$$out"; exit 1; fi
 
 scripts-check: ## syntax-check the shell scripts of the rescue images, the installer and the packages

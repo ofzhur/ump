@@ -102,6 +102,51 @@ func TestNoPublicNet(t *testing.T) {
 	}
 }
 
+// TestPriceWithDatacenter: the type's prices are per location ("fsn1"),
+// while the machine's Location is the datacenter ("fsn1-dc14") where the
+// API sends one; the price is found by the location all the same.
+func TestPriceWithDatacenter(t *testing.T) {
+	const server = `{"id":%d,"name":"edge-0%d","status":"running","public_net":{"ipv4":{"ip":"198.51.100.%d"},"ipv6":null},
+	  "server_type":{"name":"cx22","architecture":"x86","prices":[
+	    {"location":"fsn1","price_monthly":{"net":"3.7900000000","gross":"4.5101000000"}},
+	    {"location":"hel1","price_monthly":{"net":"4.1500000000","gross":"4.9385000000"}}]},
+	  "datacenter":%s,"location":%s,"labels":{}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/servers":
+			fmt.Fprintf(w, `{"servers":[`+server+`,`+server+`],"meta":{"pagination":{"page":1,"next_page":null}}}`,
+				1, 1, 1, `{"name":"fsn1-dc14","location":{"name":"fsn1"}}`, `{"name":"fsn1"}`,
+				2, 2, 2, `{"name":"HEL1-DC2","location":{"name":"HEL1"}}`, `null`)
+		case "/servers/1":
+			fmt.Fprintf(w, `{"server":`+server+`}`, 1, 1, 1, `{"name":"fsn1-dc14","location":{"name":"fsn1"}}`, `{"name":"fsn1"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	ms, err := p.(provider.Inventory).List(context.Background())
+	if err != nil || len(ms) != 2 {
+		t.Fatalf("got %v, %v", ms, err)
+	}
+	for i, want := range []struct {
+		location string
+		price    float64
+	}{{"fsn1-dc14", 3.79}, {"hel1-dc2", 4.15}} {
+		m := ms[i]
+		if m.Location != want.location || m.Price == nil || m.Price.Amount != want.price {
+			t.Errorf("machine %s: location %q, price %+v; want %q, %v", m.ID, m.Location, m.Price, want.location, want.price)
+		}
+	}
+	d, err := p.(provider.Describer).Describe(context.Background(), provider.Machine{ID: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Location != "fsn1-dc14" || d.Price == nil || d.Price.Amount != 3.79 {
+		t.Errorf("described: location %q, price %+v", d.Location, d.Price)
+	}
+}
+
 const serverDetailJSON = `{"server":{"id":42,"name":"edge-01","status":"running","created":"2026-01-02T03:04:05+00:00",
   "public_net":{"ipv4":{"ip":"198.51.100.1","blocked":false,"dns_ptr":"edge-01.example.net"},
     "ipv6":{"ip":"2001:db8:c0ff:ee1::/64","blocked":false,"dns_ptr":[{"ip":"2001:db8:c0ff:ee1::1","dns_ptr":"edge-01.example.net"}]},
@@ -134,8 +179,8 @@ func TestDescribe(t *testing.T) {
 	}
 	want := map[string]any{
 		"Server/backup_window": "22-02", "Server/placement_group": nil, "Server/volumes": []string{"11", "12"},
-		"Server/primary_disk": provider.Bytes(40 << 30),
-		"Type/memory":         provider.Bytes(4 << 30), "Type/cores": 2, "Type/cpu_type": "shared",
+		"Server/primary_disk": provider.DecimalBytes(40_000_000_000), "Type/disk": provider.DecimalBytes(40_000_000_000),
+		"Type/memory": provider.Bytes(4 << 30), "Type/cores": 2, "Type/cpu_type": "shared",
 		"Image/name": "Debian 12", "Image/os_version": "12", "Image/iso": nil,
 		"Location/location": "fsn1", "Location/datacenter": "fsn1-dc14", "Location/city": "Falkenstein", "Location/network_zone": "eu-central",
 		"Network/ipv4_dns_ptr": "edge-01.example.net", "Network/ipv6_dns_ptr": []string{"2001:db8:c0ff:ee1::1 edge-01.example.net"},
@@ -148,6 +193,14 @@ func TestDescribe(t *testing.T) {
 		if got := field(d, path); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s: got %#v (%T), want %#v", path, got, got, w)
 		}
+	}
+	// disks print as they are sold, 1000-based, like Hardware's; memory
+	// 1024-based
+	if got := fmt.Sprint(field(d, "Server/primary_disk")); got != "40 GB" {
+		t.Errorf("primary disk prints %q", got)
+	}
+	if got := fmt.Sprint(field(d, "Type/memory")); got != "4 GB" {
+		t.Errorf("memory prints %q", got)
 	}
 	if _, err := p.(provider.Describer).Describe(context.Background(), provider.Machine{ID: "x"}); err == nil {
 		t.Error("non-numeric ID accepted")
@@ -405,6 +458,142 @@ func TestPowerAndRescue(t *testing.T) {
 	}
 }
 
+func TestHardware(t *testing.T) {
+	status := http.StatusOK
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method != http.MethodGet || r.URL.Path != "/servers/42" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			w.Write([]byte(`{"error":{"code":"not_found","message":"server with ID '42' not found"}}`))
+			return
+		}
+		w.Write([]byte(serverDetailJSON))
+	}))
+	defer srv.Close()
+	p, err := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, ok := p.(provider.HardwareReporter)
+	if !ok {
+		t.Fatal("hetzner-cloud does not implement provider.HardwareReporter")
+	}
+	if !hasCapability(p, provider.CapHardware) || !hasCapability(Type, provider.CapHardware) {
+		t.Errorf("capabilities without hardware: %v", p.Capabilities())
+	}
+	hw, err := hr.Hardware(context.Background(), provider.Machine{ID: "42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &provider.Hardware{
+		Source:      provider.HardwareFromAPI,
+		Arch:        "amd64",
+		CPU:         provider.CPU{Cores: 2, Type: "shared"},
+		Memory:      4 << 30,
+		Disks:       []provider.Disk{{Size: 40_000_000_000, Type: provider.DiskNVMe}},
+		Description: []string{"CX22"},
+	}
+	if !reflect.DeepEqual(hw, want) {
+		t.Errorf("hardware:\n got %+v\nwant %+v", hw, want)
+	}
+	if len(requests) != 1 {
+		t.Errorf("requests: %v", requests)
+	}
+
+	if _, err := hr.Hardware(context.Background(), provider.Machine{ID: "edge-01"}); err == nil || !strings.Contains(err.Error(), "not a server ID") {
+		t.Errorf("non-numeric ID: %v", err)
+	}
+	status = http.StatusNotFound
+	if _, err := hr.Hardware(context.Background(), provider.Machine{ID: "42"}); !provider.IsNotFound(err) || errors.Is(err, provider.ErrHardwareUnknown) {
+		t.Errorf("a server the project no longer has: %v", err)
+	}
+}
+
+func TestHardwareFromServerType(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		typ         string // the server_type object
+		primaryDisk int
+		want        *provider.Hardware
+	}{
+		{
+			name: "arm",
+			typ:  `{"name":"cax21","description":"CAX21","cores":4,"memory":8.0,"disk":80,"cpu_type":"shared","storage_type":"local","architecture":"arm"}`,
+			want: &provider.Hardware{Source: "api", Arch: "arm64", CPU: provider.CPU{Cores: 4, Type: "shared"}, Memory: 8 << 30,
+				Disks: []provider.Disk{{Size: 80e9, Type: "nvme"}}, Description: []string{"CAX21"}},
+		},
+		{
+			name: "dedicated vCPUs",
+			typ:  `{"name":"ccx13","description":"CCX13 Dedicated CPU","cores":2,"memory":8,"disk":80,"cpu_type":"dedicated","storage_type":"local","architecture":"x86"}`,
+			want: &provider.Hardware{Source: "api", Arch: "amd64", CPU: provider.CPU{Cores: 2, Type: "dedicated"}, Memory: 8 << 30,
+				Disks: []provider.Disk{{Size: 80e9, Type: "nvme"}}, Description: []string{"CCX13 Dedicated CPU"}},
+		},
+		{
+			name:        "rescaled without the disk",
+			typ:         `{"name":"cpx31","description":"CPX 31","cores":4,"memory":8,"disk":160,"cpu_type":"shared","architecture":"x86"}`,
+			primaryDisk: 80,
+			want: &provider.Hardware{Source: "api", Arch: "amd64", CPU: provider.CPU{Cores: 4, Type: "shared"}, Memory: 8 << 30,
+				Disks: []provider.Disk{{Size: 80e9, Type: "nvme"}}, Description: []string{"CPX 31"}},
+		},
+		{
+			name: "fractional memory, network storage",
+			typ:  `{"name":"cx11-ceph","description":"CX11 Network","cores":1,"memory":0.5,"disk":20,"cpu_type":"shared","storage_type":"network","architecture":"x86"}`,
+			want: &provider.Hardware{Source: "api", Arch: "amd64", CPU: provider.CPU{Cores: 1, Type: "shared"}, Memory: 512 << 20,
+				Disks: []provider.Disk{{Size: 20e9}}, Description: []string{"CX11 Network"}},
+		},
+		{
+			name: "unknown architecture, no description",
+			typ:  `{"name":"zz1","cores":1,"memory":1,"disk":10,"cpu_type":"shared","architecture":"riscv"}`,
+			want: &provider.Hardware{Source: "api", CPU: provider.CPU{Cores: 1, Type: "shared"}, Memory: 1 << 30,
+				Disks: []provider.Disk{{Size: 10e9, Type: "nvme"}}},
+		},
+		{name: "a type that says nothing", typ: `{"name":"cx22"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var st ServerType
+			if err := json.Unmarshal([]byte(c.typ), &st); err != nil {
+				t.Fatal(err)
+			}
+			hw, err := hardware(st, c.primaryDisk)
+			if c.want == nil {
+				if !errors.Is(err, provider.ErrHardwareUnknown) {
+					t.Fatalf("got %+v, %v; want ErrHardwareUnknown", hw, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(hw, c.want) {
+				t.Errorf("\n got %+v\nwant %+v", hw, c.want)
+			}
+		})
+	}
+}
+
+// hasCapability reports whether a provider or a type names the capability.
+func hasCapability(v any, c provider.Capability) bool {
+	var caps []provider.Capability
+	switch x := v.(type) {
+	case provider.Provider:
+		caps = x.Capabilities()
+	case provider.Type:
+		caps = x.Capabilities
+	}
+	for _, have := range caps {
+		if have == c {
+			return true
+		}
+	}
+	return false
+}
+
 // TestDescribeGone: asked for a server it no longer has, the API answers
 // 404, which tells ump that the server is gone (provider.IsNotFound);
 // another failure does not.
@@ -431,5 +620,101 @@ func TestDescribeGone(t *testing.T) {
 	status = http.StatusInternalServerError
 	if _, err := p.(provider.Describer).Describe(context.Background(), m); err == nil || provider.IsNotFound(err) {
 		t.Errorf("500: %v", err)
+	}
+}
+
+// TestActionAcceptedThenWaitFails: once Hetzner accepted an action, a
+// failure while waiting for it (here the rate limit) is no refusal: the
+// error is an AcceptedError that does not unwrap to the API error, so a
+// caller that sends refused requests again does not reboot twice. A
+// refusal of the action itself stays the API error.
+func TestActionAcceptedThenWaitFails(t *testing.T) {
+	old := actionPoll
+	actionPoll = time.Millisecond
+	t.Cleanup(func() { actionPoll = old })
+	posts := map[string]int{}
+	refuse := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/servers/42/actions/"):
+			action := strings.TrimPrefix(r.URL.Path, "/servers/42/actions/")
+			posts[action]++
+			if refuse[action] {
+				w.WriteHeader(http.StatusTooManyRequests)
+				w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"limit of 3600 requests per hour reached"}}`))
+				return
+			}
+			status := "running"
+			if action == "poweroff" {
+				status = "success"
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"action":{"id":900,"command":"%s","status":"%s","progress":0}}`, action, status)
+		case r.Method == http.MethodGet && r.URL.Path == "/servers/actions/900":
+			w.WriteHeader(http.StatusTooManyRequests)
+			w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"limit of 3600 requests per hour reached"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	pw := p.(provider.Power)
+	m := provider.Machine{ID: "42"}
+	ctx := context.Background()
+
+	checkAccepted := func(what string, err error, action, step string) {
+		t.Helper()
+		var accepted *provider.AcceptedError
+		var apiErr *provider.APIError
+		switch {
+		case !errors.Is(err, provider.ErrActionAccepted) || !errors.As(err, &accepted):
+			t.Errorf("%s: %v; want an AcceptedError", what, err)
+		case accepted.Action != action || accepted.Step != step:
+			t.Errorf("%s: action %q, step %q", what, accepted.Action, accepted.Step)
+		case errors.As(err, &apiErr):
+			t.Errorf("%s: the accepted action's error unwraps to %v", what, apiErr)
+		case !errors.As(accepted.Err, &apiErr) || apiErr.Status != http.StatusTooManyRequests:
+			t.Errorf("%s: the waiting error is %v", what, accepted.Err)
+		}
+	}
+
+	err := pw.Reboot(ctx, m, provider.RebootSoft)
+	checkAccepted("reboot", err, "reboot", "")
+	if want := "hetzner-cloud: action reboot was accepted, but waiting for it to finish failed: rate limit exceeded (rate_limit_exceeded, HTTP 429)"; err == nil || err.Error() != want {
+		t.Errorf("reboot: %v\nwant %s", err, want)
+	}
+	checkAccepted("reset", pw.Reboot(ctx, m, provider.RebootHard), "reset", "")
+	checkAccepted("power on", pw.PowerOn(ctx, m), "poweron", "")
+	checkAccepted("shutdown", pw.PowerOff(ctx, m, false), "shutdown", "")
+	// a power cycle whose poweroff went through and whose poweron Hetzner
+	// refused is accepted as well: the server is off now
+	refuse["poweron"] = true
+	checkAccepted("power cycle", pw.Reboot(ctx, m, provider.RebootPowerCycle), "poweroff", "switching the power on again")
+
+	// a refused action is the API's refusal
+	refuse["reboot"] = true
+	err = pw.Reboot(ctx, m, provider.RebootSoft)
+	var apiErr *provider.APIError
+	if errors.Is(err, provider.ErrActionAccepted) || !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests {
+		t.Errorf("refused reboot: %v", err)
+	}
+	if posts["reboot"] != 2 || posts["reset"] != 1 || posts["poweron"] != 2 || posts["shutdown"] != 1 || posts["poweroff"] != 1 {
+		t.Errorf("actions sent: %v", posts)
+	}
+
+	// the context's end while waiting: accepted, and the action is not sent again
+	refuse["reboot"] = false
+	actionPoll = time.Hour
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	err = pw.Reboot(cctx, m, provider.RebootSoft)
+	var accepted *provider.AcceptedError
+	if !errors.As(err, &accepted) || !errors.Is(accepted.Err, context.DeadlineExceeded) {
+		t.Errorf("reboot cut short: %v", err)
+	}
+	if posts["reboot"] != 3 {
+		t.Errorf("reboots sent: %d", posts["reboot"])
 	}
 }

@@ -52,7 +52,7 @@ type Section struct {
 
 // Item is one fact. Key is a stable snake_case identifier used in JSON
 // and YAML; Label is the display name, derived from Key when empty.
-// Value is a string, bool, number, Bytes, []string or nil.
+// Value is a string, bool, number, Bytes, DecimalBytes, []string or nil.
 type Item struct {
 	Key   string
 	Label string
@@ -171,3 +171,12 @@ func (b Bytes) String() string {
 	s = strings.TrimSuffix(s, ".0")
 	return fmt.Sprintf("%s %cB", s, "KMGTP"[exp])
 }
+
+// DecimalBytes is a size in bytes that prints in 1000-based units, as
+// disks are sold ("40 GB" is 40 × 10^9 bytes), and as a plain number in
+// JSON and YAML. hetzner-cloud's Describe sections give their disk sizes
+// with it; memory is Bytes.
+type DecimalBytes int64
+
+// String implements fmt.Stringer: "40 GB", "1.92 TB".
+func (b DecimalBytes) String() string { return decimalSize(Bytes(b)) }

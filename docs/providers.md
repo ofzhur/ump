@@ -24,12 +24,12 @@ and `-o json` or `yaml` carry everything.
 
 ```console
 $ ump config isp types
-TYPE            KIND         CAPABILITIES                                          DESCRIPTION
-hetzner-cloud   cloud        inventory, describe, rename, rdns, power, rescue      Hetzner Cloud servers
-hetzner-robot   bare-metal   inventory, describe, rename, rdns, power, rescue      Hetzner dedicated servers (Robot web service)
-ovh             mixed        inventory, describe, rename, rdns, power, rescue      OVHcloud dedicated servers and Public Cloud instances
-manual          mixed        inventory, describe                                   servers added by hand (ump server add): no API, no rescue system; reached over SSH alone
-pxe             bare-metal   inventory, describe, rescue                           machines booted over the network (pxe.yaml, ump config pxe): UMP's rescue system from the PXE server of their site
+TYPE            KIND         CAPABILITIES                                                 DESCRIPTION
+hetzner-cloud   cloud        inventory, describe, rename, rdns, power, rescue, hardware   Hetzner Cloud servers
+hetzner-robot   bare-metal   inventory, describe, rename, rdns, power, rescue, hardware   Hetzner dedicated servers (Robot web service)
+ovh             mixed        inventory, describe, rename, rdns, power, rescue             OVHcloud dedicated servers and Public Cloud instances
+manual          mixed        inventory, describe                                          servers added by hand (ump server add): no API, no rescue system; reached over SSH alone
+pxe             bare-metal   inventory, describe, rescue                                  machines booted over the network (pxe.yaml, ump config pxe): UMP's rescue system from the PXE server of their site
 ```
 
 | Type | Lists | Credentials | Where to get them |
@@ -185,10 +185,10 @@ the binary does not pick up an SDK's dependency tree.
    instance from resolved settings. A `Complete` hook can fill settings
    interactively (OVH uses it to request the consumer key).
 2. Implement `Provider` plus the capability interfaces: `Inventory`
-   first, then `Describer`, `Renamer`, `ReverseDNS`, `Power`, `Rescue`
-   as the API allows. The CLI checks them with type assertions, and a
-   command that needs one the provider lacks says so instead of failing
-   half-way.
+   first, then `Describer`, `Renamer`, `ReverseDNS`, `Power`, `Rescue`,
+   `HardwareReporter` as the API allows. The CLI checks them with type
+   assertions, and a command that needs one the provider lacks says so
+   instead of failing half-way.
 3. Map the provider's objects to UMP's `Machine`: ID, name, addresses,
    kind, location, product, status, labels. Lower-case locations and
    statuses; keep product names as the provider spells them.
@@ -198,3 +198,8 @@ the binary does not pick up an SDK's dependency tree.
 Provider quirks stay inside the provider package. If one leaks into the
 rest of ump, the interface is missing something. Providers UMP does not
 have yet are listed in the [roadmap](roadmap.md).
+
+The same packages are ump's [provider library](library.md) for other
+programs (`pkg/provider`): a type registered in `internal/provider/all`
+is registered by `pkg/provider/all` too, and a new capability interface
+gets its alias there.
