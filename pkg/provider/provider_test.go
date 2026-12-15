@@ -6,14 +6,19 @@ package provider_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/pkg/provider"
 	_ "github.com/ofzhur/ump/pkg/provider/all"
@@ -258,5 +263,120 @@ func TestAcceptedThroughFacade(t *testing.T) {
 func TestDecimalBytesThroughFacade(t *testing.T) {
 	if got := fmt.Sprint(provider.DecimalBytes(40_000_000_000)); got != "40 GB" {
 		t.Errorf("DecimalBytes prints %q", got)
+	}
+}
+
+// TestOptionalInterfacesThroughFacade: the optional interfaces are
+// exported, and the providers that have them are found by a type
+// assertion.
+func TestOptionalInterfacesThroughFacade(t *testing.T) {
+	build := func(typ string, settings map[string]string) provider.Provider {
+		t.Helper()
+		p, err := provider.Build(typ, "main", settings, provider.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	robot := build("hetzner-robot", map[string]string{"login": "#ws+example", "password": "pw"})
+	cloud := build("hetzner-cloud", map[string]string{"token": "tok"})
+	ovh := build("ovh", map[string]string{"application_key": "ak", "application_secret": "as", "consumer_key": "ck"})
+	for _, p := range []provider.Provider{robot, cloud} {
+		if _, ok := p.(provider.KeyRemover); !ok {
+			t.Errorf("%s is no KeyRemover", p.Type())
+		}
+	}
+	if _, ok := robot.(provider.Preflight); !ok {
+		t.Error("hetzner-robot is no Preflight")
+	}
+	kr, ok := ovh.(provider.KeylessRescue)
+	if !ok {
+		t.Fatal("ovh is no KeylessRescue")
+	}
+	if kr.RescueTakesNoKey(provider.Machine{ID: "ns1.example", Kind: provider.KindBareMetal}) {
+		t.Error("an OVHcloud dedicated server's rescue system takes a key")
+	}
+}
+
+// TestRescueHostKeysThroughFacade: Robot arms the rescue system and
+// reports its host keys; the callback built from them accepts that key
+// and no other; the key the account had is not reported as registered,
+// and RemoveKey removes it.
+func TestRescueHostKeysThroughFacade(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	otherKey, _ := ssh.NewPublicKey(other.Public())
+	const keyFP = "0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0"
+	removed := false
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/key":
+			fmt.Fprint(w, `[{"key":{"name":"meshi","fingerprint":"`+keyFP+`","type":"ED25519","size":256,"data":"ssh-ed25519 AAAA"}}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/boot/321/rescue":
+			fmt.Fprint(w, `{"rescue":{"server_ip":"203.0.113.10","server_number":321,"os":"linux","arch":64,"active":true,"password":null,
+			  "authorized_key":[{"key":{"name":"meshi","fingerprint":"`+keyFP+`","type":"ED25519","size":256}}],
+			  "host_key":[{"key":{"fingerprint":"`+ssh.FingerprintLegacyMD5(hostKey)+`","type":"ED25519","size":256}}]}}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/key/"+keyFP:
+			removed = true
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	p, err := provider.Build("hetzner-robot", "main", map[string]string{"login": "#ws+example", "password": "pw", "url": api.URL}, provider.Options{HTTPClient: api.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := provider.PublicKey{Name: "meshi", Data: "ssh-ed25519 AAAA", Fingerprint: keyFP}
+	info, err := p.(provider.Rescue).EnableRescue(context.Background(), provider.Machine{ID: "321", IPv4: "203.0.113.10"}, provider.RescueOptions{Keys: []provider.PublicKey{key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []provider.HostKeyFingerprint{{Type: "ssh-ed25519", Bits: 256, Fingerprint: ssh.FingerprintLegacyMD5(hostKey), Hash: provider.FingerprintMD5}}
+	if !reflect.DeepEqual(info.HostKeyFingerprints, want) {
+		t.Errorf("HostKeyFingerprints: %+v", info.HostKeyFingerprints)
+	}
+	if len(info.RegisteredKeys) != 0 {
+		t.Errorf("RegisteredKeys of a key the account had: %q", info.RegisteredKeys)
+	}
+	cfg := &ssh.ClientConfig{
+		User:              info.User,
+		HostKeyCallback:   provider.HostKeyCallback(info.HostKeyFingerprints),
+		HostKeyAlgorithms: provider.HostKeyAlgorithms(info.HostKeyFingerprints),
+	}
+	if err := cfg.HostKeyCallback("203.0.113.10:22", nil, hostKey); err != nil {
+		t.Errorf("the reported key: %v", err)
+	}
+	if err := cfg.HostKeyCallback("203.0.113.10:22", nil, otherKey); !errors.Is(err, provider.ErrHostKeyMismatch) {
+		t.Errorf("another key: %v", err)
+	}
+	if !reflect.DeepEqual(cfg.HostKeyAlgorithms, []string{ssh.KeyAlgoED25519}) {
+		t.Errorf("HostKeyAlgorithms: %v", cfg.HostKeyAlgorithms)
+	}
+	if err := provider.CheckHostKey(nil, hostKey); !errors.Is(err, provider.ErrNoHostKeys) {
+		t.Errorf("no fingerprints: %v", err)
+	}
+	if hash, fp, err := provider.ParseFingerprint(strings.ToUpper(keyFP)); err != nil || hash != provider.FingerprintMD5 || fp != keyFP {
+		t.Errorf("ParseFingerprint: %s %s %v", hash, fp, err)
+	}
+	if err := p.(provider.KeyRemover).RemoveKey(context.Background(), key); err != nil || !removed {
+		t.Errorf("RemoveKey: %v (removed %v)", err, removed)
+	}
+}
+
+func TestPTRNameThroughFacade(t *testing.T) {
+	if name, err := provider.PTRName("web-01.example.net."); err != nil || name != "web-01.example.net" {
+		t.Errorf("PTRName: %q, %v", name, err)
+	}
+	if _, err := provider.PTRName("Web_01"); err == nil {
+		t.Error("PTRName accepted Web_01")
 	}
 }

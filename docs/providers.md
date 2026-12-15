@@ -188,7 +188,13 @@ the binary does not pick up an SDK's dependency tree.
    first, then `Describer`, `Renamer`, `ReverseDNS`, `Power`, `Rescue`,
    `HardwareReporter` as the API allows. The CLI checks them with type
    assertions, and a command that needs one the provider lacks says so
-   instead of failing half-way.
+   instead of failing half-way. Where they apply, add the optional
+   interfaces (`KeyRemover` for the keys `EnableRescue` registers, which
+   it names in `RescueInfo.RegisteredKeys`, after a failure too with
+   `provider.RegisteredOnly`; `Preflight`, `KeylessRescue`), and put
+   the host key fingerprints a rescue system's provider reports into
+   `RescueInfo` both as text (`HostKeys`) and read
+   (`HostKeyFingerprints`, with `provider.NewHostKeyFingerprint`).
 3. Map the provider's objects to UMP's `Machine`: ID, name, addresses,
    kind, location, product, status, labels. Lower-case locations and
    statuses; keep product names as the provider spells them.

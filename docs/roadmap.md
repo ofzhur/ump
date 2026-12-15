@@ -87,8 +87,11 @@ As of November 2026, ump does what the [README](../README.md) and the
   GitHub releases, `make release`.
 - **The provider library:** the providers as a Go library for other
   programs (`pkg/provider`), with the hardware Hetzner Cloud's server
-  types and Hetzner Robot's product catalog state ([provider
-  library](library.md)).
+  types and Hetzner Robot's product catalog state, the check of a rescue
+  system's host key against the fingerprints Hetzner Robot reports, the
+  removal of keys registered for a rescue at Hetzner Robot and Cloud,
+  Hetzner Robot's reverse DNS entries read again after ten minutes, and
+  the CLI's check of reverse DNS names ([provider library](library.md)).
 
 ## Next
 

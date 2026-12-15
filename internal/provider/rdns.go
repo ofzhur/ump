@@ -2,7 +2,10 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
+	"regexp"
+	"strings"
 )
 
 // CapReverseDNS is implemented by providers that manage the reverse DNS
@@ -44,4 +47,38 @@ func Contains(addr netip.Addr, singles []string, prefixes []string) bool {
 		}
 	}
 	return false
+}
+
+// hostnameLabel is one label of a host name.
+var hostnameLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// CheckHostname reports why name is not a host name as ump takes one,
+// nil when it is: DNS labels of lower-case letters, digits and hyphens,
+// 1 to 63 characters each that neither start nor end with a hyphen,
+// joined by dots, at most 253 characters in all, without a dot at the
+// end. ump's CLI takes server names, hostnames and reverse DNS names by
+// this rule.
+func CheckHostname(name string) error {
+	if name == "" || len(name) > 253 {
+		return fmt.Errorf("invalid name %q: 1 to 253 characters", name)
+	}
+	for _, label := range strings.Split(name, ".") {
+		if !hostnameLabel.MatchString(label) {
+			return fmt.Errorf("invalid name %q: use lower-case letters, digits and hyphens, with dots between labels", name)
+		}
+	}
+	return nil
+}
+
+// PTRName checks a name for a reverse DNS entry as ump's CLI does and
+// returns it as SetPTR takes it: one dot at the end, as in a zone file
+// ("web-01.example.net."), is dropped, and what is left must be a host
+// name (see CheckHostname). The empty name, with which SetPTR removes an
+// entry, is refused: it is no name to check.
+func PTRName(name string) (string, error) {
+	trimmed := strings.TrimSuffix(name, ".")
+	if err := CheckHostname(trimmed); err != nil {
+		return "", err
+	}
+	return trimmed, nil
 }

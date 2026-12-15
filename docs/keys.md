@@ -187,6 +187,35 @@ The keys reach the providers the way each one takes them:
 Whatever the provider's rescue system took, the UMP rescue system that
 ump loads from it gets every one of them on its kernel command line.
 
+The providers that keep keys (Hetzner Robot and Cloud, Vultr, Linode)
+keep the ones registered for a rescue: ump never removes one. Remove a
+key you no longer want there by hand, at Hetzner Robot under Key
+management and in the Cloud Console under the project's Security, SSH
+keys. Programs that use ump's [provider library](library.md) can remove
+one at Hetzner Robot and Cloud with `KeyRemover` ([keys at the
+provider](library.md#keys-at-the-provider)).
+
+### Host keys of rescue systems
+
+A provider's rescue system makes new SSH host keys at every boot, so
+ump connects to it without checking them
+([rescue](cli.md#rescue-ump-server-rescueunrescue)). Hetzner Robot
+reports their fingerprints when it arms the rescue system: its name for
+the key type (`RSA`, `ECDSA`, `ED25519`) and the fingerprint, which
+Robot's documentation gives as MD5 in colon-hex form, the form Robot
+identifies registered keys by. ump prints them for you to compare with
+what ssh shows (`ssh -o FingerprintHash=md5 ...`):
+
+```console
+Host key fingerprints: RSA c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce, ED25519 3f:9a:...
+```
+
+Hetzner Cloud reports none, and neither do the other providers' rescue
+systems. UMP's rescue system on a machine of `pxe.yaml` reports its host
+keys itself when it reports in, and ump pins them for the run ([PXE
+serving](pxe.md#how-a-machine-boots)). The provider library checks
+Robot's for programs ([host keys](library.md#host-keys)).
+
 ## Using keys
 
 ```console

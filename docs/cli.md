@@ -370,8 +370,11 @@ server that has an entry (an IPv6 address in the server's prefix, an
 additional IP). `rdns set` sets the entry of the primary IPv4, or of the
 address given with `--ip`, which must belong to the server; without a
 PTR name the server's name is used, which is the convention: the machine
-name is the hostname is the reverse DNS. `rdns delete` removes the entry;
-Hetzner Cloud then shows its default again.
+name is the hostname is the reverse DNS. A PTR name is a host name,
+lower-case letters, digits and hyphens with dots between labels; a dot
+at the end is dropped (the [provider library](library.md#reverse-dns)
+checks names the same way). `rdns delete` removes the entry; Hetzner
+Cloud then shows its default again.
 
 Providers differ: Hetzner Robot and Hetzner Cloud accept any name;
 OVHcloud checks that the name resolves to the address first, so create
@@ -431,7 +434,9 @@ exit status becomes ump's, which is the form for scripts and agents
 `ssh` command instead, as does a terminal-less run without a command;
 `-o json` prints the details (address, the way the server got there and
 the image version, the provider's password where it issues one, the
-`ssh` command) without connecting.
+host key fingerprints where it reports them, as text in `host_keys` and
+read in `host_key_fingerprints`, the keys it registered at the provider
+for this in `registered_keys`, the `ssh` command) without connecting.
 
 `rescue` never erases a server. Where the provider has no rescue
 system for ump (DigitalOcean, Vultr, servers added by hand),

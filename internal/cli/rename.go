@@ -3,9 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -47,18 +45,15 @@ references ambiguous.`,
 	return cmd
 }
 
-var hostnameLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
 // validateServerName accepts hostnames: DNS labels of lower-case letters,
-// digits and hyphens, joined by dots, at most 253 characters.
+// digits and hyphens, joined by dots, at most 253 characters (the
+// provider library's rule, provider.CheckHostname).
 func validateServerName(name string) error {
 	if name == "" || len(name) > 253 {
 		return fmt.Errorf("invalid name %q: 1 to 253 characters", name)
 	}
-	for _, label := range strings.Split(name, ".") {
-		if !hostnameLabel.MatchString(label) {
-			return fmt.Errorf("invalid name %q: use lower-case letters, digits and hyphens, with dots between labels (the name becomes the hostname when the server is installed)", name)
-		}
+	if provider.CheckHostname(name) != nil {
+		return fmt.Errorf("invalid name %q: use lower-case letters, digits and hyphens, with dots between labels (the name becomes the hostname when the server is installed)", name)
 	}
 	return nil
 }

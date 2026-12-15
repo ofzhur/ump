@@ -32,10 +32,18 @@ import (
 - **The capability interfaces** a provider implements, checked with type
   assertions: `Inventory`, `Describer`, `Renamer`, `ReverseDNS`,
   `Power`, `Rescue` and `HardwareReporter` (see
-  [below](#capabilities)).
+  [below](#capabilities)), and the optional `KeyRemover`, `Preflight`
+  and `KeylessRescue` ([optional interfaces](#optional-interfaces)).
+- **Rescue host keys:** `RescueInfo.HostKeyFingerprints`,
+  `CheckHostKey`, `HostKeyCallback` and `HostKeyAlgorithms`, which check
+  the host key of a rescue system against the fingerprints its provider
+  reported ([host keys](#host-keys)).
+- **Reverse DNS names:** `PTRName`, the check of a name that `ump
+  server rdns set` makes ([reverse DNS](#reverse-dns)).
 - **Errors:** `APIError`, `IsNotFound`, `ErrHardwareUnknown`,
-  `AcceptedError`, `ErrActionAccepted`, `FieldError` and
-  `UnknownTypeError` (see [errors](#errors)).
+  `AcceptedError`, `ErrActionAccepted`, `ErrNoHostKeys`,
+  `ErrHostKeyMismatch`, `FieldError` and `UnknownTypeError` (see
+  [errors](#errors)).
 
 What the CLI does around the providers is not in the library: the
 configuration file and its secret references, the home and its state,
@@ -87,8 +95,9 @@ its `endpoint` takes a URL as well as `ovh-eu`, `ovh-ca` or `ovh-us`.
 
 A `Provider` stands for one account and is meant to be kept: build one
 per account and use it for every call. Some keep what they fetched
-(the Robot provider its last listing, its reverse DNS entries and the
-product catalog), which saves requests against APIs that count them.
+(the Robot provider its last listing, the account's reverse DNS
+entries for ten minutes and the product catalog for six hours), which
+saves requests against APIs that count them.
 The providers of the two Hetzner types may be used from several
 goroutines at once.
 
@@ -124,9 +133,20 @@ provider a `Warner` (`Warnings` says what its last listing lacked).
 The methods take the `Machine` as `List` returned it; they need its
 `ID`, and some read more of it (an address to check, the product). The
 methods that change something (`Rename`, `SetPTR`, `Reboot`, `PowerOn`,
-`PowerOff`, `EnableRescue`, `DisableRescue`) act at once: the library
-asks no questions, so a program that needs a confirmation asks for it
-before the call.
+`PowerOff`, `EnableRescue`, `DisableRescue`, `RemoveKey`) act at once:
+the library asks no questions, so a program that needs a confirmation
+asks for it before the call.
+
+### Optional interfaces
+
+Some providers implement more, without a capability of its own; a type
+assertion finds it as well:
+
+| Interface | Method | Implemented by |
+|---|---|---|
+| `KeyRemover` | `RemoveKey`: removes a key `EnableRescue` registered at the account ([keys at the provider](#keys-at-the-provider)) | `hetzner-robot`, `hetzner-cloud` |
+| `Preflight` | `Preflight`: a warning per setting at the provider that stands in the way of a rescue system or an installation, none when nothing does | `hetzner-robot` (its firewall lets no DNS answers in, so downloads in the rescue system fail), `pxe` |
+| `KeylessRescue` | `RescueTakesNoKey`: the machine's rescue system takes no SSH key, its password goes by mail, so say so before `EnableRescue` | `ovh` (a VPS) |
 
 ### Actions the provider accepted
 
@@ -176,6 +196,163 @@ on every type. `EnableRescue` on `hetzner-cloud` returns the rescue
 system's password only when the action finished: after an
 `*AcceptedError` the rescue system may be armed with a password the
 caller did not get.
+
+## Rescue systems
+
+`Rescue.EnableRescue` arms the provider's rescue system for the next
+boot, and the caller reboots the machine (`Power.Reboot`) unless
+`RescueInfo.Reboots` says the provider does. `RescueInfo` says how to
+log in: `Address`, `User` and, where the provider issues one,
+`Password`. Hetzner Robot issues a password only when it is given no
+keys; Hetzner Cloud always does. `DisableRescue` disarms the rescue
+system again.
+
+### Host keys
+
+A provider's rescue system makes new SSH host keys at every boot, so a
+program cannot know them from an earlier login. Some providers report
+them when they arm the rescue system:
+
+- **`hetzner-robot`** reports each host key with Robot's name for its
+  type (`RSA`, `ECDSA`, `ED25519`, `DSA`), its size in bits and its
+  fingerprint. Robot's documentation gives the fingerprint as MD5 in
+  colon-hex form, the form Robot identifies registered keys by
+  (`c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce`). ump reads a
+  `SHA256:` fingerprint as well, should Robot send one.
+- **`hetzner-cloud`** reports none, and neither do the other types'
+  rescue systems at the provider. A login there cannot check the host
+  key: trusting the first key that answers is the caller's choice, and
+  a password sent then goes to whoever answers. UMP's rescue system on
+  a `pxe` machine reports its host keys itself when it reports in to
+  the PXE server, not in `RescueInfo`
+  ([PXE serving](pxe.md#how-a-machine-boots)).
+
+`RescueInfo.HostKeys` holds them as text for a person to compare,
+Robot's type name and the fingerprint (`ED25519 c1:e4:08:...`).
+`RescueInfo.HostKeyFingerprints` holds them read, a
+`HostKeyFingerprint` each: `Type`, the key's SSH type (`ssh-ed25519`,
+`ssh-rsa`, `ecdsa-sha2-nistp256`; empty when the provider's name for it
+is not known), `Bits`, `Fingerprint`, and `Hash`, `md5` or `sha256`
+(empty when the fingerprint is in no form ump reads, and then it matches
+no key). In JSON:
+
+```json
+{"type":"ssh-ed25519","bits":256,"fingerprint":"c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce","hash":"md5"}
+```
+
+`HostKeyCallback` makes the host key check of
+`golang.org/x/crypto/ssh` from them. `HostKeyAlgorithms` asks the server
+for a key of a type the provider reported: a server with keys of several
+types shows one of its choice, and x/crypto/ssh asks for ECDSA before
+Ed25519.
+
+```go
+info, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: keys})
+// reboot, wait until the old system no longer answers
+cfg := &ssh.ClientConfig{
+	User:              info.User,
+	Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+	HostKeyCallback:   provider.HostKeyCallback(info.HostKeyFingerprints),
+	HostKeyAlgorithms: provider.HostKeyAlgorithms(info.HostKeyFingerprints),
+}
+client, err := ssh.Dial("tcp", net.JoinHostPort(info.Address, "22"), cfg)
+```
+
+The callback accepts a key when its fingerprint, made with the same
+hash, is one of those reported; the fingerprint covers the key's type
+too. Any other key is refused with an error that matches
+`ErrHostKeyMismatch` and names the key the server showed (its type and
+its SHA256 and MD5 fingerprints). When the provider reported none, every
+key is refused with `ErrNoHostKeys`. Both are wrapped, also in the
+handshake error of x/crypto/ssh: test with `errors.Is`. `CheckHostKey`
+makes the same check for one key, `HostKeyFingerprint.Matches` for one
+fingerprint. `ParseFingerprint` reads a fingerprint in either form
+(`SHA256:` and base64; MD5 in colon-hex, with or without `MD5:`) and
+writes it as `ssh.FingerprintSHA256` and `ssh.FingerprintLegacyMD5` do.
+
+### Keys at the provider
+
+`EnableRescue` puts `RescueOptions.Keys` into the rescue system.
+`hetzner-robot` and `hetzner-cloud` take only keys registered at the
+account, so a key they do not have yet is registered first, under its
+`Name`: in Robot's key management, or as an SSH key of the Cloud
+project (with part of the fingerprint added when the name is taken).
+It stays there. A `PublicKey` holds `Data`, the `authorized_keys` line,
+and `Fingerprint`, its MD5 fingerprint in colon-hex form
+(`ssh.FingerprintLegacyMD5`). Both types find a key by `Fingerprint`,
+else by the fingerprint of `Data`, in `EnableRescue` and in
+`RemoveKey` alike; a key with neither, or with a fingerprint in another
+form, is refused before a request is sent for it.
+
+`RescueInfo.RegisteredKeys` names the keys this `EnableRescue`
+registered, by their MD5 fingerprints. A key the account had already is
+not among them: `EnableRescue` uses it rather than registering it
+twice, whoever registered it. When `EnableRescue` fails after it
+registered keys (Robot refuses to arm the rescue system, a rate limit),
+it returns a `RescueInfo` with only `RegisteredKeys` set, together with
+the error, so a program that keeps track of them does not lose one.
+
+`KeyRemover.RemoveKey` removes such a key again:
+
+```go
+if kr, ok := p.(provider.KeyRemover); ok {
+	for _, fp := range info.RegisteredKeys {
+		err = errors.Join(err, kr.RemoveKey(ctx, provider.PublicKey{Fingerprint: fp}))
+	}
+}
+```
+
+- **`hetzner-robot`:** `DELETE /key/{fingerprint}`, one request.
+- **`hetzner-cloud`:** `GET /ssh_keys?fingerprint=`, then `DELETE
+  /ssh_keys/{id}`. A token with read permission only is refused.
+
+`RemoveKey` removes the account's key with the fingerprint whoever
+registered it, so pass only keys that `RegisteredKeys` named, not one
+that people use too. A key the account does not have is not an error.
+Remove a key only when no rescue system armed with it is still to
+boot: whether one armed before keeps the key is up to the provider.
+ump's CLI removes no key ([keys](keys.md#keys-in-rescue-systems)).
+
+## Reverse DNS
+
+`ReverseDNS.PTRs` lists the PTR entries of a machine's public
+addresses, the primary IPv4 first. `SetPTR` sets the entry of one
+address; an empty name removes it, and Hetzner Cloud then shows its
+default again.
+
+- **`hetzner-cloud`** reads the server (`GET /servers/{id}`) at every
+  call.
+- **`hetzner-robot`** reads the account's whole list (`GET /rdns`) and
+  keeps it for ten minutes: a provider that is kept sees an entry
+  changed elsewhere (Robot's web interface, another program) within ten
+  minutes, and while Robot answers it asks for the list at most once in
+  ten minutes. After `SetPTR` the list is dropped and the next call
+  reads it again; a read that started before `SetPTR` was done is not
+  kept, as it may not have the change. When a read fails (a rate limit,
+  an outage, no answer within two minutes), Robot is not asked again
+  for a minute: the calls meanwhile get the list read before, or the
+  failure when there is none. Calls at the same time share one read,
+  and each waits for it only as long as its own context lets it: a call
+  that gives up gets an error that wraps its context's and leaves the
+  read to the others. The provider's other calls do not wait for a
+  read.
+
+`SetPTR` sends the name as it is given. `PTRName` checks a name as `ump
+server rdns set` does and returns it as `SetPTR` takes it: one dot at
+the end is dropped (`web-01.example.net.`), and what is left must be a
+host name, labels of lower-case letters, digits and hyphens with dots
+between them, each 1 to 63 characters that neither start nor end with
+a hyphen, at most 253 characters in all. Upper-case letters are refused,
+not lowered. The empty name is refused as well: to remove an entry, pass
+`""` to `SetPTR` itself.
+
+```go
+name, err := provider.PTRName(input)
+if err != nil {
+	return err // invalid name "Web_01": use lower-case letters, digits and hyphens, with dots between labels
+}
+err = rd.SetPTR(ctx, m, netip.MustParseAddr(m.IPv4), name)
+```
 
 ## Hardware
 
@@ -284,6 +461,11 @@ The other types do not report hardware yet.
   with the reason (the catalog does not list the product or names no
   hardware for it, Robot refused the catalog), so test for it with
   `errors.Is`, not with `==`.
+- **`ErrNoHostKeys`** and **`ErrHostKeyMismatch`** come from
+  `CheckHostKey` and the callback of `HostKeyCallback`: the provider
+  reported no host keys, or the server's key is none of those it
+  reported. They are wrapped; test with `errors.Is`. See [host
+  keys](#host-keys).
 - **`*FieldError`** and **`*UnknownTypeError`** come from `Build`.
 - A machine whose `ID` the provider cannot read (not a number where the
   provider numbers its servers) is refused before any request, with a

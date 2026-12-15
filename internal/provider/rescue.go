@@ -19,7 +19,9 @@ type PublicKey struct {
 	// Data is the authorized_keys line: type, base64 blob, comment.
 	Data string
 	// Fingerprint is the MD5 fingerprint in colon-hex form, which is how
-	// the providers identify registered keys.
+	// the providers identify registered keys. When it is empty, the
+	// providers that keep keys (Hetzner Robot and Cloud) work it out
+	// from Data.
 	Fingerprint string
 }
 
@@ -58,13 +60,38 @@ type RescueInfo struct {
 	// down first.
 	Ready bool `json:"-"`
 	// HostKeys are the fingerprints of the rescue system's SSH host keys
-	// when the provider reports them, for the operator to compare.
+	// when the provider reports them, for the operator to compare: the
+	// provider's name for the key type, a space and the fingerprint as
+	// the provider gives it (Hetzner Robot: "ED25519 c1:e4:08:...").
 	HostKeys []string `json:"host_keys,omitempty"`
+	// HostKeyFingerprints are the same host keys read: each one's SSH
+	// type, its fingerprint and the hash that made it, to check the
+	// rescue system's host key against (CheckHostKey, HostKeyCallback).
+	// Empty when the provider reports none (Hetzner Cloud).
+	HostKeyFingerprints []HostKeyFingerprint `json:"host_key_fingerprints,omitempty" yaml:"host_key_fingerprints,omitempty"`
+	// RegisteredKeys are the MD5 fingerprints, in colon-hex form, of the
+	// keys of RescueOptions.Keys that this call registered at the
+	// account (Hetzner Robot's key management, a Hetzner Cloud project's
+	// SSH keys). A key the account had already is not among them: these
+	// are the keys to pass to KeyRemover.RemoveKey. When EnableRescue
+	// fails after it registered keys, it returns a RescueInfo with only
+	// this field set, together with the error.
+	RegisteredKeys []string `json:"registered_keys,omitempty" yaml:"registered_keys,omitempty"`
 	// Arm is the network boot armed for the rescue system, which
 	// RescueWaiter.WaitRescue waits for (PXE).
 	Arm string `json:"arm,omitempty"`
 	// Until is when an armed boot expires (PXE).
 	Until *time.Time `json:"until,omitempty"`
+}
+
+// RegisteredOnly returns what an EnableRescue that failed returns with
+// its error: nil, or a RescueInfo that names only the keys it registered
+// before the failure (RescueInfo.RegisteredKeys).
+func RegisteredOnly(fingerprints []string) *RescueInfo {
+	if len(fingerprints) == 0 {
+		return nil
+	}
+	return &RescueInfo{RegisteredKeys: fingerprints}
 }
 
 // Rescue is implemented by providers that can boot a machine into a
@@ -75,6 +102,22 @@ type Rescue interface {
 	RescueEnabled(ctx context.Context, m Machine) (bool, error)
 	EnableRescue(ctx context.Context, m Machine, opts RescueOptions) (*RescueInfo, error)
 	DisableRescue(ctx context.Context, m Machine) error
+}
+
+// KeyRemover is implemented by providers that keep the SSH keys
+// EnableRescue registers at the account (Hetzner Robot's key
+// management, a Hetzner Cloud project's SSH keys), to remove one again.
+// The keys stay there otherwise.
+type KeyRemover interface {
+	// RemoveKey removes the account's key with the key's MD5
+	// fingerprint (its Fingerprint, else the fingerprint of its Data),
+	// whoever registered it: EnableRescue uses a key the account has
+	// already rather than registering it again, so pass only the keys
+	// RescueInfo.RegisteredKeys names. A key the account does not have
+	// is not an error. Remove a key only when no rescue system armed
+	// with it is still to boot: whether one armed before keeps the key
+	// is up to the provider.
+	RemoveKey(ctx context.Context, key PublicKey) error
 }
 
 // RescueWaiter is implemented by providers whose rescue system says when
