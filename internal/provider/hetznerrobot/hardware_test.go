@@ -36,7 +36,8 @@ const catalogJSON = `[
     "traffic": "unlimited", "dist": [], "arch": [64], "lang": ["en"], "location": ["FSN1"], "prices": [], "orderable_addons": []}}
 ]`
 
-// fakeClock replaces the catalog cache's clock for a test.
+// fakeClock replaces the clock of the catalog and reverse DNS caches for
+// a test.
 func fakeClock(t *testing.T) *time.Time {
 	t.Helper()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)

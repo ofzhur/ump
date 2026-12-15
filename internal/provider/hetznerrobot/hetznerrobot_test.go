@@ -2,6 +2,8 @@ package hetznerrobot
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,8 +11,11 @@ import (
 	"net/netip"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/internal/provider"
 )
@@ -465,6 +470,10 @@ func TestPowerAndRescue(t *testing.T) {
 	if info.Password != "r3scue" || info.Address != "203.0.113.10" || info.User != "root" || strings.Join(info.HostKeys, ",") != "ED25519 aa:bb:cc" {
 		t.Errorf("rescue info: %+v", info)
 	}
+	// ops was there already, laptop was registered
+	if want := []string{"d7:0b:dd:9a:1b:64:cf:90:82:28:e2:50:f2:dc:bf:81"}; !reflect.DeepEqual(info.RegisteredKeys, want) {
+		t.Errorf("RegisteredKeys: %q; want %q", info.RegisteredKeys, want)
+	}
 	if on, _ := rs.RescueEnabled(context.Background(), m); !on {
 		t.Error("rescue not active")
 	}
@@ -476,6 +485,630 @@ func TestPowerAndRescue(t *testing.T) {
 	}
 	if len(keys) != 2 {
 		t.Errorf("keys registered: %v", keys)
+	}
+}
+
+// TestRescueHostKeys: Robot reports the rescue system's host keys as its
+// key type, size and MD5 fingerprint; RescueInfo keeps them as text and
+// read, and the key the rescue system shows is checked against them.
+func TestRescueHostKeys(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := strings.ToUpper(ssh.FingerprintLegacyMD5(hostKey.PublicKey()))
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/boot/321/rescue":
+			w.Write([]byte(`{"rescue":{"server_ip":"203.0.113.10","server_number":321,"os":"linux","arch":64,"active":true,"password":null,"authorized_key":[],
+			  "host_key":[{"key":{"fingerprint":"c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce","type":"RSA","size":4096}},
+			    {"key":{"fingerprint":"` + fp + `","type":"ED25519","size":256}},
+			    {"key":{"fingerprint":"","type":"DSA","size":1024}}]}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+	info, err := inv.(provider.Rescue).EnableRescue(context.Background(), m, provider.RescueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"RSA c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce", "ED25519 " + fp, "DSA"}; !reflect.DeepEqual(info.HostKeys, want) {
+		t.Errorf("HostKeys: %q; want %q", info.HostKeys, want)
+	}
+	want := []provider.HostKeyFingerprint{
+		{Type: "ssh-rsa", Bits: 4096, Fingerprint: "c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce", Hash: provider.FingerprintMD5},
+		{Type: "ssh-ed25519", Bits: 256, Fingerprint: strings.ToLower(fp), Hash: provider.FingerprintMD5},
+	}
+	if !reflect.DeepEqual(info.HostKeyFingerprints, want) {
+		t.Errorf("HostKeyFingerprints:\n got %+v\nwant %+v", info.HostKeyFingerprints, want)
+	}
+	if err := provider.CheckHostKey(info.HostKeyFingerprints, hostKey.PublicKey()); err != nil {
+		t.Errorf("the rescue system's key: %v", err)
+	}
+	if got := provider.HostKeyAlgorithms(info.HostKeyFingerprints); !reflect.DeepEqual(got, []string{"ssh-ed25519", "rsa-sha2-512", "rsa-sha2-256"}) {
+		t.Errorf("HostKeyAlgorithms: %v", got)
+	}
+}
+
+// TestEnableRescueKeys: a key given by its public key alone is found by
+// the fingerprint of its data and registered only when the account does
+// not have it; RescueInfo.RegisteredKeys names the registered ones, also
+// when arming fails after. A key without a fingerprint to find it by is
+// refused before any request.
+func TestEnableRescueKeys(t *testing.T) {
+	newKey := func() (provider.PublicKey, string) {
+		t.Helper()
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := ssh.NewPublicKey(priv.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return provider.PublicKey{Name: "meshi", Data: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}, ssh.FingerprintLegacyMD5(pub)
+	}
+	known, knownFP := newKey()
+	fresh, freshFP := newKey()
+	other, otherFP := newKey()
+	keys := map[string]string{knownFP: known.Data} // fingerprint: data
+	var log []string
+	refuseArm := false
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/key":
+			var items []string
+			for fp, data := range keys {
+				items = append(items, `{"key":{"name":"k","fingerprint":"`+fp+`","type":"ED25519","size":256,"data":"`+data+`"}}`)
+			}
+			w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+		case r.Method == http.MethodPost && r.URL.Path == "/key":
+			r.ParseForm()
+			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.PostForm.Get("data")))
+			if err != nil {
+				t.Errorf("key form: %v", r.PostForm)
+				http.NotFound(w, r)
+				return
+			}
+			fp := ssh.FingerprintLegacyMD5(pub)
+			if _, ok := keys[fp]; ok {
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"error":{"status":409,"code":"KEY_ALREADY_EXISTS","message":"key already exists"}}`))
+				return
+			}
+			keys[fp] = r.PostForm.Get("data")
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"key":{"name":"` + r.PostForm.Get("name") + `","fingerprint":"` + fp + `","type":"ED25519","size":256,"data":"` + keys[fp] + `"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/boot/321/rescue":
+			if refuseArm {
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"error":{"status":409,"code":"BOOT_ALREADY_ENABLED","message":"another boot option is active"}}`))
+				return
+			}
+			r.ParseForm()
+			if got, want := r.PostForm["authorized_key[]"], []string{knownFP, freshFP}; !reflect.DeepEqual(got, want) {
+				t.Errorf("authorized_key[]: %q; want %q", got, want)
+			}
+			w.Write([]byte(`{"rescue":{"server_ip":"203.0.113.10","server_number":321,"os":"linux","arch":64,"active":true,"password":null,"authorized_key":[],"host_key":[]}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	rs := inv.(provider.Rescue)
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+	ctx := context.Background()
+	info, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{known, fresh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{freshFP}; !reflect.DeepEqual(info.RegisteredKeys, want) {
+		t.Errorf("RegisteredKeys: %q; want %q", info.RegisteredKeys, want)
+	}
+	if strings.Count(strings.Join(log, "\n"), "POST /key") != 1 {
+		t.Errorf("requests:\n%s", strings.Join(log, "\n"))
+	}
+
+	// arming refused after a key was registered: the key is reported
+	refuseArm = true
+	info, err = rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{known, other}})
+	if err == nil {
+		t.Fatal("arming refused: no error")
+	}
+	if info == nil || !reflect.DeepEqual(info.RegisteredKeys, []string{otherFP}) || info.Address != "" || info.Password != "" {
+		t.Errorf("arming refused: %+v", info)
+	}
+	// nothing registered before the failure: no RescueInfo
+	if info, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{known}}); err == nil || info != nil {
+		t.Errorf("arming refused, nothing registered: %+v, %v", info, err)
+	}
+
+	before := len(log)
+	for _, bad := range []provider.PublicKey{{Name: "x"}, {Name: "x", Data: "ssh-ed25519 not-base64"}, {Name: "x", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}} {
+		if _, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{bad}}); err == nil {
+			t.Errorf("%+v: no error", bad)
+		}
+	}
+	if len(log) != before {
+		t.Errorf("requests for keys without an MD5 fingerprint: %v", log[before:])
+	}
+}
+
+// TestRemoveKey: DELETE /key/{fingerprint}, a request each; a key the
+// account does not have is no error, a fingerprint that is none is
+// refused before any request.
+func TestRemoveKey(t *testing.T) {
+	keys := map[string]bool{"0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0": true}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys[ssh.FingerprintLegacyMD5(pub)] = true
+	var log []string
+	refuse := false
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.Path)
+		fp, ok := strings.CutPrefix(r.URL.Path, "/key/")
+		switch {
+		case refuse:
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"error":{"status":401,"code":"UNAUTHORIZED","message":"Unauthorized"}}`))
+		case r.Method == http.MethodDelete && ok && keys[fp]:
+			delete(keys, fp)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && ok:
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"error":{"status":404,"code":"NOT_FOUND","message":"Key not found"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	kr, ok := inv.(provider.KeyRemover)
+	if !ok {
+		t.Fatal("the Robot provider is no KeyRemover")
+	}
+	ctx := context.Background()
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "ops", Fingerprint: "0F:1E:2D:3C:4B:5A:69:78:87:96:A5:B4:C3:D2:E1:F0"}); err != nil {
+		t.Errorf("a registered key: %v", err)
+	}
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "ops", Fingerprint: "0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0"}); err != nil {
+		t.Errorf("a key already gone: %v", err)
+	}
+	// by its public key alone
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "meshi", Data: string(ssh.MarshalAuthorizedKey(pub))}); err != nil {
+		t.Errorf("by its data: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Errorf("keys left: %v", keys)
+	}
+	before := len(log)
+	for _, bad := range []provider.PublicKey{{Name: "x"}, {Name: "x", Fingerprint: "../server/321"}, {Name: "x", Fingerprint: ssh.FingerprintSHA256(pub)}} {
+		if err := kr.RemoveKey(ctx, bad); err == nil {
+			t.Errorf("%+v: no error", bad)
+		}
+	}
+	if len(log) != before {
+		t.Errorf("requests for keys without an MD5 fingerprint: %v", log[before:])
+	}
+	refuse = true
+	var apiErr *provider.APIError
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "ops", Data: string(ssh.MarshalAuthorizedKey(pub))}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+		t.Errorf("refused: %v", err)
+	}
+	wantLog := []string{"DELETE /key/0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0", "DELETE /key/0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0",
+		"DELETE /key/" + ssh.FingerprintLegacyMD5(pub), "DELETE /key/" + ssh.FingerprintLegacyMD5(pub)}
+	if !reflect.DeepEqual(log, wantLog) {
+		t.Errorf("requests:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// TestReverseDNSExpires: the account's entries are kept for rdnsTTL, so
+// a provider that is kept sees an entry changed elsewhere after that. A
+// failed fetch is kept for rdnsRetry: the entries fetched before serve
+// meanwhile, or the failure when SetPTR dropped them, and Robot is not
+// asked again before. A caller whose context has ended asks nothing and
+// leaves nothing behind.
+func TestReverseDNSExpires(t *testing.T) {
+	clock := fakeClock(t)
+	ptr := "web-01.example.net"
+	lists := 0
+	refuse := false
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/server/321":
+			w.Write([]byte(serverDetailJSON))
+		case r.Method == http.MethodGet && r.URL.Path == "/rdns":
+			lists++
+			if refuse {
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte(`{"error":{"status":403,"code":"RATE_LIMIT_EXCEEDED","message":"Rate limit exceeded"}}`))
+				return
+			}
+			w.Write([]byte(`[{"rdns":{"ip":"203.0.113.10","ptr":"` + ptr + `"}}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/rdns/203.0.113.10":
+			r.ParseForm()
+			ptr = r.PostForm.Get("ptr")
+			w.Write([]byte(`{"rdns":{"ip":"203.0.113.10","ptr":"` + ptr + `"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	rd := inv.(provider.ReverseDNS)
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+	name := func() string {
+		t.Helper()
+		ptrs, err := rd.PTRs(context.Background(), m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ptrs[0].Name
+	}
+	rateLimited := func(err error) bool {
+		var apiErr *provider.APIError
+		return errors.As(err, &apiErr) && apiErr.Code == "RATE_LIMIT_EXCEEDED"
+	}
+	if got := name(); got != "web-01.example.net" || lists != 1 {
+		t.Fatalf("first: %q after %d lists", got, lists)
+	}
+	ptr = "changed.example.net" // in Robot's web interface
+	*clock = clock.Add(rdnsTTL - time.Second)
+	if got := name(); got != "web-01.example.net" || lists != 1 {
+		t.Errorf("within the TTL: %q after %d lists", got, lists)
+	}
+	*clock = clock.Add(time.Second)
+	if got := name(); got != "changed.example.net" || lists != 2 {
+		t.Errorf("after the TTL: %q after %d lists", got, lists)
+	}
+
+	// refused after the TTL: the entries fetched before serve, and Robot
+	// is asked again only after rdnsRetry
+	ptr = "third.example.net"
+	refuse = true
+	*clock = clock.Add(rdnsTTL)
+	if got := name(); got != "changed.example.net" || lists != 3 {
+		t.Errorf("refused: %q after %d lists", got, lists)
+	}
+	*clock = clock.Add(rdnsRetry - time.Second)
+	if got := name(); got != "changed.example.net" || lists != 3 {
+		t.Errorf("within the retry: %q after %d lists", got, lists)
+	}
+	refuse = false
+	*clock = clock.Add(time.Second)
+	if got := name(); got != "third.example.net" || lists != 4 {
+		t.Errorf("after the retry: %q after %d lists", got, lists)
+	}
+
+	// SetPTR drops the entries: a refusal then is the error, kept for
+	// rdnsRetry without another request
+	if err := rd.SetPTR(context.Background(), m, netip.MustParseAddr("203.0.113.10"), "fourth.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	refuse = true
+	if _, err := rd.PTRs(context.Background(), m); !rateLimited(err) || lists != 5 {
+		t.Errorf("refused after SetPTR: %v after %d lists", err, lists)
+	}
+	*clock = clock.Add(rdnsRetry - time.Second)
+	if _, err := rd.PTRs(context.Background(), m); !rateLimited(err) || lists != 5 {
+		t.Errorf("within the retry after SetPTR: %v after %d lists", err, lists)
+	}
+	refuse = false
+	*clock = clock.Add(time.Second)
+	if got := name(); got != "fourth.example.net" || lists != 6 {
+		t.Errorf("after the retry after SetPTR: %q after %d lists", got, lists)
+	}
+
+	// the caller's context ended: nothing is kept, the next call asks
+	*clock = clock.Add(rdnsTTL)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	before := lists
+	if _, err := inv.(*Provider).allRDNS(ctx); !errors.Is(err, context.Canceled) || lists != before {
+		t.Errorf("cancelled: %v after %d lists, %d before", err, lists, before)
+	}
+	if got := name(); got != "fourth.example.net" || lists != before+1 {
+		t.Errorf("after a cancelled fetch: %q after %d lists, %d before", got, lists, before)
+	}
+}
+
+// TestSetPTRDropsEntriesAfterTheChange: a lookup while SetPTR's change
+// is in flight fetches the list without the change, so SetPTR drops the
+// entries once the change is done, not before; the next lookup has it.
+func TestSetPTRDropsEntriesAfterTheChange(t *testing.T) {
+	fakeClock(t)
+	var mu sync.Mutex
+	ptr := "old.example.net"
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+	var rd provider.ReverseDNS
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/server/321":
+			w.Write([]byte(serverDetailJSON))
+		case r.Method == http.MethodGet && r.URL.Path == "/rdns":
+			mu.Lock()
+			current := ptr
+			mu.Unlock()
+			w.Write([]byte(`[{"rdns":{"ip":"203.0.113.10","ptr":"` + current + `"}}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/rdns/203.0.113.10":
+			// another lookup while the change is in flight
+			during := make(chan string)
+			go func() {
+				ptrs, err := rd.PTRs(context.Background(), m)
+				if err != nil {
+					t.Errorf("PTRs during the change: %v", err)
+					during <- ""
+					return
+				}
+				during <- ptrs[0].Name
+			}()
+			if got := <-during; got != "old.example.net" {
+				t.Errorf("during the change: %q", got)
+			}
+			r.ParseForm()
+			mu.Lock()
+			ptr = r.PostForm.Get("ptr")
+			mu.Unlock()
+			w.Write([]byte(`{"rdns":{"ip":"203.0.113.10","ptr":"` + r.PostForm.Get("ptr") + `"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	rd = inv.(provider.ReverseDNS)
+	if err := rd.SetPTR(context.Background(), m, netip.MustParseAddr("203.0.113.10"), "new.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	ptrs, err := rd.PTRs(context.Background(), m)
+	if err != nil || ptrs[0].Name != "new.example.net" {
+		t.Errorf("after SetPTR: %+v, %v", ptrs, err)
+	}
+}
+
+// robotWithSlowRDNS fakes Robot with the server 321 in its listing, its
+// power state and its record, and the reverse DNS entries of its IPv4
+// address; ptr is the name Robot has, and POST /rdns sets it. The first
+// GET /rdns, or every one when all is true, reports its arrival on
+// arrived and answers with the name as it was then once release is
+// closed. It returns the provider and the count of GET /rdns.
+func robotWithSlowRDNS(t *testing.T, ptr string, all bool, arrived, release chan struct{}) (provider.Inventory, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	lists := 0
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/server":
+			w.Write([]byte(serversJSON))
+		case r.URL.Path == "/reset/321":
+			w.Write([]byte(`{"reset": {"server_number": 321, "operating_status": "running"}}`))
+		case r.URL.Path == "/server/321":
+			w.Write([]byte(serverDetailJSON))
+		case r.Method == http.MethodGet && r.URL.Path == "/rdns":
+			mu.Lock()
+			lists++
+			slow, current := all || lists == 1, ptr
+			mu.Unlock()
+			if slow {
+				arrived <- struct{}{}
+				<-release
+			}
+			w.Write([]byte(`[{"rdns":{"ip":"203.0.113.10","ptr":"` + current + `"}}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/rdns/203.0.113.10":
+			r.ParseForm()
+			mu.Lock()
+			ptr = r.PostForm.Get("ptr")
+			mu.Unlock()
+			w.Write([]byte(`{"rdns":{"ip":"203.0.113.10","ptr":"` + r.PostForm.Get("ptr") + `"}}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	return inv, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return lists
+	}
+}
+
+// TestReverseDNSFetchKeepsNoOneWaiting: while a fetch of the reverse DNS
+// entries hangs, the provider's other calls (a server lookup, a listing,
+// a change of an entry) do not wait for it, and a lookup whose context
+// ends returns at once with its context's error; the lookup that waits
+// gets the entries, and all of them cost one request.
+func TestReverseDNSFetchKeepsNoOneWaiting(t *testing.T) {
+	fakeClock(t)
+	arrived, release := make(chan struct{}, 10), make(chan struct{})
+	inv, lists := robotWithSlowRDNS(t, "web-01.example.net", false, arrived, release)
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	p := inv.(*Provider)
+	rd := inv.(provider.ReverseDNS)
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+
+	first := make(chan error, 1)
+	go func() {
+		ptrs, err := rd.PTRs(context.Background(), m)
+		if err == nil && ptrs[0].Name != "web-01.example.net" {
+			err = fmt.Errorf("got %+v", ptrs)
+		}
+		first <- err
+	}()
+	<-arrived
+
+	within := func(what string, call func(ctx context.Context) error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- call(ctx) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("%s: %v", what, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s waits for the fetch of the reverse DNS entries", what)
+			unblock()
+			<-done
+		}
+	}
+	within("a server lookup", func(ctx context.Context) error {
+		_, err := p.server(ctx, m)
+		return err
+	})
+	within("a listing", func(ctx context.Context) error {
+		_, err := inv.List(ctx)
+		return err
+	})
+
+	// lookups that give up: one with a deadline, one cancelled
+	timed, cancelTimed := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancelTimed()
+	canceled, cancel := context.WithCancel(context.Background())
+	results := make(chan error, 2)
+	for _, ctx := range []context.Context{timed, canceled} {
+		go func() {
+			_, err := rd.PTRs(ctx, m)
+			results <- err
+		}()
+	}
+	cancel()
+	for range 2 {
+		select {
+		case err := <-results:
+			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+				t.Errorf("a lookup whose context ended: %v; want its context's error", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Error("a lookup whose context ended still waits for another lookup's fetch")
+			unblock()
+		}
+	}
+
+	// a change goes through, and the fetch that started before keeps
+	// nothing (see TestSetPTRDuringFetch)
+	within("a change of an entry", func(ctx context.Context) error {
+		return rd.SetPTR(ctx, m, netip.MustParseAddr("203.0.113.10"), "other.example.net")
+	})
+
+	unblock()
+	if err := <-first; err != nil {
+		t.Errorf("the lookup that waited: %v", err)
+	}
+	if n := lists(); n != 1 {
+		t.Errorf("%d GET /rdns, want 1", n)
+	}
+}
+
+// TestSetPTRDuringFetch: a fetch of the reverse DNS entries that started
+// before a SetPTR was done may not have the change, so it keeps nothing:
+// the lookup that started it gets its list, and the next lookup asks
+// Robot again and has the change, whether the fetch ended before then or
+// still hangs. A fetch that ends late does not replace newer entries.
+func TestSetPTRDuringFetch(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		endsFirst bool
+	}{
+		{"the fetch ends before the next lookup", true},
+		{"the fetch still hangs at the next lookup", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fakeClock(t)
+			arrived, release := make(chan struct{}, 10), make(chan struct{})
+			inv, lists := robotWithSlowRDNS(t, "old.example.net", false, arrived, release)
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(unblock)
+			rd := inv.(provider.ReverseDNS)
+			m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+			name := func(when string) string {
+				t.Helper()
+				ptrs, err := rd.PTRs(context.Background(), m)
+				if err != nil {
+					t.Fatalf("%s: %v", when, err)
+				}
+				return ptrs[0].Name
+			}
+
+			first := make(chan string, 1)
+			go func() {
+				ptrs, err := rd.PTRs(context.Background(), m)
+				if err != nil {
+					t.Errorf("the lookup that started the fetch: %v", err)
+					first <- ""
+					return
+				}
+				first <- ptrs[0].Name
+			}()
+			<-arrived
+			if err := rd.SetPTR(context.Background(), m, netip.MustParseAddr("203.0.113.10"), "new.example.net"); err != nil {
+				t.Fatal(err)
+			}
+			if c.endsFirst {
+				unblock()
+				if got := <-first; got != "old.example.net" {
+					t.Errorf("the lookup that started the fetch: %q, want its list's", got)
+				}
+			}
+			if got := name("next"); got != "new.example.net" || lists() != 2 {
+				t.Errorf("next lookup: %q after %d GET /rdns, want the change after 2", got, lists())
+			}
+			if !c.endsFirst {
+				unblock()
+				if got := <-first; got != "old.example.net" {
+					t.Errorf("the lookup that started the fetch: %q, want its list's", got)
+				}
+			}
+			if got := name("then"); got != "new.example.net" || lists() != 2 {
+				t.Errorf("then: %q after %d GET /rdns, want the change kept", got, lists())
+			}
+		})
+	}
+}
+
+// TestReverseDNSFetchTimeout: a fetch of the reverse DNS entries has a
+// time limit of its own, so that lookups without a deadline do not wait
+// for ever on an API that does not answer; its failure is kept like
+// another.
+func TestReverseDNSFetchTimeout(t *testing.T) {
+	fakeClock(t)
+	saved := rdnsFetchTimeout
+	rdnsFetchTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { rdnsFetchTimeout = saved })
+	arrived, release := make(chan struct{}, 10), make(chan struct{})
+	inv, lists := robotWithSlowRDNS(t, "web-01.example.net", true, arrived, release)
+	t.Cleanup(func() { close(release) })
+	rd := inv.(provider.ReverseDNS)
+	m := provider.Machine{ID: "321", IPv4: "203.0.113.10"}
+	done := make(chan error, 1)
+	go func() {
+		_, err := rd.PTRs(context.Background(), m)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a fetch that hangs gave entries")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a fetch that hangs is not given up")
+	}
+	if _, err := rd.PTRs(context.Background(), m); err == nil || lists() != 1 {
+		t.Errorf("again: %v after %d GET /rdns; want the kept failure", err, lists())
 	}
 }
 

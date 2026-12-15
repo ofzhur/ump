@@ -2,16 +2,22 @@ package hetznercloud
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/internal/provider"
 )
@@ -434,6 +440,10 @@ func TestPowerAndRescue(t *testing.T) {
 	if info.Password != "s3cret" || info.User != "root" || info.Address != "198.51.100.1" {
 		t.Errorf("rescue info: %+v", info)
 	}
+	// ops was there already, laptop was registered
+	if want := []string{"d7:0b:dd:9a:1b:64:cf:90:82:28:e2:50:f2:dc:bf:81"}; !reflect.DeepEqual(info.RegisteredKeys, want) {
+		t.Errorf("RegisteredKeys: %q; want %q", info.RegisteredKeys, want)
+	}
 	if on, _ := rs.RescueEnabled(context.Background(), m); !on {
 		t.Error("rescue not enabled")
 	}
@@ -574,6 +584,237 @@ func TestHardwareFromServerType(t *testing.T) {
 				t.Errorf("\n got %+v\nwant %+v", hw, c.want)
 			}
 		})
+	}
+}
+
+// TestEnableRescueKeys: a key given by its public key alone is looked up
+// by the fingerprint of its data, and registered only when the project
+// does not have it, under another name when its own is taken;
+// RescueInfo.RegisteredKeys names the registered ones, also when arming
+// fails after. A key without a fingerprint to find it by is refused
+// before any request.
+func TestEnableRescueKeys(t *testing.T) {
+	newKey := func() (provider.PublicKey, string) {
+		t.Helper()
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := ssh.NewPublicKey(priv.Public())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return provider.PublicKey{Name: "meshi", Data: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}, ssh.FingerprintLegacyMD5(pub)
+	}
+	known, knownFP := newKey()
+	fresh, freshFP := newKey()
+	other, otherFP := newKey()
+	keys := map[string]int64{knownFP: 7} // fingerprint: ID
+	names := map[string]bool{"meshi": true}
+	var log []string
+	refuseArm := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.RequestURI())
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/ssh_keys":
+			fp := r.URL.Query().Get("fingerprint")
+			if fp == "" {
+				t.Errorf("a lookup without a fingerprint: %s", r.URL.RequestURI())
+			}
+			if id, ok := keys[fp]; ok {
+				fmt.Fprintf(w, `{"ssh_keys":[{"id":%d,"name":"meshi","fingerprint":"%s"}]}`, id, fp)
+				return
+			}
+			w.Write([]byte(`{"ssh_keys":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/ssh_keys":
+			var body struct {
+				Name      string `json:"name"`
+				PublicKey string `json:"public_key"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(body.PublicKey))
+			if err != nil {
+				t.Errorf("public_key %q: %v", body.PublicKey, err)
+				http.NotFound(w, r)
+				return
+			}
+			fp := ssh.FingerprintLegacyMD5(pub)
+			if names[body.Name] {
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"error":{"code":"uniqueness_error","message":"SSH key with the same name already exists"}}`))
+				return
+			}
+			if want := "meshi-" + strings.ReplaceAll(fp, ":", "")[:8]; body.Name != want {
+				t.Errorf("name %q; want %q", body.Name, want)
+			}
+			names[body.Name] = true
+			keys[fp] = int64(10 + len(keys))
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"ssh_key":{"id":%d,"name":"%s","fingerprint":"%s"}}`, keys[fp], body.Name, fp)
+		case r.Method == http.MethodPost && r.URL.Path == "/servers/42/actions/enable_rescue":
+			if refuseArm {
+				w.WriteHeader(http.StatusLocked)
+				w.Write([]byte(`{"error":{"code":"locked","message":"server is locked"}}`))
+				return
+			}
+			var body struct {
+				SSHKeys []int64 `json:"ssh_keys"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if want := []int64{7, keys[freshFP]}; !reflect.DeepEqual(body.SSHKeys, want) {
+				t.Errorf("ssh_keys: %v; want %v", body.SSHKeys, want)
+			}
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"action":{"id":901,"command":"enable_rescue","status":"success","progress":100},"root_password":"s3cret"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	rs := p.(provider.Rescue)
+	m := provider.Machine{ID: "42", IPv4: "198.51.100.1"}
+	ctx := context.Background()
+	info, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{known, fresh}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{freshFP}; !reflect.DeepEqual(info.RegisteredKeys, want) {
+		t.Errorf("RegisteredKeys: %q; want %q", info.RegisteredKeys, want)
+	}
+	if !strings.Contains(strings.Join(log, "\n"), "GET /ssh_keys?fingerprint="+url.QueryEscape(knownFP)) {
+		t.Errorf("requests:\n%s", strings.Join(log, "\n"))
+	}
+
+	// arming refused after a key was registered: the key is reported
+	refuseArm = true
+	info, err = rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{known, other}})
+	if err == nil {
+		t.Fatal("arming refused: no error")
+	}
+	if info == nil || !reflect.DeepEqual(info.RegisteredKeys, []string{otherFP}) || info.Password != "" {
+		t.Errorf("arming refused: %+v", info)
+	}
+	// nothing registered before the failure: no RescueInfo
+	if info, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{known}}); err == nil || info != nil {
+		t.Errorf("arming refused, nothing registered: %+v, %v", info, err)
+	}
+
+	before := len(log)
+	for _, bad := range []provider.PublicKey{{Name: "x"}, {Name: "x", Data: "ssh-ed25519 not-base64"}, {Name: "x", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}} {
+		if _, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: []provider.PublicKey{bad}}); err == nil {
+			t.Errorf("%+v: no error", bad)
+		}
+	}
+	if len(log) != before {
+		t.Errorf("requests for keys without an MD5 fingerprint: %v", log[before:])
+	}
+}
+
+// TestRemoveKey: the project's key with the fingerprint is found (GET
+// /ssh_keys?fingerprint=) and deleted (DELETE /ssh_keys/{id}, 204); a key
+// the project does not have is no error, and a token that may only read
+// is refused.
+func TestRemoveKey(t *testing.T) {
+	keys := map[string]int64{"0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0": 7, "d7:0b:dd:9a:1b:64:cf:90:82:28:e2:50:f2:dc:bf:81": 8}
+	var log []string
+	readOnly, goneMeanwhile := false, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.RequestURI())
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/ssh_keys":
+			fp := r.URL.Query().Get("fingerprint")
+			if id, ok := keys[fp]; ok {
+				fmt.Fprintf(w, `{"ssh_keys":[{"id":%d,"name":"ump-staging_ed25519","fingerprint":"%s","public_key":"ssh-ed25519 AAAA"}]}`, id, fp)
+				return
+			}
+			w.Write([]byte(`{"ssh_keys":[]}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/ssh_keys/"):
+			if readOnly {
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte(`{"error":{"code":"forbidden","message":"insufficient permissions"}}`))
+				return
+			}
+			if goneMeanwhile {
+				w.WriteHeader(http.StatusNotFound)
+				w.Write([]byte(`{"error":{"code":"not_found","message":"ssh_key not found"}}`))
+				return
+			}
+			for fp, id := range keys {
+				if r.URL.Path == "/ssh_keys/"+strconv.FormatInt(id, 10) {
+					delete(keys, fp)
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	kr, ok := p.(provider.KeyRemover)
+	if !ok {
+		t.Fatal("the Cloud provider is no KeyRemover")
+	}
+	ctx := context.Background()
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "ops", Fingerprint: "0F:1E:2D:3C:4B:5A:69:78:87:96:A5:B4:C3:D2:E1:F0"}); err != nil {
+		t.Errorf("a project key: %v", err)
+	}
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "ops", Fingerprint: "0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0"}); err != nil {
+		t.Errorf("a key already gone: %v", err)
+	}
+	if _, ok := keys["0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0"]; ok || len(keys) != 1 {
+		t.Errorf("keys left: %v", keys)
+	}
+	before := len(log)
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "x", Fingerprint: "SHA256:nope"}); err == nil || len(log) != before {
+		t.Errorf("not an MD5 fingerprint: %v, requests %v", err, log[before:])
+	}
+	readOnly = true
+	var apiErr *provider.APIError
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "laptop", Fingerprint: "d7:0b:dd:9a:1b:64:cf:90:82:28:e2:50:f2:dc:bf:81"}); !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden {
+		t.Errorf("read-only token: %v", err)
+	}
+	readOnly, goneMeanwhile = false, true
+	if err := kr.RemoveKey(ctx, provider.PublicKey{Name: "laptop", Fingerprint: "d7:0b:dd:9a:1b:64:cf:90:82:28:e2:50:f2:dc:bf:81"}); err != nil {
+		t.Errorf("deleted between the lookup and the delete: %v", err)
+	}
+	want := []string{
+		"GET /ssh_keys?fingerprint=0f%3A1e%3A2d%3A3c%3A4b%3A5a%3A69%3A78%3A87%3A96%3Aa5%3Ab4%3Ac3%3Ad2%3Ae1%3Af0", "DELETE /ssh_keys/7",
+		"GET /ssh_keys?fingerprint=0f%3A1e%3A2d%3A3c%3A4b%3A5a%3A69%3A78%3A87%3A96%3Aa5%3Ab4%3Ac3%3Ad2%3Ae1%3Af0",
+		"GET /ssh_keys?fingerprint=d7%3A0b%3Add%3A9a%3A1b%3A64%3Acf%3A90%3A82%3A28%3Ae2%3A50%3Af2%3Adc%3Abf%3A81", "DELETE /ssh_keys/8",
+		"GET /ssh_keys?fingerprint=d7%3A0b%3Add%3A9a%3A1b%3A64%3Acf%3A90%3A82%3A28%3Ae2%3A50%3Af2%3Adc%3Abf%3A81", "DELETE /ssh_keys/8",
+	}
+	if !reflect.DeepEqual(log, want) {
+		t.Errorf("requests:\n%s", strings.Join(log, "\n"))
+	}
+}
+
+// TestRescueReportsNoHostKeys: Hetzner Cloud reports no host keys for
+// its rescue system, so there is nothing to check a key against.
+func TestRescueReportsNoHostKeys(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/servers/42/actions/enable_rescue" {
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"action":{"id":901,"command":"enable_rescue","status":"success","progress":100},"root_password":"s3cret"}`))
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	info, err := p.(provider.Rescue).EnableRescue(context.Background(), provider.Machine{ID: "42", IPv4: "198.51.100.1"}, provider.RescueOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.HostKeys) != 0 || len(info.HostKeyFingerprints) != 0 {
+		t.Errorf("host keys: %+v", info)
+	}
+	if err := provider.CheckHostKey(info.HostKeyFingerprints, nil); !errors.Is(err, provider.ErrNoHostKeys) {
+		t.Errorf("CheckHostKey: %v", err)
 	}
 }
 

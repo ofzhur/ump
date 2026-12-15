@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -260,10 +259,11 @@ func (a *app) setRDNS(cmd *cobra.Command, ref, name, ipFlag, output string, remo
 		format = f
 	}
 	if !remove && name != "" {
-		name = strings.TrimSuffix(name, ".")
-		if err := validateServerName(name); err != nil {
+		ptr, err := provider.PTRName(name)
+		if err != nil {
 			return usageErrorf(cmd, "%v", err)
 		}
+		name = ptr
 	}
 	var ip netip.Addr
 	if ipFlag != "" {

@@ -26,7 +26,11 @@
 // no environment. See docs/library.md.
 package provider
 
-import iprov "github.com/ofzhur/ump/internal/provider"
+import (
+	"golang.org/x/crypto/ssh"
+
+	iprov "github.com/ofzhur/ump/internal/provider"
+)
 
 // The machine model.
 type (
@@ -146,6 +150,20 @@ type (
 	Disk = iprov.Disk
 )
 
+// Optional interfaces: found by a type assertion as the capability
+// interfaces are, without a capability of their own.
+type (
+	// KeyRemover removes a key EnableRescue registered at the account.
+	KeyRemover = iprov.KeyRemover
+	// KeylessRescue says whether a machine's rescue system takes no
+	// SSH key, so that a caller can say so before enabling it.
+	KeylessRescue = iprov.KeylessRescue
+	// Preflight warns of the provider's settings that stand in the way
+	// of a rescue system or an installation (a firewall at the
+	// provider).
+	Preflight = iprov.Preflight
+)
+
 // Power states and reboot modes.
 const (
 	PowerOn      = iprov.PowerOn
@@ -166,6 +184,65 @@ const (
 	DiskSSD  = iprov.DiskSSD
 	DiskHDD  = iprov.DiskHDD
 )
+
+// Host keys a provider reports for its rescue system, and the check of
+// a server's host key against them.
+type (
+	// HostKeyFingerprint is an SSH host key as a provider reports it:
+	// its type and its fingerprint (RescueInfo.HostKeyFingerprints).
+	HostKeyFingerprint = iprov.HostKeyFingerprint
+	// FingerprintHash says how a fingerprint was made.
+	FingerprintHash = iprov.FingerprintHash
+)
+
+// Fingerprint hashes.
+const (
+	FingerprintMD5    = iprov.FingerprintMD5
+	FingerprintSHA256 = iprov.FingerprintSHA256
+)
+
+var (
+	// ErrNoHostKeys is returned by CheckHostKey when the provider
+	// reported no host key fingerprints (Hetzner Cloud reports none).
+	ErrNoHostKeys = iprov.ErrNoHostKeys
+	// ErrHostKeyMismatch is returned by CheckHostKey when the server's
+	// host key is none of those the provider reported.
+	ErrHostKeyMismatch = iprov.ErrHostKeyMismatch
+)
+
+// ParseFingerprint reads an SSH key fingerprint, "SHA256:" and base64
+// or MD5 in colon-hex form, and returns its hash and the fingerprint as
+// ssh.FingerprintSHA256 and ssh.FingerprintLegacyMD5 write theirs.
+func ParseFingerprint(s string) (FingerprintHash, string, error) { return iprov.ParseFingerprint(s) }
+
+// CheckHostKey checks a server's host key against the fingerprints its
+// provider reported: nil when it is one of them, else an error that
+// matches ErrNoHostKeys or ErrHostKeyMismatch (errors.Is).
+func CheckHostKey(fingerprints []HostKeyFingerprint, key ssh.PublicKey) error {
+	return iprov.CheckHostKey(fingerprints, key)
+}
+
+// HostKeyCallback returns an ssh.HostKeyCallback that accepts only a
+// host key the fingerprints stand for (CheckHostKey); with none it
+// accepts no key.
+func HostKeyCallback(fingerprints []HostKeyFingerprint) ssh.HostKeyCallback {
+	return iprov.HostKeyCallback(fingerprints)
+}
+
+// HostKeyAlgorithms returns the host key algorithms of the key types the
+// fingerprints name, for ssh.ClientConfig.HostKeyAlgorithms, so that the
+// server shows a key that can be checked; nil (the default) when a type
+// is not known.
+func HostKeyAlgorithms(fingerprints []HostKeyFingerprint) []string {
+	return iprov.HostKeyAlgorithms(fingerprints)
+}
+
+// PTRName checks a name for a reverse DNS entry as ump's CLI does and
+// returns it as ReverseDNS.SetPTR takes it: one dot at the end dropped,
+// the rest a host name of lower-case letters, digits and hyphens, with
+// dots between labels. The empty name, which removes an entry, is
+// refused.
+func PTRName(name string) (string, error) { return iprov.PTRName(name) }
 
 // ErrHardwareUnknown is returned by HardwareReporter.Hardware when the
 // provider does not say what hardware the machine has, wrapped with the

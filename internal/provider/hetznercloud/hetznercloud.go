@@ -180,25 +180,51 @@ func (p *Provider) RescueEnabled(ctx context.Context, m provider.Machine) (bool,
 // EnableRescue implements provider.Rescue: the keys are registered in
 // the project when their fingerprints are unknown, then the rescue
 // system is armed for the next boot. The root password Hetzner issues is
-// returned; the caller reboots the machine.
+// returned; the caller reboots the machine. RescueInfo.RegisteredKeys
+// names the keys registered, also when a later step fails.
 func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts provider.RescueOptions) (*provider.RescueInfo, error) {
 	id, err := p.serverID(m)
 	if err != nil {
 		return nil, err
 	}
 	var keyIDs []int64
+	var registered []string
 	for _, k := range opts.Keys {
-		keyID, err := p.client.EnsureSSHKey(ctx, k)
+		keyID, created, err := p.client.EnsureSSHKey(ctx, k)
 		if err != nil {
-			return nil, err
+			return provider.RegisteredOnly(registered), err
 		}
 		keyIDs = append(keyIDs, keyID)
+		if created {
+			fp, _ := provider.KeyFingerprint(k) // EnsureSSHKey read it already
+			registered = append(registered, fp)
+		}
 	}
 	password, err := p.client.EnableRescue(ctx, id, keyIDs)
 	if err != nil {
-		return nil, err
+		return provider.RegisteredOnly(registered), err
 	}
-	return &provider.RescueInfo{Address: m.IPv4, User: "root", Password: password}, nil
+	return &provider.RescueInfo{Address: m.IPv4, User: "root", Password: password, RegisteredKeys: registered}, nil
+}
+
+// RemoveKey implements provider.KeyRemover: the project's SSH key with
+// the key's fingerprint (GET /ssh_keys?fingerprint=) is deleted (DELETE
+// /ssh_keys/{id}). A token with read permission only is refused.
+func (p *Provider) RemoveKey(ctx context.Context, k provider.PublicKey) error {
+	fp, err := provider.KeyFingerprint(k)
+	if err != nil {
+		return fmt.Errorf("%s: %w", TypeName, err)
+	}
+	keys, err := p.client.SSHKeysByFingerprint(ctx, fp)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := p.client.DeleteSSHKey(ctx, key.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DisableRescue implements provider.Rescue.
@@ -768,18 +794,22 @@ func (c *Client) EnableRescue(ctx context.Context, id int64, keyIDs []int64) (st
 	return raw.RootPassword, nil
 }
 
-// EnsureSSHKey returns the ID of the project key with the given
-// fingerprint, registering the key when it is missing. A name clash is
-// resolved by appending part of the fingerprint.
-func (c *Client) EnsureSSHKey(ctx context.Context, k provider.PublicKey) (int64, error) {
-	var raw struct {
-		SSHKeys []SSHKey `json:"ssh_keys"`
+// EnsureSSHKey returns the ID of the project key with k's MD5
+// fingerprint (its Fingerprint, else that of its Data), registering k
+// when it is missing; created says that it did. A name clash is resolved
+// by appending part of the fingerprint. A key without a fingerprint to
+// find it by is refused before any request.
+func (c *Client) EnsureSSHKey(ctx context.Context, k provider.PublicKey) (id int64, created bool, err error) {
+	fp, err := provider.KeyFingerprint(k)
+	if err != nil {
+		return 0, false, fmt.Errorf("%s: %w", TypeName, err)
 	}
-	if err := c.get(ctx, "/ssh_keys?fingerprint="+url.QueryEscape(k.Fingerprint), &raw); err != nil {
-		return 0, err
+	have, err := c.SSHKeysByFingerprint(ctx, fp)
+	if err != nil {
+		return 0, false, err
 	}
-	if len(raw.SSHKeys) > 0 {
-		return raw.SSHKeys[0].ID, nil
+	if len(have) > 0 {
+		return have[0].ID, false, nil
 	}
 	name := k.Name
 	for attempt := 0; ; attempt++ {
@@ -787,20 +817,42 @@ func (c *Client) EnsureSSHKey(ctx context.Context, k provider.PublicKey) (int64,
 			Name      string `json:"name"`
 			PublicKey string `json:"public_key"`
 		}{Name: name, PublicKey: k.Data}
-		var created struct {
+		var answer struct {
 			SSHKey SSHKey `json:"ssh_key"`
 		}
-		err := c.do(ctx, http.MethodPost, "/ssh_keys", body, &created)
+		err := c.do(ctx, http.MethodPost, "/ssh_keys", body, &answer)
 		if err == nil {
-			return created.SSHKey.ID, nil
+			return answer.SSHKey.ID, true, nil
 		}
 		var apiErr *provider.APIError
 		if attempt == 0 && errors.As(err, &apiErr) && apiErr.Code == "uniqueness_error" {
-			name = k.Name + "-" + strings.ReplaceAll(k.Fingerprint, ":", "")[:8]
+			name = k.Name + "-" + strings.ReplaceAll(fp, ":", "")[:8]
 			continue
 		}
-		return 0, err
+		return 0, false, err
 	}
+}
+
+// SSHKeysByFingerprint returns the project's keys with the given MD5
+// fingerprint (GET /ssh_keys?fingerprint=): one, or none.
+func (c *Client) SSHKeysByFingerprint(ctx context.Context, fingerprint string) ([]SSHKey, error) {
+	var raw struct {
+		SSHKeys []SSHKey `json:"ssh_keys"`
+	}
+	if err := c.get(ctx, "/ssh_keys?fingerprint="+url.QueryEscape(fingerprint), &raw); err != nil {
+		return nil, err
+	}
+	return raw.SSHKeys, nil
+}
+
+// DeleteSSHKey deletes a key of the project (DELETE /ssh_keys/{id}); a
+// key the project does not have is not an error.
+func (c *Client) DeleteSSHKey(ctx context.Context, id int64) error {
+	err := c.do(ctx, http.MethodDelete, "/ssh_keys/"+strconv.FormatInt(id, 10), nil, nil)
+	if provider.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // ChangeDNSPtr sets the reverse DNS entry of one of the server's
@@ -859,6 +911,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	}
 	if resp.StatusCode/100 != 2 {
 		return parseError(resp.StatusCode, data)
+	}
+	if out == nil {
+		return nil // a request without an answer to read (DELETE: 204)
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return &provider.APIError{Provider: TypeName, Status: resp.StatusCode, Message: "unexpected response: " + err.Error()}

@@ -36,7 +36,8 @@ var catalogRetry = time.Minute
 // HTTP client without a timeout, do not wait for ever.
 var catalogFetchTimeout = 2 * time.Minute
 
-// now is the catalog cache's clock; tests replace it.
+// now is the clock of the catalog and reverse DNS caches; tests replace
+// it.
 var now = time.Now
 
 // Product is one product of Robot's server catalog (GET

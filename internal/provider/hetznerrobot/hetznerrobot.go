@@ -76,9 +76,8 @@ type Provider struct {
 
 	mu      sync.Mutex
 	servers map[int]Server // from the last listing, so PTRs needs no second lookup
-	rdns    []RDNS         // the account's entries, fetched once per process
-	rdnsOK  bool
 
+	rdns    rdnsCache    // the account's reverse DNS entries, for PTRs
 	catalog catalogCache // the product catalog, for Hardware
 }
 
@@ -281,31 +280,49 @@ func (p *Provider) RescueEnabled(ctx context.Context, m provider.Machine) (bool,
 // EnableRescue implements provider.Rescue: keys unknown to the account
 // are registered first, because Robot only takes fingerprints of
 // registered keys; then the rescue system is armed for the next boot.
+// RescueInfo.RegisteredKeys names the keys registered, also when a
+// later step fails.
 func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts provider.RescueOptions) (*provider.RescueInfo, error) {
 	n, err := p.number(m)
 	if err != nil {
 		return nil, err
 	}
-	var fingerprints []string
+	var fingerprints, registered []string
 	for _, k := range opts.Keys {
-		fp, err := p.client.EnsureKey(ctx, k)
+		fp, created, err := p.client.EnsureKey(ctx, k)
 		if err != nil {
-			return nil, err
+			return provider.RegisteredOnly(registered), err
 		}
 		fingerprints = append(fingerprints, fp)
+		if created {
+			registered = append(registered, fp)
+		}
 	}
 	r, err := p.client.EnableRescue(ctx, n, fingerprints)
 	if err != nil {
-		return nil, err
+		return provider.RegisteredOnly(registered), err
 	}
-	info := &provider.RescueInfo{Address: m.IPv4, User: "root", Password: r.Password}
+	info := &provider.RescueInfo{Address: m.IPv4, User: "root", Password: r.Password, RegisteredKeys: registered}
 	if info.Address == "" {
 		info.Address = r.ServerIP
 	}
 	for _, hk := range r.HostKey {
 		info.HostKeys = append(info.HostKeys, strings.TrimSpace(hk.Key.Type+" "+hk.Key.Fingerprint))
+		if strings.TrimSpace(hk.Key.Fingerprint) != "" {
+			info.HostKeyFingerprints = append(info.HostKeyFingerprints, provider.NewHostKeyFingerprint(hk.Key.Type, hk.Key.Size, hk.Key.Fingerprint))
+		}
 	}
 	return info, nil
+}
+
+// RemoveKey implements provider.KeyRemover: DELETE /key/{fingerprint}
+// removes the key from Robot's key management, one request.
+func (p *Provider) RemoveKey(ctx context.Context, k provider.PublicKey) error {
+	fp, err := provider.KeyFingerprint(k)
+	if err != nil {
+		return fmt.Errorf("%s: %w", TypeName, err)
+	}
+	return p.client.DeleteKey(ctx, fp)
 }
 
 // DisableRescue implements provider.Rescue.
@@ -360,26 +377,133 @@ func (p *Provider) SetPTR(ctx context.Context, m provider.Machine, ip netip.Addr
 	if singles, prefixes := addresses(s); !provider.Contains(ip, singles, prefixes) {
 		return fmt.Errorf("%s: address %s does not belong to server %s", TypeName, ip, m.ID)
 	}
-	p.mu.Lock()
-	p.rdnsOK = false
-	p.mu.Unlock()
+	// the entries are dropped after the change, also when it failed (it
+	// may have gone through), and not before it is done: a list fetched
+	// meanwhile may not have it yet, and a fetch that started before
+	// keeps nothing (rdnsCache)
+	defer p.rdns.drop()
 	if name == "" {
 		return p.client.DeleteRDNS(ctx, ip.String())
 	}
 	return p.client.SetRDNS(ctx, ip.String(), name)
 }
 
+// rdnsTTL is how long a Provider keeps the account's reverse DNS
+// entries before it asks Robot again, so that a program that keeps the
+// provider sees entries changed elsewhere (Robot's web interface,
+// another program) without spending a request per lookup.
+var rdnsTTL = 10 * time.Minute
+
+// rdnsRetry is how long a Provider waits after a failed fetch of the
+// reverse DNS entries (a rate limit, an outage) before it asks Robot
+// again, as for the product catalog, so that lookups of a fleet one
+// after another do not each spend a request.
+var rdnsRetry = time.Minute
+
+// rdnsFetchTimeout bounds a fetch of the reverse DNS entries, which goes
+// on when the caller that started it gives up: callers without a
+// deadline, and an HTTP client without a timeout, do not wait for ever.
+var rdnsFetchTimeout = 2 * time.Minute
+
+// rdnsCache is the account's reverse DNS entries as a Provider last
+// fetched them, or why it has none; valid until until. It has a lock of
+// its own, never held during a request, so that a fetch keeps no other
+// call of the Provider waiting. As for the product catalog, one fetch
+// runs at a time and the callers at the same time wait for it. SetPTR
+// drops the entries (drop) and counts gen up, so that a fetch that
+// started before the change was done keeps nothing: its list may not
+// have the change.
+type rdnsCache struct {
+	mu       sync.Mutex
+	entries  []RDNS
+	ok       bool // entries were fetched since the last drop
+	err      error
+	until    time.Time // zero: Robot is asked at the next call
+	gen      uint64    // drops so far
+	fetching *rdnsFetch
+}
+
+// rdnsFetch is one fetch of the reverse DNS entries and what it gives its
+// callers; done is closed when it has ended.
+type rdnsFetch struct {
+	done    chan struct{}
+	entries []RDNS
+	err     error
+}
+
+// drop forgets the entries and a fetch in flight: the next call asks
+// Robot again.
+func (c *rdnsCache) drop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries, c.ok, c.err, c.until = nil, false, nil, time.Time{}
+	c.gen++
+	c.fetching = nil
+}
+
+// allRDNS returns the account's reverse DNS entries (GET /rdns), from
+// the last fetch while it is younger than rdnsTTL and SetPTR changed
+// nothing since. A failed fetch (no answer within rdnsFetchTimeout
+// included) is kept for rdnsRetry, during which the entries fetched
+// before, if any, are returned in its place. The fetch does not end with
+// the context of the caller that started it: each caller waits for it
+// only as long as its own context lets it, and one that leaves early
+// leaves the fetch to the others.
 func (p *Provider) allRDNS(ctx context.Context) ([]RDNS, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.rdnsOK {
-		entries, err := p.client.ListRDNS(ctx)
-		if err != nil {
-			return nil, err
-		}
-		p.rdns, p.rdnsOK = entries, true
+	c := &p.rdns
+	c.mu.Lock()
+	if now().Before(c.until) {
+		defer c.mu.Unlock()
+		return c.entries, c.err
 	}
-	return p.rdns, nil
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("%s: reverse DNS entries: %w", TypeName, err)
+	}
+	f := c.fetching
+	if f == nil {
+		f = &rdnsFetch{done: make(chan struct{})}
+		c.fetching = f
+		go p.fetchRDNS(context.WithoutCancel(ctx), f, c.gen)
+	}
+	c.mu.Unlock()
+	select {
+	case <-f.done:
+		return f.entries, f.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%s: waiting for the reverse DNS entries: %w", TypeName, ctx.Err())
+	}
+}
+
+// fetchRDNS asks Robot for the reverse DNS entries, keeps the result in
+// the cache (see allRDNS) unless the entries were dropped since gen, and
+// closes f.done. A fetch whose entries were dropped meanwhile gives its
+// callers what it got, as they asked before the change was done.
+func (p *Provider) fetchRDNS(ctx context.Context, f *rdnsFetch, gen uint64) {
+	ctx, cancel := context.WithTimeout(ctx, rdnsFetchTimeout)
+	defer cancel()
+	entries, err := p.client.ListRDNS(ctx)
+	c := &p.rdns
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer close(f.done)
+	if c.fetching == f {
+		c.fetching = nil
+	}
+	if c.gen != gen {
+		f.entries, f.err = entries, err
+		return
+	}
+	switch {
+	case err == nil:
+		c.entries, c.ok, c.err, c.until = entries, true, nil, now().Add(rdnsTTL)
+	case c.ok:
+		// for now: the entries fetched before serve until Robot is asked again
+		c.err, c.until = nil, now().Add(rdnsRetry)
+	default:
+		c.err, c.until = err, now().Add(rdnsRetry)
+	}
+	f.entries, f.err = c.entries, c.err
 }
 
 // Preflight implements provider.Preflight: the Robot firewall is
@@ -912,25 +1036,41 @@ func (c *Client) ListKeys(ctx context.Context) ([]Key, error) {
 	return out, nil
 }
 
-// EnsureKey returns the fingerprint of a registered key equal to k,
-// registering it when the account does not have it yet.
-func (c *Client) EnsureKey(ctx context.Context, k provider.PublicKey) (string, error) {
+// EnsureKey returns the fingerprint of the registered key with k's MD5
+// fingerprint (its Fingerprint, else that of its Data), registering k
+// when the account does not have it yet; created says that it did. A
+// key without a fingerprint to find it by is refused before any request.
+func (c *Client) EnsureKey(ctx context.Context, k provider.PublicKey) (fingerprint string, created bool, err error) {
+	fp, err := provider.KeyFingerprint(k)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w", TypeName, err)
+	}
 	keys, err := c.ListKeys(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, have := range keys {
-		if strings.EqualFold(have.Fingerprint, k.Fingerprint) {
-			return have.Fingerprint, nil
+		if strings.EqualFold(have.Fingerprint, fp) {
+			return have.Fingerprint, false, nil
 		}
 	}
 	var raw struct {
 		Key Key `json:"key"`
 	}
 	if err := c.postForm(ctx, "/key", url.Values{"name": {k.Name}, "data": {k.Data}}, &raw); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return raw.Key.Fingerprint, nil
+	return raw.Key.Fingerprint, true, nil
+}
+
+// DeleteKey removes a key from the account's key management (DELETE
+// /key/{fingerprint}); a key the account does not have is not an error.
+func (c *Client) DeleteKey(ctx context.Context, fingerprint string) error {
+	err := c.do(ctx, http.MethodDelete, "/key/"+url.PathEscape(fingerprint), "", nil, nil)
+	if isNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // EnableRescue arms the rescue system (POST /boot/{n}/rescue) with the
