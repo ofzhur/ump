@@ -155,8 +155,9 @@ sha256sum "${files[@]}" > SHA256SUMS
 	printf '  "built": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	printf '  "cmdline": "console=ttyS0,115200n8 console=tty0",\n'
 	# what the image does beyond kexec: a boot config in front of it
-	# (init, ump-rescue-setup), and the PXE units (ump-pxe)
-	printf '  "features": ["boot-config", "pxe-install"],\n'
+	# (init, ump-rescue-setup), the PXE units (ump-pxe), and the
+	# installer's run detached from the SSH session (ump-install-run)
+	printf '  "features": ["boot-config", "pxe-install", "install-run"],\n'
 	# the smallest MemTotal the image boots with: the kernel holds the
 	# compressed initramfs while it unpacks it (twice its size), plus the
 	# kernel itself and room for systemd and the tools (see README.md)

@@ -69,8 +69,7 @@ func FetchAndRun(url, path string, args []string) string {
 // fetchRun is FetchAndRun with the file the script goes to set by setup,
 // a shell command that sets $f.
 func fetchRun(setup, url string, args []string) string {
-	src := ShellJoin([]string{url})
-	return fmt.Sprintf(`%s; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 %s -o "$f"; else wget -q -T 10 -O "$f" %s; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" %s`, setup, src, src, ShellJoin(args))
+	return fetchTo(setup, url) + `; bash "$f" ` + ShellJoin(args)
 }
 
 // entrySetup puts the entry script into a new directory of its own

@@ -215,9 +215,11 @@ systems. UMP's rescue system on a machine of `pxe.yaml` reports its host
 keys itself when it reports in, and ump pins them for the run ([PXE
 serving](pxe.md#how-a-machine-boots)). The provider library checks
 Robot's for programs ([host keys](library.md#host-keys)), and its
-installation checks every host key on the way: it pins those of UMP's
-rescue system and the new system, which nothing reports, as they first
-answer ([host keys on the way](library.md#host-keys-on-the-way)).
+installation checks every host key on the way: it pins the key of UMP's
+rescue system, which nothing reports, as it first answers, and the new
+system's key from the installer's record before the reboot (as it first
+answers only where the record holds none) ([host keys on the
+way](library.md#host-keys-on-the-way)).
 
 ## Using keys
 

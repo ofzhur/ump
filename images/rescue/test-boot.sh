@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Boot a built rescue image in QEMU and check it over SSH: the setup from
 # the kernel command line, sshd with the injected key, the tools the UMP
-# agent needs; then the entry by kexec, and a network boot with a boot
-# config in front of the image against a stand-in PXE server. Needs
-# qemu-system-<arch> and ssh-keygen on the host, python3 for the kexec
-# test, python3 and jq for the network boot.
+# agent needs; then the entry by kexec, the installer's runner with a
+# stand-in installer, and a network boot with a boot config in front of
+# the image against a stand-in PXE server. Needs qemu-system-<arch> and
+# ssh-keygen on the host, python3 for the kexec test, python3 and jq for
+# the network boot.
 #
 # Usage: test-boot.sh [amd64|arm64]   (uses out/<arch>, see build.sh)
 # Environment: MEM (MB, default 2048), TIMEOUT, PORT, KEXEC_TEST=0 to skip
 # the kexec test, KEXEC_DISK=1 to keep its download on the virtual disk,
-# PXE_TEST=0 to skip the network boot.
+# RUN_TEST=0 to skip the runner, PXE_TEST=0 to skip the network boot.
 set -euo pipefail
 ARCH="${1:-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -136,6 +137,54 @@ echo "address: $(ip -br -4 addr show scope global | awk "{print \$1, \$3}")   ga
 echo "dns: $(resolvectl dns 2>/dev/null | awk "NF > 2 {print \$NF}" | paste -sd, -)"
 systemctl --failed --no-legend | sed "s/^/failed unit: /"
 '
+fi
+
+# The installer's runner (ump-install-run), as the installation library
+# uses it: a stand-in installer runs detached from the SSH session that
+# starts it; a second start is refused while it runs; once the session
+# has ended, the status, the log by offset and the record are there.
+RUN_TEST="${RUN_TEST:-1}"
+if [ "$RUN_TEST" = 1 ]; then
+	echo "==> runner test: a stand-in installer, detached from the session"
+	ssh "${ssh_opts[@]}" 'cat > /tmp/ump-install.json' <<<'{"os": "stand-in"}'
+	ssh "${ssh_opts[@]}" 'cat > /tmp/ump-install.sh' <<'INSTALLER'
+#!/bin/bash
+# stand-in installer: its arguments, a pause, the record, done
+set -u
+echo "==> stand-in installer: $*"
+spec="" record=""
+while [ $# -gt 0 ]; do
+	case "$1" in --spec) spec="$2"; shift 2 ;; --record) record="$2"; shift 2 ;; *) shift ;; esac
+done
+echo "==> specification: $(jq -c . "$spec")"
+sleep 5
+mkdir -p "$record"
+echo "os=stand-in" > "$record/install"
+cp /etc/ssh/ssh_host_ed25519_key.pub "$record/"
+echo "==> done"
+INSTALLER
+	ssh "${ssh_opts[@]}" 'bash -s' <<'CHECK'
+ok() { local what="$1"; shift; if "$@" >/dev/null; then echo "$what"; else echo "FAILED: $what"; exit 1; fi; }
+ok "status before a run: none" test "$(ump-install-run status)" = none
+ok "start: started t1" test "$(ump-install-run start t1 --force)" = "started t1"
+out="$(ump-install-run start t2)" && rc=0 || rc=$?
+ok "a second start refused while t1 runs" test "$rc $out" = "3 running t1"
+ok "status: running t1" test "$(ump-install-run status)" = "running t1"
+CHECK
+	# the session that started it has ended; the run goes on
+	ssh "${ssh_opts[@]}" 'bash -s' <<'CHECK'
+ok() { local what="$1"; shift; if "$@" >/dev/null; then echo "$what"; else echo "FAILED: $what"; exit 1; fi; }
+for _ in $(seq 1 60); do [ "$(ump-install-run status)" = "running t1" ] || break; sleep 1; done
+ok "status: exited t1 0" test "$(ump-install-run status)" = "exited t1 0"
+log="$(ump-install-run log 0)"
+ok "the log has the arguments" grep -q -- "--spec /tmp/ump-install.json --record /run/ump-install/record --force" <<<"$log"
+ok "the log is complete" grep -qx "==> done" <<<"$log"
+first="$(head -n 1 <<<"$log")"
+ok "the log from an offset" test "$(ump-install-run log "$(( ${#first} + 1 ))" | head -n 1)" = "$(sed -n 2p <<<"$log")"
+ok "the record" test -s /run/ump-install/record/install -a -s /run/ump-install/record/ssh_host_ed25519_key.pub
+ok "a new start replaces the ended run" test "$(ump-install-run start t3)" = "started t3"
+ok "its log starts empty or anew" sh -c '! ump-install-run log 0 | grep -q -- --force'
+CHECK
 fi
 
 echo "==> powering off"

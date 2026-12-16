@@ -1,0 +1,129 @@
+#!/bin/bash
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+#
+# The UMP rescue system's runner of the installer: it runs install.sh
+# apart from the SSH session that starts it, in a transient systemd unit,
+# so that the installation goes on when the session ends, and keeps its
+# output and its exit status, so that a program that lost the session
+# reads them again instead of starting the installer once more:
+#
+#   ump-install-run start ID [ARGS]   runs bash /tmp/ump-install.sh --spec
+#                                     /tmp/ump-install.json --record
+#                                     /run/ump-install/record ARGS as the
+#                                     run ID (letters, digits, ".", "_"
+#                                     and "-", 64 at most) and prints
+#                                     "started ID". While a run is under
+#                                     way it starts nothing, prints
+#                                     "running OTHER" and exits with 3; a
+#                                     run that ended is replaced.
+#   ump-install-run status            prints "none", "running ID" or
+#                                     "exited ID STATUS"
+#   ump-install-run log OFFSET        prints the run's output from byte
+#                                     OFFSET on, 64 KiB at most
+#
+# The program that starts a run puts the specification and the installer
+# at their paths first: the paths an installation over SSH uses, so that
+# a program that looks for a running installer with pgrep finds it
+# either way. /run/ump-install holds the run, in RAM: id, log (the
+# installer's output and errors), status (its exit status, written once
+# the log is complete) and record (the installer's record of the new
+# system: install and the ssh_host_*_key.pub). A run whose unit is gone
+# without a status (stopped, or killed) has ended with 255.
+set -u
+umask 077
+dir=/run/ump-install
+lock=/run/ump-install.lock
+installer=/tmp/ump-install.sh
+spec=/tmp/ump-install.json
+self="$(readlink -f "$0")"
+
+usage() {
+	echo "usage: ump-install-run start ID [ARGS] | status | log OFFSET" >&2
+	exit 2
+}
+
+valid_id() {
+	[[ $1 =~ ^[A-Za-z0-9._-]{1,64}$ ]] && [ "$1" != . ] && [ "$1" != .. ]
+}
+
+unit() { printf 'ump-install-%s' "$1"; }
+
+# state prints where the run stands: none, running ID or exited ID STATUS
+state() {
+	local id status
+	id="$(cat "$dir/id" 2>/dev/null)" || { echo none; return; }
+	valid_id "$id" || { echo none; return; }
+	if status="$(cat "$dir/status" 2>/dev/null)" && [ -n "$status" ]; then
+		echo "exited $id $status"
+		return
+	fi
+	case "$(systemctl is-active "$(unit "$id").service" 2>/dev/null)" in
+	active | activating | deactivating | reloading)
+		echo "running $id"
+		return
+		;;
+	esac
+	# the unit is gone: its status may have come meanwhile
+	if status="$(cat "$dir/status" 2>/dev/null)" && [ -n "$status" ]; then
+		echo "exited $id $status"
+	else
+		echo "exited $id 255"
+	fi
+}
+
+cmd="${1:-}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+start)
+	[ $# -ge 1 ] || usage
+	id="$1"
+	shift
+	valid_id "$id" || usage
+	exec 9>"$lock"
+	flock 9
+	current="$(state)"
+	case "$current" in
+	running\ *)
+		echo "$current"
+		exit 3
+		;;
+	esac
+	[ -f "$installer" ] || { echo "ump-install-run: no installer at $installer" >&2; exit 1; }
+	[ -f "$spec" ] || { echo "ump-install-run: no specification at $spec" >&2; exit 1; }
+	# the run that ended is replaced
+	mkdir -p "$dir"
+	rm -rf "$dir/record" "$dir/status" "$dir/status.new" "$dir/id"
+	: >"$dir/log"
+	systemctl reset-failed "$(unit "$id").service" 2>/dev/null || true
+	printf '%s\n' "$id" >"$dir/id"
+	if ! systemd-run --quiet --collect --unit="$(unit "$id")" --service-type=exec \
+		--setenv=HOME=/root --setenv=PATH="$PATH" -- "$self" _run "$@" 9>&-; then
+		rm -f "$dir/id"
+		echo "ump-install-run: the installer's unit did not start" >&2
+		exit 1
+	fi
+	echo "started $id"
+	;;
+_run)
+	# in the unit: the installer, its output into the log, then its exit
+	# status, once the log is complete
+	bash "$installer" --spec "$spec" --record "$dir/record" "$@" >>"$dir/log" 2>&1 </dev/null
+	printf '%s\n' "$?" >"$dir/status.new" && mv -f "$dir/status.new" "$dir/status"
+	;;
+status)
+	[ $# -eq 0 ] || usage
+	exec 9>"$lock"
+	flock -s 9
+	state
+	;;
+log)
+	[ $# -eq 1 ] && [[ $1 =~ ^[0-9]{1,15}$ ]] || usage
+	[ -f "$dir/log" ] || exit 0
+	tail -c +"$((10#$1 + 1))" "$dir/log" | head -c 65536
+	;;
+*)
+	usage
+	;;
+esac

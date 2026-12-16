@@ -166,6 +166,11 @@ type (
 	// kernel or boot loader to boot from its disks; the switch takes
 	// effect with a reboot through the provider.
 	DiskBooter = iprov.DiskBooter
+	// RescueHostKeyReporter says whether the provider reports the host
+	// keys of a machine's rescue system when it arms it
+	// (RescueInfo.HostKeyFingerprints: Hetzner Robot), so that a caller
+	// knows before the arm whether it will have them to check against.
+	RescueHostKeyReporter = iprov.RescueHostKeyReporter
 )
 
 // Power states and reboot modes.

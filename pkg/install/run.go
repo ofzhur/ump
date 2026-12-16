@@ -1,0 +1,691 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package install
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	iinst "github.com/ofzhur/ump/internal/install"
+	"github.com/ofzhur/ump/pkg/profile"
+)
+
+// RunInstaller runs the installer in UMP's rescue system, as root with
+// its host key pinned: the installation's keys go into root's
+// authorized_keys there, the specification (with the storage and the
+// private networks) is written from stdin, and the installer is fetched
+// from the storage and run with it. It erases every disk the
+// specification names (every disk, when it names none). Its "==> "
+// lines go to Progress.
+//
+// Where UMP's rescue system has the runner (ump-install-run), the
+// installer runs detached from the SSH session: the checkpoint records
+// the run (Checkpoint.Run) before its start, and the step follows its
+// log and its exit status, Waits.Installer at most per call (ErrWaited:
+// the installer goes on, and calling again follows it from the line it
+// read last). A connection lost meanwhile is dialled again for
+// Waits.Down. A step that resumes takes the outcome of its run where it
+// ended, follows it where it goes on, and starts it where its start
+// never reached the server. An image without the runner runs the
+// installer attached to the session, as images published before it do,
+// unless DetachedOnly refuses it (ErrNotCovered) before anything is
+// written; a step that resumes after such a run refuses while an
+// installer still runs there (ErrStillRunning) and otherwise runs it
+// again, which starts over.
+//
+// The installer's exit status says what came of it: 0 done, 2 refused
+// with nothing changed (ErrRefused), another a failed step (ErrFailed);
+// a connection that ended is ErrConnectionLost, and a rescue system that
+// could not fetch the installer fails with ErrFetch. Once it is done,
+// the installer's record of the new system is read (Checkpoint.Recorded)
+// and its host key pinned for Verify (HostKeys.System); a record without
+// keys leaves the key to Verify: SystemHostKey checks it where set, else
+// the first key that lets the administrator in is taken. A record that
+// could not be read leaves the step where it is, and calling again reads
+// it again (Run.RecordUnread), without running the installer again; no
+// key is taken on first use in its place. Next: BootFromDisks.
+func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
+	const step = StepRunInstaller
+	if err := in.begin(cp, step); err != nil {
+		return err
+	}
+	if cp.HostKeys.Image == "" {
+		return fmt.Errorf("%w: it has no host key of UMP's rescue system", ErrCheckpoint)
+	}
+	spec, err := in.spec()
+	if err != nil {
+		return err
+	}
+	data, err := spec.JSON()
+	if err != nil {
+		return err
+	}
+	c, err := in.dialPinned(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image)
+	if err != nil {
+		return fmt.Errorf("UMP's rescue system on %s does not let the installation in: %w", cp.Address, err)
+	}
+	r := &runner{in: in, cp: cp, c: c, spec: spec, data: data}
+	defer r.drop()
+	if cp.Started && cp.Run != nil && cp.Run.RecordUnread {
+		in.say(step, "The installer's run %s on %s is done; its record of the new system is read again.", cp.Run.ID, cp.Address)
+		return r.recorded(ctx)
+	}
+	st, err := r.state(ctx)
+	if err != nil {
+		return err
+	}
+	if !st.Runner {
+		if in.DetachedOnly {
+			return fmt.Errorf("%w: UMP's rescue system %s on %s has no runner for the installer (ump-install-run), as images published before it have none, and DetachedOnly runs the installer detached only; nothing was written: pin RescueVersion to an image that has it (it is %s)", ErrNotCovered, cp.ImageVersion, cp.Address, nonEmpty(in.RescueVersion, "empty, the current one"))
+		}
+		return r.attached(ctx)
+	}
+	return r.detached(ctx, st)
+}
+
+// runner is a call of RunInstaller: the connection to UMP's rescue
+// system, which a follow dials again when it is lost, and how far the
+// run's log was read.
+type runner struct {
+	in   *Installation
+	cp   *Checkpoint
+	c    *Client
+	spec *profile.Spec
+	data []byte
+	// offset is how far the log was read, lineEnd the end of its last
+	// whole line read, and from where this call began to read it
+	offset, lineEnd, from int64
+}
+
+// drop closes the connection.
+func (r *runner) drop() {
+	if r.c != nil {
+		r.c.Close()
+		r.c = nil
+	}
+}
+
+// state asks UMP's rescue system whether it has the runner, and where
+// its run stands.
+func (r *runner) state(ctx context.Context) (iinst.RunState, error) {
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	out, status, err := r.c.Output(pctx, iinst.RunnerStatusCommand)
+	cancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return iinst.RunState{}, ctx.Err()
+		}
+		return iinst.RunState{}, fmt.Errorf("whether UMP's rescue system on %s has a runner for the installer cannot be told: %w", r.cp.Address, err)
+	}
+	st, ok := iinst.ParseRunState(out)
+	if status != 0 || !ok {
+		return iinst.RunState{}, fmt.Errorf("UMP's rescue system on %s did not say whether it has a runner for the installer (exit status %d): %q", r.cp.Address, status, clip(strings.TrimSpace(out), maxField))
+	}
+	return st, nil
+}
+
+// earlier checks, for a step that resumes after its record, that no
+// installer of an earlier run still runs there (ErrStillRunning): the
+// earlier run is over, and the installer runs again.
+func (r *runner) earlier(ctx context.Context) error {
+	in, cp := r.in, r.cp
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	status, err := r.c.Run(pctx, installerRunning, nil, nil, nil)
+	cancel()
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("whether an installer of an earlier run still runs in UMP's rescue system on %s cannot be told: %w", cp.Address, err)
+	}
+	if status == 0 {
+		return fmt.Errorf("%w in UMP's rescue system on %s, an earlier run's: resume once it ended", ErrStillRunning, cp.Address)
+	}
+	in.say(StepRunInstaller, "The installer of an earlier run on %s is over; it runs again, from the start.", cp.Address)
+	return nil
+}
+
+// attached runs the installer attached to the SSH session, as on an
+// image without the runner: the session's end ends the installer, so
+// nothing cuts the run short, and a connection lost meanwhile cannot be
+// reattached.
+func (r *runner) attached(ctx context.Context) error {
+	const step = StepRunInstaller
+	in, cp, spec := r.in, r.cp, r.spec
+	if cp.Started {
+		if err := r.earlier(ctx); err != nil {
+			return err
+		}
+	}
+	in.say(step, "UMP's rescue system on %s has no runner for the installer (ump-rescue %s): it runs attached to this connection, and a connection lost meanwhile cannot be reattached.", cp.Address, nonEmpty(cp.ImageVersion, "?"))
+	cp.Run = &InstallerRun{ID: newRunID()}
+	if err := in.started(ctx, cp); err != nil {
+		return err
+	}
+	in.say(step, "Installing %s on %s as %s.", spec.OS, in.Machine.Name, spec.Hostname)
+	lw := in.lines(step)
+	status, err := r.c.Run(ctx, iinst.InstallerCommand(spec.Storage, in.keys(), "", iinst.RecordArgs()), bytes.NewReader(r.data), lw, lw)
+	lw.flush()
+	if err != nil {
+		if !errors.Is(err, ErrConnectionLost) {
+			return err
+		}
+		status = 255
+	}
+	var failed error
+	switch lw.installerResult(status) {
+	case iinst.InstallerDone:
+		cp.Run.Ended = true
+		in.say(step, "%s is installed on %s.", spec.OS, in.Machine.Name)
+		return r.recorded(ctx)
+	case iinst.InstallerLost:
+		return fmt.Errorf("%w: the connection to %s ended during the installation; the server is in UMP's rescue system, and its disks may be written", ErrConnectionLost, cp.Address)
+	case iinst.InstallerFailed:
+		cp.Run.Ended = true
+		return errors.Join(fmt.Errorf("%w: the installation on %s failed (exit status %d)%s; the server stays in UMP's rescue system", ErrFailed, in.Machine.Name, status, lw.last()), in.record(ctx, cp))
+	case iinst.InstallerMissing:
+		failed = fmt.Errorf("%w: %s could not fetch the installer from %s/install/install.sh (exit status %d); the server must reach the storage", ErrFetch, cp.Address, spec.Storage, status)
+	default:
+		failed = fmt.Errorf("%w: the installer refused the specification or the machine (exit status 2)%s; nothing was changed, the server stays in UMP's rescue system", ErrRefused, lw.last())
+	}
+	// nothing was written: the step may run again
+	cp.Started, cp.Run.Ended = false, true
+	return errors.Join(failed, in.record(ctx, cp))
+}
+
+// detached runs the installer through the runner, or follows the run
+// this checkpoint started (Checkpoint.Run), as the runner's state says.
+func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
+	const step = StepRunInstaller
+	in, cp := r.in, r.cp
+	run := cp.Run
+	if cp.Started && run != nil && run.Detached && !run.Ended {
+		switch {
+		case st.ID == run.ID && st.Running:
+			in.say(step, "The installer's run %s on %s goes on; following it.", run.ID, cp.Address)
+			return r.follow(ctx)
+		case st.ID == run.ID:
+			in.say(step, "The installer's run %s on %s ended; reading what it wrote.", run.ID, cp.Address)
+			return r.follow(ctx)
+		case st.Running:
+			return fmt.Errorf("%w in UMP's rescue system on %s: the run %s, not this checkpoint's %s; resume once it ended", ErrStillRunning, cp.Address, st.ID, run.ID)
+		case run.Offset > 0:
+			// none, or an ended run of another ID, after a call read the
+			// run's log: the run reached the server and is gone
+			return r.gone(ctx, st)
+		}
+		// none, or an ended run of another ID: the start never reached the
+		// server
+		in.say(step, "The start of the installer's run %s never reached %s; it is started now.", run.ID, cp.Address)
+		return r.start(ctx)
+	}
+	if st.Running {
+		return fmt.Errorf("%w in UMP's rescue system on %s: the run %s, not this checkpoint's; resume once it ended", ErrStillRunning, cp.Address, st.ID)
+	}
+	if cp.Started {
+		if err := r.earlier(ctx); err != nil {
+			return err
+		}
+	}
+	cp.Run = &InstallerRun{ID: newRunID(), Detached: true}
+	if err := in.started(ctx, cp); err != nil {
+		return err
+	}
+	return r.start(ctx)
+}
+
+// start sends the keys, the specification and the installer, then the
+// runner's start of the checkpoint's run, and follows it.
+func (r *runner) start(ctx context.Context) error {
+	const step = StepRunInstaller
+	in, cp, spec, run := r.in, r.cp, r.spec, r.cp.Run
+	in.say(step, "Installing %s on %s as %s.", spec.OS, in.Machine.Name, spec.Hostname)
+	lw := in.lines(step)
+	status, err := r.c.Run(ctx, iinst.PrepareCommand(spec.Storage, in.keys()), bytes.NewReader(r.data), lw, lw)
+	lw.flush()
+	if err != nil {
+		if errors.Is(err, ErrConnectionLost) {
+			return fmt.Errorf("%w: the connection to %s ended before the installer was started; calling again starts it", ErrConnectionLost, cp.Address)
+		}
+		return err
+	}
+	if status != 0 {
+		// nothing started: the step may run again
+		cp.Started, cp.Run = false, nil
+		return errors.Join(fmt.Errorf("%w: %s could not fetch the installer from %s/install/install.sh (exit status %d)%s; the server must reach the storage", ErrFetch, cp.Address, spec.Storage, status, lw.last()), in.record(ctx, cp))
+	}
+	// a new run's log is read from its start
+	run.Offset = 0
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, nil))
+	cancel()
+	if err != nil {
+		// the start may have gone out: calling again asks the runner
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if errors.Is(err, ErrConnectionLost) {
+			return fmt.Errorf("%w: the connection to %s ended as the installer's run %s was started; calling again follows it, or starts it", ErrConnectionLost, cp.Address, run.ID)
+		}
+		return fmt.Errorf("the runner of UMP's rescue system on %s did not say whether it started the installer's run %s: %w", cp.Address, run.ID, err)
+	}
+	if status != 0 {
+		if other, ok := strings.CutPrefix(strings.TrimSpace(out), "running "); ok && status == iinst.RunnerBusy {
+			if other == run.ID {
+				return r.follow(ctx)
+			}
+			cp.Started, cp.Run = false, nil
+			return errors.Join(fmt.Errorf("%w in UMP's rescue system on %s: the run %s, not this checkpoint's; resume once it ended", ErrStillRunning, cp.Address, clip(other, maxField)), in.record(ctx, cp))
+		}
+		// the runner refused: nothing started
+		cp.Started, cp.Run = false, nil
+		return errors.Join(fmt.Errorf("the runner of UMP's rescue system on %s did not start the installer (exit status %d): %s", cp.Address, status, clip(strings.TrimSpace(out), maxShown)), in.record(ctx, cp))
+	}
+	in.say(step, "The installer runs on %s as run %s, apart from this connection.", cp.Address, run.ID)
+	return r.follow(ctx)
+}
+
+// follow follows the checkpoint's run: its log from Run.Offset and its
+// status, every Waits.Poll, over one connection, which is dialled again
+// for Waits.Down when it is lost; until the run ends, or Waits.Installer
+// runs out.
+func (r *runner) follow(ctx context.Context) error {
+	const step = StepRunInstaller
+	in, cp, run := r.in, r.cp, r.cp.Run
+	w := in.Waits.withDefaults()
+	var until time.Time
+	if in.Waits.Installer > 0 {
+		until = time.Now().Add(in.Waits.Installer)
+	}
+	lw := in.lines(step)
+	r.offset, r.lineEnd, r.from = run.Offset, run.Offset, run.Offset
+	var lost time.Time
+	for {
+		end, err := r.look(ctx, lw)
+		switch {
+		case err == nil && end != nil:
+			return end()
+		case err == nil:
+			lost = time.Time{}
+		case ctx.Err() != nil:
+			return ctx.Err()
+		default:
+			r.drop()
+			if lost.IsZero() {
+				lost = time.Now()
+				in.say(step, "The connection to UMP's rescue system on %s broke (%v); following the installer's run %s again.", cp.Address, err, run.ID)
+			}
+			if time.Since(lost) >= w.Down {
+				return errors.Join(fmt.Errorf("%w: UMP's rescue system on %s could not be followed for %s while the installer's run %s goes on there; calling again follows it: %w", ErrConnectionLost, cp.Address, fmtWait(w.Down), run.ID, err), r.recordOffset(ctx))
+			}
+		}
+		if !until.IsZero() && !time.Now().Before(until) {
+			return errors.Join(fmt.Errorf("%w: the installer's run %s on %s goes on after %s; calling again follows it", ErrWaited, run.ID, cp.Address, fmtWait(in.Waits.Installer)), r.recordOffset(ctx))
+		}
+		if err := sleep(ctx, w.Poll); err != nil {
+			return err
+		}
+	}
+}
+
+// recordOffset records how far the log was read, at the end of a line.
+func (r *runner) recordOffset(ctx context.Context) error {
+	if r.cp.Run.Offset == r.lineEnd {
+		return nil
+	}
+	r.cp.Run.Offset = r.lineEnd
+	return r.in.record(ctx, r.cp)
+}
+
+// connect dials UMP's rescue system again, with its host key pinned,
+// where the connection was dropped.
+func (r *runner) connect(ctx context.Context) error {
+	if r.c != nil {
+		return nil
+	}
+	dctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	c, err := r.in.dialPinned(dctx, r.cp.Address, sshPort, "root", r.cp.HostKeys.Image)
+	cancel()
+	if err != nil {
+		return err
+	}
+	r.c = c
+	return nil
+}
+
+// look reads the run's status, then its log; once the run ended, the
+// whole log: end is then the outcome, which after status 0 reads the
+// record (recorded). An error is the connection's.
+func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, err error) {
+	in, run := r.in, r.cp.Run
+	if err := r.connect(ctx); err != nil {
+		return nil, err
+	}
+	st, err := r.state(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if st.ID != run.ID {
+		return func() error {
+			run.Offset = r.lineEnd
+			return r.gone(ctx, st)
+		}, nil
+	}
+	ended := !st.Running
+	if err := r.readLog(ctx, lw, ended); err != nil {
+		return nil, err
+	}
+	if !ended {
+		return nil, nil
+	}
+	lw.flush()
+	if st.Status != 0 {
+		return func() error { return r.ended(ctx, st.Status, lw) }, nil
+	}
+	return func() error {
+		run.Ended, run.Offset = true, r.offset
+		in.say(StepRunInstaller, "%s is installed on %s.", r.spec.OS, in.Machine.Name)
+		return r.recorded(ctx)
+	}, nil
+}
+
+// gone ends the checkpoint's run that UMP's rescue system no longer has
+// (st): it started anew, or another program replaced the run once it
+// ended. The run reached the server, so the disks may be written.
+func (r *runner) gone(ctx context.Context, st iinst.RunState) error {
+	in, cp, run := r.in, r.cp, r.cp.Run
+	run.Ended = true
+	return errors.Join(fmt.Errorf("%w: UMP's rescue system on %s no longer has the installer's run %s (it says %s); the disks may be written", ErrFailed, cp.Address, run.ID, st), in.record(ctx, cp))
+}
+
+// ended takes the outcome of a run that ended with a status other than
+// 0: 2 is a refusal, with nothing changed, any other a failure. Its
+// reason is the last line of the log that was not progress, also where
+// an earlier call read it.
+func (r *runner) ended(ctx context.Context, status int, lw *lineWriter) error {
+	in, cp, run := r.in, r.cp, r.cp.Run
+	run.Ended, run.Offset = true, r.offset
+	reason := lw.last()
+	if reason == "" {
+		reason = r.readBefore(ctx)
+	}
+	if status == 2 {
+		cp.Started = false
+		return errors.Join(fmt.Errorf("%w: the installer refused the specification or the machine (exit status 2)%s; nothing was changed, the server stays in UMP's rescue system", ErrRefused, reason), in.record(ctx, cp))
+	}
+	return errors.Join(fmt.Errorf("%w: the installation on %s failed (exit status %d)%s; the server stays in UMP's rescue system", ErrFailed, in.Machine.Name, status, reason), in.record(ctx, cp))
+}
+
+// readBack is how much of the log before this call readBefore reads.
+const readBack = 8 << 10
+
+// readBefore is the last line that was not progress in the part of the
+// run's log an earlier call read (before r.from, readBack at most), as
+// ": LINE"; empty when there is none, or it does not read. It goes
+// neither to Output nor to Progress, which had it then.
+func (r *runner) readBefore(ctx context.Context) string {
+	if r.from <= 0 || r.c == nil {
+		return ""
+	}
+	from := max(0, r.from-readBack)
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	out, status, err := r.c.Output(pctx, iinst.RunnerLogCommand(from))
+	cancel()
+	if err != nil || status != 0 {
+		return ""
+	}
+	b := []byte(out)
+	if n := r.from - from; int64(len(b)) > n {
+		b = b[:n]
+	}
+	if from > 0 {
+		// the first line may be cut: left out
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			return ""
+		}
+		b = b[i+1:]
+	}
+	w := &lineWriter{}
+	w.Write(b)
+	w.flush()
+	return w.last()
+}
+
+// readLog reads the run's log from the offset read so far: whole lines
+// go to lw, and a line not ended yet waits for the next look; all reads
+// it to its end, the last line too (the run is over, and its log
+// complete).
+func (r *runner) readLog(ctx context.Context, lw *lineWriter, all bool) error {
+	for {
+		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+		out, status, err := r.c.Output(pctx, iinst.RunnerLogCommand(r.offset))
+		cancel()
+		if err != nil {
+			return err
+		}
+		if status != 0 {
+			return fmt.Errorf("the runner's log ended with exit status %d", status)
+		}
+		chunk := []byte(out)
+		if len(chunk) == 0 {
+			return nil
+		}
+		n := len(chunk)
+		if !all {
+			if i := bytes.LastIndexByte(chunk, '\n'); i >= 0 {
+				n = i + 1
+			} else if len(chunk) < iinst.MaxLogChunk {
+				return nil
+			}
+		}
+		lw.Write(chunk[:n])
+		r.offset += int64(n)
+		if chunk[n-1] == '\n' {
+			r.lineEnd = r.offset
+		}
+		if !all && len(chunk) < iinst.MaxLogChunk {
+			return nil
+		}
+	}
+}
+
+// errRecordUnread is matched by the error of readRecord when UMP's
+// rescue system answered and the record did not read.
+var errRecordUnread = errors.New("the installer's record could not be read")
+
+// readRecord reads the installer's record in UMP's rescue system: nil
+// when it holds nothing. An error that matches errRecordUnread says
+// that the system answered and the record did not read; any other is
+// the connection's.
+func (r *runner) readRecord(ctx context.Context) (*Recorded, error) {
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	out, status, err := r.c.Output(pctx, iinst.RecordCommand)
+	cancel()
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, ErrOutputTooLong):
+		return nil, fmt.Errorf("%w: %w", errRecordUnread, err)
+	case err != nil:
+		return nil, err
+	case status != 0:
+		return nil, fmt.Errorf("%w: reading it ended with exit status %d", errRecordUnread, status)
+	}
+	lines, facts := iinst.ParseRecord(out)
+	rec := &Recorded{HostKeys: recordedKeys(lines), Facts: keptFacts(facts)}
+	if len(rec.HostKeys) == 0 && len(rec.Facts) == 0 {
+		return nil, nil
+	}
+	return rec, nil
+}
+
+// recorded reads the installer's record once the run ended with exit
+// status 0 (Run.Ended), dialling UMP's rescue system again for
+// Waits.Down where the connection is lost, and takes it (take). Where a
+// read fails, Run.RecordUnread is recorded before anything else, and
+// the step stays where the record cannot be read: calling again reads
+// it again, and runs the installer no more. Next: BootFromDisks.
+func (r *runner) recorded(ctx context.Context) error {
+	const step = StepRunInstaller
+	in, cp := r.in, r.cp
+	w := in.Waits.withDefaults()
+	var lost time.Time
+	for {
+		err := r.connect(ctx)
+		var rec *Recorded
+		if err == nil {
+			rec, err = r.readRecord(ctx)
+		}
+		switch {
+		case err == nil:
+			cp.Run.RecordUnread = false
+			r.take(rec)
+			return in.next(ctx, cp, StepBootFromDisks)
+		case ctx.Err() != nil:
+			// the call ends: the run's end is recorded all the same
+			return errors.Join(ctx.Err(), r.unread(context.WithoutCancel(ctx)))
+		case errors.Is(err, errRecordUnread):
+			return errors.Join(r.unreadable(err), r.unread(ctx))
+		}
+		r.drop()
+		if lost.IsZero() {
+			// the run's end is recorded before the record is read again: a
+			// program that ends meanwhile reads it, and runs no installer
+			if uerr := r.unread(ctx); uerr != nil {
+				return errors.Join(err, uerr)
+			}
+			lost = time.Now()
+			in.say(step, "The connection to UMP's rescue system on %s broke (%v) as the installer's record was read; reading it again.", cp.Address, err)
+		}
+		if time.Since(lost) >= w.Down {
+			return errors.Join(fmt.Errorf("%w: the installer's record of the new system on %s could not be read for %s; the installation is done there, and calling again reads the record: %w", ErrConnectionLost, cp.Address, fmtWait(w.Down), err), r.unread(ctx))
+		}
+		if err := sleep(ctx, w.Poll); err != nil {
+			return errors.Join(err, r.unread(context.WithoutCancel(ctx)))
+		}
+	}
+}
+
+// unread records that the run ended with exit status 0 and its record
+// is still to be read (Run.RecordUnread).
+func (r *runner) unread(ctx context.Context) error {
+	if r.cp.Run.RecordUnread {
+		return nil
+	}
+	r.cp.Run.RecordUnread = true
+	return r.in.record(ctx, r.cp)
+}
+
+// unreadable is the error of a run that ended with exit status 0 whose
+// record UMP's rescue system answered for and did not read: no host key
+// is taken on first use in its place.
+func (r *runner) unreadable(err error) error {
+	return fmt.Errorf("the installer's run %s on %s is done, but %w; the new system's host key is not taken on first use in its place: look at UMP's rescue system there, then call again, which reads the record again", r.cp.Run.ID, r.cp.Address, err)
+}
+
+// take puts the installer's record into the checkpoint and pins the new
+// system's host key from it: the Ed25519 key, else the ECDSA key, else
+// the RSA key. Without one, the key is left to Verify, and a progress
+// line says so: SystemHostKey checks it where set, else Verify takes the
+// first key that lets the administrator in.
+func (r *runner) take(rec *Recorded) {
+	const step = StepRunInstaller
+	in, cp := r.in, r.cp
+	cp.Recorded, cp.HostKeys.System = rec, ""
+	if rec != nil && len(rec.HostKeys) > 0 {
+		cp.HostKeys.System = rec.HostKeys[0]
+		if key, err := parseHostKey(rec.HostKeys[0]); err == nil {
+			in.say(step, "The installer recorded the new system's host keys; %s %s is pinned for it.", key.Type(), ssh.FingerprintSHA256(key))
+		}
+		return
+	}
+	if in.SystemHostKey != nil {
+		in.say(step, "The installer recorded no host key of the new system; Verify checks the new system's host key with SystemHostKey.")
+		return
+	}
+	in.say(step, "The installer recorded no host key of the new system; Verify takes the first host key that lets %s in.", in.Spec.Admin())
+}
+
+// recordedKeys are the host keys of a record as a checkpoint keeps them:
+// in authorized_keys form without a comment, one per type, Ed25519, then
+// ECDSA, then RSA; others, and keys too long to keep, are left out.
+func recordedKeys(lines []string) []string {
+	byKind := map[int]string{}
+	for _, l := range lines {
+		key, err := parseHostKey(l)
+		if err != nil || !keepable(key) {
+			continue
+		}
+		kind := -1
+		switch t := key.Type(); {
+		case t == ssh.KeyAlgoED25519:
+			kind = 0
+		case strings.HasPrefix(t, "ecdsa-sha2-"):
+			kind = 1
+		case t == ssh.KeyAlgoRSA:
+			kind = 2
+		}
+		if _, ok := byKind[kind]; kind >= 0 && !ok {
+			byKind[kind] = hostKeyLine(key)
+		}
+	}
+	var keys []string
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		keys = append(keys, byKind[kind])
+	}
+	return keys
+}
+
+// The bounds of the facts a checkpoint keeps (Recorded.Facts,
+// System.Facts).
+const (
+	// maxFactsSize is how much the facts take marshalled, at most.
+	maxFactsSize = 4 << 10
+	// maxFactValue is the longest value kept, its cut marked with "...".
+	maxFactValue = 512
+)
+
+// keptFacts are facts as a checkpoint keeps them: those systemFacts
+// keeps, each value cut to maxFactValue, and whole facts dropped, the
+// last key first, until they take maxFactsSize at most marshalled; nil
+// when there are none.
+func keptFacts(facts map[string]string) map[string]string {
+	kept := systemFacts(facts)
+	for k, v := range kept {
+		kept[k] = clip(v, maxFactValue-3)
+	}
+	keys := slices.Sorted(maps.Keys(kept))
+	for len(keys) > 0 {
+		data, _ := json.Marshal(kept)
+		if len(data) <= maxFactsSize {
+			break
+		}
+		delete(kept, keys[len(keys)-1])
+		keys = keys[:len(keys)-1]
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
+// newRunID makes a new ID for a run of the installer.
+func newRunID() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}

@@ -1,0 +1,501 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package installtest
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os/exec"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	iinst "github.com/ofzhur/ump/internal/install"
+	"github.com/ofzhur/ump/pkg/provider"
+)
+
+// newKey makes an Ed25519 key to log in with.
+func newKey(t *testing.T) ssh.Signer {
+	t.Helper()
+	_, k, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// line is a key's authorized_keys line.
+func line(k ssh.PublicKey) string { return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k))) }
+
+func start(t *testing.T, opts Options) *Machine {
+	t.Helper()
+	m, err := Start(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	return m
+}
+
+// login logs in to the machine's port as user, with the host key check;
+// it tries for a few seconds while the machine boots.
+func login(t *testing.T, m *Machine, port int, user string, key ssh.Signer, check ssh.HostKeyCallback, algorithms ...string) (*ssh.Client, error) {
+	t.Helper()
+	addr := net.JoinHostPort(m.Address(), fmt.Sprint(port))
+	cfg := &ssh.ClientConfig{User: user, Auth: []ssh.AuthMethod{ssh.PublicKeys(key)}, HostKeyCallback: check, HostKeyAlgorithms: algorithms, Timeout: time.Second}
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var conn net.Conn
+		conn, err = m.Dial(context.Background(), "tcp", addr)
+		if err != nil {
+			continue
+		}
+		c, chans, reqs, cerr := ssh.NewClientConn(conn, addr, cfg)
+		if cerr != nil {
+			conn.Close()
+			return nil, cerr
+		}
+		return ssh.NewClient(c, chans, reqs), nil
+	}
+	return nil, err
+}
+
+// run runs a command and returns its output and exit status.
+func run(t *testing.T, c *ssh.Client, cmd string, stdin []byte) (string, int) {
+	t.Helper()
+	s, err := c.NewSession()
+	if err != nil {
+		// the connection is gone
+		return "", -1
+	}
+	defer s.Close()
+	// stdout and stderr each into its own buffer: a bytes.Buffer takes
+	// one writer at a time
+	var out, errOut bytes.Buffer
+	s.Stdout, s.Stderr = &out, &errOut
+	if stdin != nil {
+		s.Stdin = bytes.NewReader(stdin)
+	}
+	err = s.Run(cmd)
+	var exit *ssh.ExitError
+	switch {
+	case err == nil:
+		return out.String() + errOut.String(), 0
+	case errors.As(err, &exit):
+		return out.String() + errOut.String(), exit.ExitStatus()
+	}
+	return out.String() + errOut.String(), -1
+}
+
+func TestBoots(t *testing.T) {
+	m := start(t, Options{})
+	key := newKey(t)
+	if m.System() != SystemRunning || m.Power() != provider.PowerOn {
+		t.Fatalf("a new machine: %s %s", m.System(), m.Power())
+	}
+	// the running system lets root in with the key it was given
+	m.Allow(SystemRunning, "root", key.PublicKey())
+	c, err := login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemRunning)), ssh.KeyAlgoED25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || out != "0\nUbuntu 24.04.3 LTS\nLinux\n" {
+		t.Errorf("the probe: %q %d", out, status)
+	}
+	// a reset with the rescue system armed boots it once, with new host
+	// keys and the armed key
+	keys, err := m.Arm([]string{line(key.PublicKey()) + " root@example"})
+	if err != nil || len(keys) != 2 || !m.Armed() {
+		t.Fatalf("Arm: %v %v", keys, err)
+	}
+	m.Reset()
+	if _, status := run(t, c, "true", nil); status == 0 {
+		t.Errorf("the connection to the running system outlived the reset")
+	}
+	if m.System() != SystemBooting || m.Armed() {
+		t.Errorf("after the reset: %s, armed %v", m.System(), m.Armed())
+	}
+	c, err = login(t, m, 22, "root", key, ssh.FixedHostKey(keys[0]), ssh.KeyAlgoED25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.System() != SystemRescue || !bytes.Equal(m.HostKey(SystemRescue).Marshal(), keys[0].Marshal()) {
+		t.Errorf("the rescue system: %s", m.System())
+	}
+	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || !strings.HasPrefix(out, "0\nDebian GNU/Linux 12") {
+		t.Errorf("the rescue system's probe: %q %d", out, status)
+	}
+	// the arm was used up: the next reset boots the disks
+	m.Reset()
+	if _, err := login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemRunning)), ssh.KeyAlgoED25519); err != nil {
+		t.Errorf("the running system after the second reset: %v", err)
+	}
+	// off and on
+	m.PowerOff()
+	if m.Power() != provider.PowerOff {
+		t.Errorf("power after PowerOff: %s", m.Power())
+	}
+	if _, err := m.Dial(context.Background(), "tcp", m.Address()+":22"); err == nil {
+		t.Errorf("a machine that is off answers")
+	}
+	m.PowerOn()
+	if _, err := login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemRunning)), ssh.KeyAlgoED25519); err != nil {
+		t.Errorf("the running system after PowerOn: %v", err)
+	}
+	want := []string{"arm", "reset", "reset", "power-off", "power-on"}
+	if got := m.Effects(); !slices.Equal(got, want) {
+		t.Errorf("effects: %v, want %v", got, want)
+	}
+	// a reset that does not take leaves the running system
+	m.Configure(func(o *Options) { o.ResetDoesNotTake = true })
+	m.Reset()
+	if m.System() != SystemRunning {
+		t.Errorf("a reset that does not take: %s", m.System())
+	}
+}
+
+func TestDialRouting(t *testing.T) {
+	m := start(t, Options{RunningPort: 2222, Address: "198.51.100.7"})
+	ctx := context.Background()
+	if _, err := m.Dial(ctx, "tcp", "192.0.2.1:22"); err == nil || !strings.Contains(err.Error(), "no route") {
+		t.Errorf("another address: %v", err)
+	}
+	if _, err := m.Dial(ctx, "tcp", "198.51.100.7:22"); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Errorf("port 22 of the running system on 2222: %v", err)
+	}
+	conn, err := m.Dial(ctx, "tcp", "198.51.100.7:2222")
+	if err != nil {
+		t.Fatalf("the running port: %v", err)
+	}
+	conn.Close()
+	// the rescue system answers on 22
+	if _, err := m.Arm(nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Reset()
+	for i := 0; i < 2; i++ {
+		if _, err := m.Dial(ctx, "tcp", "198.51.100.7:22"); err == nil {
+			t.Errorf("dial %d of a boot answered", i+1)
+		}
+	}
+	conn, err = m.Dial(ctx, "tcp", "198.51.100.7:22")
+	if err != nil {
+		t.Fatalf("the rescue system after the boot's dials: %v", err)
+	}
+	conn.Close()
+	if _, err := m.Dial(ctx, "tcp", "198.51.100.7:2222"); err == nil {
+		t.Errorf("the running port answers in the rescue system")
+	}
+	// a cut network lets no dial through for a while
+	m.Cut(100 * time.Millisecond)
+	if _, err := m.Dial(ctx, "tcp", "198.51.100.7:22"); err == nil {
+		t.Errorf("a dial through a cut network")
+	}
+	time.Sleep(150 * time.Millisecond)
+	if conn, err := m.Dial(ctx, "tcp", "198.51.100.7:22"); err != nil {
+		t.Errorf("after the cut: %v", err)
+	} else {
+		conn.Close()
+	}
+}
+
+// TestFakeISP drives the Machine from outside, as a program's own fake
+// of its provider's API does: it arms the rescue system, reports its
+// host keys as Robot does, resets the machine, and the program's own
+// script runs in the rescue system (Exec).
+func TestFakeISP(t *testing.T) {
+	m := start(t, Options{Exec: func(c *Command) (int, bool) {
+		if c.System != SystemRescue || !strings.HasPrefix(c.Line, "acquire ") {
+			return 0, false
+		}
+		in, _ := io.ReadAll(c.Stdin)
+		fmt.Fprintf(c.Stdout, "acquired %s with %d bytes\n", strings.TrimPrefix(c.Line, "acquire "), len(in))
+		return 0, true
+	}})
+	key := newKey(t)
+	// the ISP arms and reports the fingerprints of the keys the rescue
+	// system will show
+	keys, err := m.Arm([]string{line(key.PublicKey())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := []provider.HostKeyFingerprint{
+		{Type: keys[1].Type(), Bits: 256, Fingerprint: ssh.FingerprintLegacyMD5(keys[1]), Hash: provider.FingerprintMD5},
+		{Type: keys[0].Type(), Bits: 256, Fingerprint: ssh.FingerprintLegacyMD5(keys[0]), Hash: provider.FingerprintMD5},
+	}
+	m.Reset()
+	c, err := login(t, m, 22, "root", key, provider.HostKeyCallback(reported), provider.HostKeyAlgorithms(reported)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, status := run(t, c, "acquire web-01", []byte("spec")); status != 0 || out != "acquired web-01 with 4 bytes\n" {
+		t.Errorf("the program's script: %q %d", out, status)
+	}
+	if out, status := run(t, c, "unknown-command", nil); status != 127 || !strings.Contains(out, "not found") {
+		t.Errorf("a command nobody answers: %q %d", out, status)
+	}
+	// another key is not let in
+	if _, err := login(t, m, 22, "root", newKey(t), provider.HostKeyCallback(reported)); err == nil {
+		t.Errorf("another key was let in")
+	}
+	// the ISP disarms: nothing more boots into the rescue system
+	if _, err := m.Arm(nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Disarm()
+	if m.Armed() {
+		t.Errorf("armed after Disarm")
+	}
+	if got := m.Effects(); !slices.Equal(got, []string{"arm", "reset", "arm", "disarm"}) {
+		t.Errorf("effects: %v", got)
+	}
+}
+
+// image brings the machine into UMP's rescue system as the entry script
+// does, and returns a connection to it.
+func image(t *testing.T, m *Machine, key ssh.Signer) *ssh.Client {
+	t.Helper()
+	if _, err := m.Arm([]string{line(key.PublicKey())}); err != nil {
+		t.Fatal(err)
+	}
+	m.Reset()
+	c, err := login(t, m, 22, "root", key, ssh.InsecureIgnoreHostKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, status := run(t, c, "f=$(mktemp -d)/kexec-into-rescue.sh; bash \"$f\" --storage https://example.net/dl", nil); status != -1 || !strings.Contains(out, iinst.BootMarker) {
+		t.Fatalf("the entry script: %q %d", out, status)
+	}
+	c, err = login(t, m, 22, "root", key, ssh.InsecureIgnoreHostKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.System() != SystemImage {
+		t.Fatalf("after the entry: %s", m.System())
+	}
+	return c
+}
+
+func TestRunner(t *testing.T) {
+	m := start(t, Options{RunTime: 200 * time.Millisecond})
+	key := newKey(t)
+	c := image(t, m, key)
+	if out, _ := run(t, c, iinst.VersionCommand, nil); out != "2026.12.01\n" {
+		t.Errorf("the version: %q", out)
+	}
+	if out, _ := run(t, c, iinst.RunnerStatusCommand, nil); out != "none\n" {
+		t.Errorf("the status before a run: %q", out)
+	}
+	spec := []byte(`{"os":"ubuntu-26.04","hostname":"web-01","users":[{"name":"ump","sudo":true,"keys":["` + line(key.PublicKey()) + `"]}]}`)
+	if out, status := run(t, c, iinst.PrepareCommand("https://example.net/dl", nil), spec); status != 0 {
+		t.Fatalf("prepare: %q %d", out, status)
+	}
+	if out, status := run(t, c, iinst.RunnerStartCommand("one", nil), nil); status != 0 || out != "started one\n" {
+		t.Fatalf("start: %q %d", out, status)
+	}
+	if out, status := run(t, c, iinst.RunnerStartCommand("two", nil), nil); status != iinst.RunnerBusy || out != "running one\n" {
+		t.Errorf("a second start: %q %d", out, status)
+	}
+	if _, status := run(t, c, iinst.InstallerRunning, nil); status != 0 {
+		t.Errorf("the installer does not run")
+	}
+	for {
+		out, _ := run(t, c, iinst.RunnerStatusCommand, nil)
+		if out == "exited one 0\n" {
+			break
+		}
+		if out != "running one\n" {
+			t.Fatalf("the status: %q", out)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	log, _ := run(t, c, iinst.RunnerLogCommand(0), nil)
+	if log != strings.Join(linesDone, "\n")+"\n" {
+		t.Errorf("the log: %q", log)
+	}
+	if rest, _ := run(t, c, iinst.RunnerLogCommand(int64(len(linesDone[0])+1)), nil); rest != log[len(linesDone[0])+1:] {
+		t.Errorf("the log from an offset: %q", rest)
+	}
+	rec, _ := run(t, c, iinst.RecordCommand, nil)
+	keys, facts := iinst.ParseRecord(rec)
+	if len(keys) != 2 || !strings.HasPrefix(keys[0], line(m.HostKey(SystemInstalled))) || facts["hostname"] != "web-01" || facts["admin"] != "ump" {
+		t.Errorf("the record: %q", rec)
+	}
+	if string(m.Spec()) != string(spec) {
+		t.Errorf("the spec: %s", m.Spec())
+	}
+	// the installed system lets the administrator in
+	if _, status := run(t, c, iinst.RebootCommand, nil); status != -1 {
+		t.Errorf("the reboot kept the connection")
+	}
+	ic, err := login(t, m, 22, "ump", key, ssh.FixedHostKey(m.HostKey(SystemInstalled)), ssh.KeyAlgoED25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, status := run(t, ic, iinst.SystemQuery, nil); status != 0 || !strings.HasPrefix(out, "Ubuntu 26.04 LTS\n/dev/mapper/vg0-root\n") {
+		t.Errorf("the system query: %q %d", out, status)
+	}
+	if got := strings.Join(m.Effects(), ","); got != "arm,reset,entry,install,reboot" {
+		t.Errorf("effects: %s", got)
+	}
+}
+
+func TestNoRunner(t *testing.T) {
+	m := start(t, Options{NoRunner: true, ImageVersion: "2026.10.01"})
+	c := image(t, m, newKey(t))
+	if out, _ := run(t, c, iinst.RunnerStatusCommand, nil); out != "absent\n" {
+		t.Errorf("the status without the runner: %q", out)
+	}
+	if out, _ := run(t, c, iinst.VersionCommand, nil); out != "2026.10.01\n" {
+		t.Errorf("the version: %q", out)
+	}
+	if _, status := run(t, c, iinst.RunnerStartCommand("one", nil), nil); status != 127 {
+		t.Errorf("a start without the runner: %d", status)
+	}
+}
+
+func TestProblems(t *testing.T) {
+	m := start(t, Options{})
+	type cp struct {
+		Step    string `json:"step"`
+		Started bool   `json:"started"`
+		Other   string `json:"other"`
+	}
+	// no record yet: nothing is checked
+	if _, err := m.Arm(nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Disarm()
+	m.Record(cp{Step: "enter-provider-rescue"})
+	if _, err := m.Arm(nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Record(cp{Step: "enter-provider-rescue", Started: true})
+	m.Reset()
+	m.Record(cp{Step: "in-rescue"})
+	m.Reset()
+	m.Record(cp{Step: "load-image", Started: true})
+	m.Reset()
+	got := m.Problems()
+	want := []string{"arm while the last record is at enter-provider-rescue, started false", "reset while the last record is at load-image, started true"}
+	if !slices.Equal(got, want) {
+		t.Errorf("problems: %q, want %q", got, want)
+	}
+}
+
+func TestProvider(t *testing.T) {
+	ctx := context.Background()
+	key := newKey(t)
+	keys := []provider.PublicKey{{Name: "ump", Data: line(key.PublicKey())}}
+	for _, report := range []Report{ReportMD5, ReportSHA256, ReportUnreadable, ReportWrongKeys, ReportNothing} {
+		t.Run(fmt.Sprint(report), func(t *testing.T) {
+			m := start(t, Options{})
+			p := NewProvider(m)
+			p.Report = report
+			info, err := p.EnableRescue(ctx, m.Listed(), provider.RescueOptions{Keys: keys})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Password != PlantedPassword || len(info.RegisteredKeys) != 1 || p.ReportsRescueHostKeys(m.Listed()) != (report != ReportNothing) {
+				t.Errorf("info: %+v", info)
+			}
+			m.Reset()
+			check := provider.HostKeyCallback(info.HostKeyFingerprints)
+			_, err = login(t, m, 22, "root", key, check, provider.HostKeyAlgorithms(info.HostKeyFingerprints)...)
+			if ok := report == ReportMD5 || report == ReportSHA256; (err == nil) != ok {
+				t.Errorf("the login with the reported fingerprints: %v", err)
+			}
+			if report == ReportMD5 && (info.HostKeyFingerprints[0].Type != ssh.KeyAlgoECDSA256 || info.HostKeyFingerprints[1].Type != ssh.KeyAlgoED25519) {
+				t.Errorf("Robot's order: %+v", info.HostKeyFingerprints)
+			}
+		})
+	}
+
+	m := start(t, Options{})
+	p := NewProvider(m)
+	// a refused arm registers the keys and hands out the password, and
+	// arms nothing
+	p.Fail("EnableRescue", &provider.APIError{Provider: "installtest", Status: 429, Message: "rate limit"})
+	info, err := p.EnableRescue(ctx, m.Listed(), provider.RescueOptions{Keys: keys})
+	var apiErr *provider.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 429 || info == nil || info.Password != PlantedPassword || len(info.RegisteredKeys) != 1 || m.Armed() {
+		t.Errorf("a refused arm: %+v %v", info, err)
+	}
+	if len(p.AccountKeys()) != 1 {
+		t.Errorf("the account's keys: %v", p.AccountKeys())
+	}
+	// the next arm registers nothing new
+	info, err = p.EnableRescue(ctx, m.Listed(), provider.RescueOptions{Keys: keys})
+	if err != nil || len(info.RegisteredKeys) != 0 || !m.Armed() {
+		t.Errorf("the second arm: %+v %v", info, err)
+	}
+	// an accepted reset that could not be followed took effect
+	p.Fail("Reboot", fmt.Errorf("%w: the action's status could not be read", provider.ErrActionAccepted))
+	if err := p.Reboot(ctx, m.Listed(), provider.RebootHard); !errors.Is(err, provider.ErrActionAccepted) || m.System() != SystemBooting {
+		t.Errorf("an accepted reset: %v, %s", err, m.System())
+	}
+	// a 403 refuses the disarm
+	if _, err := p.EnableRescue(ctx, m.Listed(), provider.RescueOptions{Keys: keys}); err != nil {
+		t.Fatal(err)
+	}
+	p.Fail("DisableRescue", &provider.APIError{Provider: "installtest", Status: 403, Message: "read only"})
+	if err := p.DisableRescue(ctx, m.Listed()); !errors.As(err, &apiErr) || !m.Armed() {
+		t.Errorf("a refused disarm: %v", err)
+	}
+	if err := p.DisableRescue(ctx, m.Listed()); err != nil || m.Armed() {
+		t.Errorf("the disarm: %v", err)
+	}
+	if err := p.RemoveKey(ctx, keys[0]); err != nil || len(p.AccountKeys()) != 0 {
+		t.Errorf("RemoveKey: %v %v", err, p.AccountKeys())
+	}
+	if on, err := p.RescueEnabled(ctx, m.Listed()); on || err != nil {
+		t.Errorf("RescueEnabled: %v %v", on, err)
+	}
+	if !slices.Contains(p.Calls(), "Reboot") {
+		t.Errorf("calls: %v", p.Calls())
+	}
+}
+
+func TestImportBoundary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go list")
+	}
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("no go command")
+	}
+	for _, pkg := range []string{"github.com/ofzhur/ump/pkg/install", "github.com/ofzhur/ump/pkg/install/installtest"} {
+		out, err := exec.Command(gobin, "list", "-deps", pkg).Output()
+		if err != nil {
+			t.Fatalf("go list: %v", err)
+		}
+		for _, d := range strings.Fields(string(out)) {
+			switch {
+			case strings.HasPrefix(d, "github.com/ofzhur/ump/internal/cli"),
+				strings.HasPrefix(d, "github.com/ofzhur/ump/internal/config"),
+				strings.HasPrefix(d, "github.com/ofzhur/ump/internal/state"),
+				strings.HasPrefix(d, "github.com/spf13/"),
+				d == "os/exec":
+				t.Errorf("%s compiles in %s", pkg, d)
+			case pkg != "github.com/ofzhur/ump/pkg/install" && d == "github.com/ofzhur/ump/pkg/install":
+				t.Errorf("%s compiles in pkg/install, whose tests use it", pkg)
+			}
+		}
+	}
+}
