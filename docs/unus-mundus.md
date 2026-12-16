@@ -1,9 +1,14 @@
 # Unus mundus
 
-UMP is the Unus Mundus Provisioner. *Unus mundus* is Latin for "one
-world": the idea that the many things of the world rest on one
-underlying unity. This page says where the term comes from, what it
-meant to those who used it, and what it stands for in ump.
+UMP stands for Universal Machine Provisioner. It was first the Unus
+Mundus Provisioner. The new name says what ump does: any machine,
+whatever the provider, installed the same way. The idea behind the first
+name stays, because it still describes how ump is designed.
+
+*Unus mundus* is Latin for "one world": the idea that the many things of
+the world rest on one underlying unity. This page says where the term
+comes from, what it meant to those who used it, and what it stands for
+in ump.
 
 ## Meaning
 
@@ -111,8 +116,8 @@ beneath them.
 
 ## What the name does not claim
 
-ump is a tool. The name is an image for its design, not a doctrine it
-holds: it says nothing about psyche and matter, physics or
+ump is a tool. Its first name is an image for its design, not a doctrine
+it holds: it says nothing about psyche and matter, physics or
 synchronicity, and Jung himself offered the concept as a speculation
 and a hypothesis. Nor does ump make the machines one: they keep their
 hardware, locations, prices and providers, and some of those

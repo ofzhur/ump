@@ -1,4 +1,4 @@
-# UMP — Unus Mundus Provisioner
+# UMP — Universal Machine Provisioner
 #
 #   make              build ./ump for this machine
 #   make install      install ump into $(go env GOBIN), else $(go env GOPATH)/bin

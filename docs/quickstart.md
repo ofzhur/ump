@@ -153,11 +153,11 @@ runs in (step 8); until you have one, `--no-provision` installs only.
 
 ```console
 $ ump server reinstall web-01 --dry-run --no-provision
-Bring hetzner-cloud/234567 (web-01, 198.51.100.22) into the rescue system and show the installation plan for ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default)? (dry run: nothing is erased) [y/N] y
-Checking root access to 198.51.100.22 over SSH ... no.
+Bring hetzner-cloud/234567 (web-01, 198.51.100.22) into the rescue system and show the installation plan for ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default)? (dry run: nothing is erased) [y/N]: y
+Checking root access to 198.51.100.22 over SSH ... no (tried root, ump).
 Going through the provider's rescue system.
 ...
-Waiting for the UMP rescue system on 198.51.100.22 ... up after 14s (ump-rescue 2026.10.13).
+Waiting for the UMP rescue system on 198.51.100.22 (up to 15m) .... up after 14s (ump-rescue 2026.10.13).
 Installation plan for ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on web-01:
 ==> machine: amd64, BIOS firmware, 2 CPUs, 3915 MB RAM
 ==> image: ubuntu-26.04 for amd64 from https://ump.zhurko.de/dl/os/ubuntu-26.04/amd64 (profile ubuntu-26.04, layout lvm-linear)
@@ -178,20 +178,22 @@ runs from RAM with the disks untouched, and prints what the profile
 resolves to on that machine: every partition, array and volume per disk,
 the network, users, userdata and firewall. The server stays there until
 you reboot it; `ump server unrescue web-01 --reboot` boots the old system
-again, and a real installation continues from the rescue system as it is.
+again ([other ways](keep-data.md#a-no-and-the-way-back) where the
+provider has no rescue system), and a real installation continues from
+the rescue system as it is.
 
 ```console
 $ ump server reinstall web-01 --no-provision
-Install ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on hetzner-cloud/234567 (web-01, 198.51.100.22) as web-01? Every disk of the server is erased. [y/N] y
+Install ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on hetzner-cloud/234567 (web-01, 198.51.100.22) as web-01? Every disk of the server is erased. [y/N]: y
 ...
 Installing ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on web-01 as web-01 ...
-==> machine: amd64, BIOS firmware, 2 CPUs, 3.8 GB RAM
+==> machine: amd64, BIOS firmware, 2 CPUs, 3915 MB RAM
 ==> disks (1): /dev/sda (38.1G SSD)
 ...
 ==> installed: ubuntu-26.04 2026.10.13 (kernel 7.0.0-39-generic) as web-01, root on /dev/vg0/root (37000 MB; layout lvm-linear over 1 disk(s)); reboot to start it
 Rebooting web-01 into ubuntu-26.04 ...
 Waiting for SSH on 198.51.100.22 to go down ... down after 4s.
-Waiting for SSH on 198.51.100.22 ... up after 18s.
+Waiting for SSH on 198.51.100.22 (up to 15m) .... up after 18s.
 web-01 is up: Ubuntu 26.04 LTS, hostname web-01, root on /dev/mapper/vg0-root; log in as ump (ump ssh web-01).
 Not provisioned (--no-provision), and no host file for web-01 (no Ansible layout here): ump provision, run from the infrastructure repository, writes it and includes the server; where ump is the inventory, it is in it already.
 ```
@@ -243,7 +245,7 @@ how), your own user among them. From the repository's root:
 
 ```console
 $ ump provision
-Run 00-base on every host of the inventory, the whole fleet? [y/N] y
+Run 00-base on every host of the inventory, the whole fleet? [y/N]: y
 Wrote inventory/hosts/web-01.yml: web-01 in common.
 Provisioning: 00-base on the fleet (1 host) ...
 ...

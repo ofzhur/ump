@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install ump, the Unus Mundus Provisioner, from its storage:
+# Install ump, the Universal Machine Provisioner, from its storage:
 #
 #   curl -fsSL https://ump.zhurko.de/dl/get.sh | sh
 #

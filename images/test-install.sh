@@ -431,7 +431,7 @@ if [ -n "$UPLINK" ]; then
 	dhcp-dns) ok "uplink: resolver 192.0.2.53 alone (from the specification, not the lease's 10.0.2.3; got $resolvers)" [ "$resolvers" = 192.0.2.53 ] ;;
 	esac
 fi
-ok "message of the day: ump-motd shows the banner" bash -c 'ump-motd | grep -q "Unus Mundus Provisioner"'
+ok "message of the day: ump-motd shows the banner" bash -c 'ump-motd | grep -q "Universal Machine Provisioner"'
 ump-motd | grep "host  \|uptime" | sed "s/\x1b\[[0-9;]*m//g; s/^ */message of the day: /"
 if [ "$FAMILY" = nixos ]; then
 	ok "userdata: package hello installed" hello
@@ -445,7 +445,7 @@ CHECK
 # the prompt UMP gives bash on every system
 { sleep 5; printf 'echo "PROMPT[$PS1]"; exit\n'; } | ssh "${ssh_opts[@]}" -tt ump@127.0.0.1 2>/dev/null | tr -d "\r" | grep -q 'PROMPT\[.*\\u@\\h.*\\w.* \$ \]' && echo "shell: UMP's prompt (user@host dir \$)" || echo "shell: NOT UMP's prompt"
 # the banner at an interactive login, as Ubuntu shows it
-{ sleep 5; printf 'exit\n'; } | ssh "${ssh_opts[@]}" -tt ump@127.0.0.1 2>/dev/null | tr -d "\r" | grep -q "Unus Mundus Provisioner" && echo "message of the day: shown at an interactive SSH login" || echo "message of the day: NOT shown at an interactive SSH login"
+{ sleep 5; printf 'exit\n'; } | ssh "${ssh_opts[@]}" -tt ump@127.0.0.1 2>/dev/null | tr -d "\r" | grep -q "Universal Machine Provisioner" && echo "message of the day: shown at an interactive SSH login" || echo "message of the day: NOT shown at an interactive SSH login"
 echo "==> powering off"
 ssh "${ssh_opts[@]}" ump@127.0.0.1 'sudo -n systemctl poweroff' 2>/dev/null || true
 echo "==> ok"

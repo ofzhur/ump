@@ -6,8 +6,8 @@ kept across reinstalls and never another server's. A server can be in
 several networks, with an address in each. ump keeps the addresses in
 the [state](state.md), hands them to the installer, which records them,
 and puts them into the [inventory](inventory.md), where the roles that
-connect the servers (a mesh per network) take them from. Nothing
-configures an interface with them yet.
+connect the servers (a mesh per network) take them from. The
+installation itself configures no interface with them.
 
 ```console
 $ ump config network list

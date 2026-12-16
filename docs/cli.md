@@ -646,7 +646,7 @@ it wrote them, the addresses are the new system's), and handed to the
 installer (`/etc/ump/install` records them) and to the inventory
 (`ump_private_networks`, and `ump_private_address`,
 `ump_private_network` and `ump_private_cidr` of the first network).
-Nothing configures an interface with them yet.
+The installation itself configures no interface with them.
 
 After the first boot ump [provisions](provisioning.md) from the
 infrastructure repository it runs in: it needs `ansible.cfg`,

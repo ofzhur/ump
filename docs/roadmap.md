@@ -2,7 +2,7 @@
 
 ## Where it stands
 
-As of November 2026, ump does what the [README](../README.md) and the
+As of December 2026, ump does what the [README](../README.md) and the
 [quickstart](quickstart.md) describe:
 
 - **Providers:** Hetzner Robot, Hetzner Cloud and OVHcloud (dedicated
@@ -44,7 +44,9 @@ As of November 2026, ump does what the [README](../README.md) and the
   the ports containers publish, uniform interface names, the kernel
   command line, UEFI and BIOS boot; `--dry-run`; Ubuntu 26.04, 24.04
   and 22.04 and Debian 13 and 12 from UMP's base images, NixOS 25.11,
-  Arch Linux and CachyOS (experimental); `ump ssh`.
+  Arch Linux and CachyOS (experimental); several servers side by side,
+  from their names or a plan file, with `ump server multiinstall`;
+  `ump ssh`.
 - **FreeBSD:** 15.1 and 14.5 from the release's distribution sets in
   the storage, with the root on ZFS (one disk, a stripe, a mirror, a
   raidz), installed in two steps through a second rescue system, the
@@ -81,11 +83,13 @@ As of November 2026, ump does what the [README](../README.md) and the
   the lowest free one or one given by hand, kept across reinstalls,
   never another server's and free again once the server is gone from
   its provider, in the state and the inventory
-  (`ump_private_networks`) ([private networks](networks.md)).
+  (`ump_private_networks`) ([private networks](networks.md)); the
+  collection's role `wireguard` connects them, a mesh per network with
+  isolation by group ([mesh roles](networks.md#mesh-roles)).
 - **Distribution:** `get.sh` and the binaries for Linux, macOS and
   Windows on the storage, deb and rpm packages there and with the
   GitHub releases, `make release`.
-- **The provider library:** the providers as a Go library for other
+- **The Go library**, on the main branch and in no release yet: the providers as a Go library for other
   programs (`pkg/provider`), with the hardware Hetzner Cloud's server
   types and Hetzner Robot's product catalog state, the check of a rescue
   system's host key against the fingerprints Hetzner Robot reports, the
@@ -122,11 +126,9 @@ As of November 2026, ump does what the [README](../README.md) and the
   keep-data, Linode's rescue system (set up through the Lish console
   with a key file) and the providers' stock installations through the
   library ([not covered yet](library.md#not-covered-yet)).
-- **Mesh roles.** `ofzhur.ansible.wireguard` in the collection: a mesh
-  per private network over the servers' private addresses, from the
-  inventory's `ump_private_networks`, with the interfaces configured on
-  the servers and isolation by group within a network ([mesh
-  roles](networks.md#mesh-roles)).
+- **A release with the library.** The first one after v0.10.0. The
+  rescue image that carries the detached installer and the index of the
+  published profiles are on the storage already.
 - **PXE serving, the rest.** Power control (Wake-on-LAN, then Redfish
   and IPMI); ump's own iPXE builds where a distribution's fails; VLANs
   and bonds for the installed system; adopting machines the PXE servers
@@ -158,8 +160,7 @@ As of November 2026, ump does what the [README](../README.md) and the
   kept; the collection's roles `firewall` (pf) and `wireguard` on
   FreeBSD; pools beside the root pool, encryption, disks with 4096-byte
   sectors.
-- **Layouts.** LUKS with remote unlock, btrfs subvolumes, swap on a plain
-  partition.
+- **Layouts.** LUKS with remote unlock, btrfs subvolumes.
 - **Keeping the data, the rest.** An encrypted root and a ZFS root;
   NixOS, Arch Linux, CachyOS and FreeBSD as the new system; LUKS volumes opened
   during the installation; unattended installations that keep the
@@ -175,8 +176,6 @@ As of November 2026, ump does what the [README](../README.md) and the
   recovery ISO take those same keys. An automatic way in for droplets
   that let nobody in (for example through a custom image, or the
   recovery console) may come in a later release.
-- **Several servers at once.** `ump server reinstall` over a list of
-  servers with a parallel limit and a per-server progress view.
 - **More providers.** Scaleway bare metal (rescue), clouds without a
   rescue system such as AWS and GCP (the direct way from a stock image),
   own hardware through Redfish virtual media (PXE is there), and a

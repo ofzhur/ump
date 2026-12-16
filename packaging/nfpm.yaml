@@ -13,7 +13,7 @@ vendor: Oleg Zhurko
 homepage: https://ump.zhurko.de
 license: Apache-2.0
 description: |-
-  Unus Mundus Provisioner: one operating system, in the same shape, on any machine
+  Universal Machine Provisioner: one operating system, in the same shape, on any machine
   ump puts the same operating system, in the same shape, on any machine:
   dedicated servers, cloud VMs and boxes in your own rack, from one
   profile. The package also holds ump-pxe@.service, the PXE server of a
