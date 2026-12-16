@@ -83,6 +83,9 @@ first:
 ```console
 $ ump server rescue NAME --via provider --no-image --no-connect --yes
 $ ssh ... root@ADDRESS
+```
+
+```console
 # [ -d /sys/firmware/efi ] && echo UEFI || echo BIOS
 # for n in /sys/class/net/*; do [ -e $n/device ] && echo "${n##*/} $(cat $n/address) $(basename $(readlink $n/device/driver))"; done
 # lspci -nn | grep -iE 'ether|nvme|sata|raid'
@@ -109,6 +112,9 @@ extra kernel parameters (`-c`; a later `panic=` overrides the default):
 
 ```console
 $ ump server rescue NAME --via provider --no-reboot --yes      # armed for the next boot
+```
+
+```console
 # curl -fsSL https://ump.zhurko.de/dl/rescue/kexec-into-rescue.sh -o /tmp/k.sh
 # bash /tmp/k.sh -u https://ump.zhurko.de/dl/rescue --dry-run          # what would be loaded
 # nohup bash /tmp/k.sh -u https://ump.zhurko.de/dl/rescue -c 'panic=10 ...' > /tmp/k.log 2>&1 &
@@ -224,6 +230,9 @@ are as the installer left them:
 
 ```console
 $ ump server rescue NAME           # the UMP rescue system, with every tool
+```
+
+```console
 # lsblk -f                         # partitions, md arrays, LVM
 # mdadm --assemble --scan; vgchange -ay
 # mount /dev/vg0/root /mnt         # the layout's root volume (lvm-linear: vg0/root)

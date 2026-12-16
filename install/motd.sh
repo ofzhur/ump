@@ -16,7 +16,7 @@ cat <<'ART'
   ╚═════╝ ╚═╝     ╚═╝╚═╝
 ART
 printf '%b' "$N"
-printf '  %bUnus Mundus Provisioner%b  %bthe same system on every machine%b\n\n' "$B" "$N" "$D" "$N"
+printf '  %bUniversal Machine Provisioner%b  %bthe same system on every machine%b\n\n' "$B" "$N" "$D" "$N"
 
 os="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')"
 row() { printf '  %b%-10s%b %s\n' "$G" "$1" "$N" "$2"; }

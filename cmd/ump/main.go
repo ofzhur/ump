@@ -1,5 +1,5 @@
-// Command ump is the Unus Mundus Provisioner: one operating system, in the
-// same shape, on any machine. See https://github.com/ofzhur/ump.
+// Command ump is the Universal Machine Provisioner: one operating system, in
+// the same shape, on any machine. See https://github.com/ofzhur/ump.
 package main
 
 import (

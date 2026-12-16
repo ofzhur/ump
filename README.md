@@ -1,12 +1,11 @@
-# UMP — Unus Mundus Provisioner
+# UMP — Universal Machine Provisioner
 
-> *Unus mundus* — "one world": the idea that beneath many different surfaces
-> lies a single underlying reality.
-
-UMP is a command line tool that puts **the same operating system, in the
-same shape, on any server**: a dedicated server rented from a bare metal
-provider, a VM in a public cloud or a machine of your own booted over
-the network, from one profile that says what the machine should become.
+UMP is a set of related tools around one command line tool, `ump`, which
+puts **the same operating system, in the same shape, on any server**: a
+dedicated server rented from a bare metal provider, a VM in a public
+cloud or a machine of your own booted over the network, from one profile
+that says what the machine should become. *Universal* means just that:
+any machine, whatever the provider, installed the same way.
 
 Every provider has its own API, its own rescue system, its own stock
 images and its own way of doing networking. UMP hides all of that behind
@@ -50,6 +49,20 @@ The [quickstart](docs/quickstart.md) walks through these with their
 output. Once a day ump says when a newer release is published, and the
 same one-liner updates it; the scripts, images and profiles it uses come
 from the storage at every use, so they are current without a new binary.
+
+## The tools
+
+The command line tool is one of several that belong together. The last
+two have repositories of their own.
+
+| Tool | What it is |
+|---|---|
+| [The CLI](docs/cli.md) | `ump`: lists, installs, rescues, powers and provisions your servers |
+| [The Go library](docs/library.md) | the providers (`pkg/provider`), the profiles (`pkg/profile`) and the installation (`pkg/install`) for other programs |
+| [The PXE server](docs/pxe.md) | `ump pxe serve`: boots machines of your own into UMP's rescue system over a private network |
+| [The rescue system](images/rescue/README.md), [the installer](install/README.md), [the OS images](images/base/README.md) | what a server fetches from UMP's storage when it is installed; this project builds and publishes them |
+| [ofzhur.ansible](https://github.com/ofzhur/ansible) | the Ansible collection for what follows the installation: users and keys, a firewall, a WireGuard mesh, and plugins that read the inventory from ump |
+| [meshi](https://github.com/ofzhur/meshi) | a Cluster API infrastructure provider that keeps an inventory of rented servers (Hetzner so far) in Kubernetes and operates them, with ump's provider layer as a library; it does not provision clusters yet |
 
 ## Platforms
 
@@ -127,7 +140,7 @@ file):
 
 | Object | Command | What it is |
 |---|---|---|
-| [Provider accounts](docs/providers.md) | `ump config isp` | credentials for a provider API; secrets as references to files, environment variables or commands, never plaintext |
+| [Provider accounts](docs/providers.md) | `ump config isp` | credentials for a provider API; secrets as references to files, environment variables or commands, so that they need not be in the configuration itself |
 | [OS profiles](docs/profiles.md) | `ump config os` | what a server becomes: image, disk layout, users and keys, userdata, firewall, kernel command line |
 | [Disk layouts](docs/disk-layouts.md) | `ump config disk-layout` | partitions, md arrays, volume groups and volumes, written once and applied to whatever disks a server has |
 | [Firewalls](docs/firewalls.md) | `ump config firewall` | the input policy and the allowed ports, on the host and for the ports containers publish |
@@ -188,7 +201,7 @@ own](images/rescue/README.md#your-own-storage).
 | [Concepts](docs/concepts.md) | the vocabulary and how the pieces fit, briefly |
 | [Inventory](docs/inventory.md) | the listing as the inventory of the fleet: formats, the Ansible inventory, what changed, prices, attributes, servers added by hand |
 | [The state backend](docs/state.md) | where ump keeps everything: the local directory, or a backend shared by a team (a directory, SSH, S3, R2, HTTP, Consul, Vault), the setup wizard and migration, the mirror, locks per server |
-| [Unus mundus](docs/unus-mundus.md) | the name: what *unus mundus* means, where it comes from (Dorn, Jung, Pauli), what it stands for in ump's design and what it does not claim |
+| [Unus mundus](docs/unus-mundus.md) | ump's first name and the idea behind its design: what *unus mundus* means, where it comes from (Dorn, Jung, Pauli), what it stands for in ump and what it does not claim |
 
 **Objects**
 
@@ -236,7 +249,7 @@ own](images/rescue/README.md#your-own-storage).
 - **A CLI is enough.** No database, no central state: one static
   binary, a configuration directory, the provider APIs and the machine
   itself. The provider APIs are the inventory; ump caches listings only
-  to show what changed. The one daemon is optional: the PXE server,
+  to show what changed. ump's one daemon is optional: the PXE server,
   which serves what the CLI armed, reports what it saw and decides
   nothing.
 - **"Rescue → partition → unpack → configure → reboot" is universal.**
@@ -260,21 +273,22 @@ own](images/rescue/README.md#your-own-storage).
   consistent base system" and hands off to Ansible: it puts the server
   into the inventory and runs the playbooks, Ansible does the rest.
 - Lifecycle orchestration of fleets (autoscaling, scheduling,
-  reconciliation loops). UMP is an operator's tool, not a control plane.
+  reconciliation loops). The command line tool is an operator's tool,
+  not a control plane; meshi, which runs in Kubernetes, is a separate
+  program.
 - Ordering, billing or contract management at providers.
 - Replacing Terraform for cloud resources. UMP is happy to take over
   instances that something else created.
 
 ## The name
 
-*Unus mundus* is Latin for "one world": the idea that the many things
-of the world rest on one underlying unity. Gerhard Dorn, a physician
-and alchemist of the 16th century, wrote that God first created one
-world in his mind; C. G. Jung took the phrase up for a reality beneath
-both psyche and matter, and called it a metaphysical speculation and a
-probable hypothesis. UMP uses it as an image for its design, not as a
-doctrine: beneath many providers, one rescue system, one profile, one
-inventory and one state. See [unus mundus](docs/unus-mundus.md).
+UMP stands for Universal Machine Provisioner. It was first the Unus
+Mundus Provisioner: *unus mundus* is Latin for "one world", the idea
+that the many things of the world rest on one underlying unity. The
+name changed, the idea still describes the design: beneath many
+providers, one rescue system, one profile, one inventory and one state.
+Where it comes from, and what it does not claim: [unus
+mundus](docs/unus-mundus.md).
 
 ## Author, support and services
 

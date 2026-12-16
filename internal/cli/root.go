@@ -302,7 +302,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 func (a *app) newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "ump",
-		Short: "Unus Mundus Provisioner: one operating system, in the same shape, on any machine",
+		Short: "Universal Machine Provisioner: one operating system, in the same shape, on any machine",
 		Long: `ump puts the same operating system, in the same shape, on any machine:
 dedicated servers, cloud VMs and boxes in your own rack.
 

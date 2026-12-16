@@ -1,8 +1,9 @@
 # Concepts
 
 The vocabulary of UMP, and how the pieces fit together. Each term links to
-the document that goes into depth. Where the name comes from and what it
-stands for: [unus mundus](unus-mundus.md).
+the document that goes into depth. UMP stands for Universal Machine
+Provisioner; its first name, and the idea that still describes the
+design: [unus mundus](unus-mundus.md).
 
 ## Servers and references
 
