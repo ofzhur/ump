@@ -1,0 +1,13 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+#
+# A Hetzner Cloud server: its disk, and a Volume attached to it, which
+# is a disk there too; the optical drive of its ISO images.
+# path type ro tran size parents fstype serial model
+/dev/sda disk 0 - 81923145728 - - - QEMU HARDDISK
+/dev/sda1 part 0 - 81809883648 /dev/sda ext4 - -
+/dev/sda14 part 0 - 1048576 /dev/sda - - -
+/dev/sda15 part 0 - 268435456 /dev/sda vfat - -
+/dev/sdb disk 0 - 10737418240 - ext4 103456789 Volume
+/dev/sr0 rom 0 ata 1073741312 - - QM00003 QEMU DVD-ROM

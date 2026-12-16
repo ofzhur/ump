@@ -7,7 +7,8 @@
 // to a new system, what their exit statuses and output mean, and the
 // provider calls around them. The CLI runs the commands with OpenSSH, the
 // library over its own SSH transport; both read the outcomes here, so
-// that they agree on what a status means.
+// that they agree on what a status means. The wipe of a server's disks
+// (WipeScript) is the library's alone, here so that its fakes answer it.
 package install
 
 import (

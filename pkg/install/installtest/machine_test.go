@@ -399,6 +399,83 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+// TestWipe: the provider's rescue system answers the wipe script, known
+// by its first line, as Options.Wipe says.
+func TestWipe(t *testing.T) {
+	key := newKey(t)
+	rescue := func(m *Machine) *ssh.Client {
+		t.Helper()
+		if _, err := m.Arm([]string{line(key.PublicKey())}); err != nil {
+			t.Fatal(err)
+		}
+		m.Reset()
+		c, err := login(t, m, 22, "root", key, ssh.InsecureIgnoreHostKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	type cp struct {
+		Step string `json:"step"`
+		Wipe *struct {
+			Started bool `json:"started"`
+		} `json:"wipe,omitempty"`
+	}
+	script := []byte(iinst.WipeScript(iinst.SysRoot))
+
+	m := start(t, Options{})
+	c := rescue(m)
+	m.Record(cp{Step: "in-rescue", Wipe: &struct {
+		Started bool `json:"started"`
+	}{true}})
+	out, status := run(t, c, iinst.WipeCommand, script)
+	disks, err := iinst.ParseWipe(out)
+	if status != 0 || err != nil || len(disks) != 2 || disks[0].Path != "/dev/nvme0n1" || !strings.Contains(out, iinst.WipedLine(disks[1])+"\n") || m.Count("wipe") != 1 || len(m.Problems()) > 0 {
+		t.Errorf("the wipe: %d %v\n%s\n%q", status, err, out, m.Problems())
+	}
+	// another script on stdin is no wipe; a wipe without its record ahead
+	// is a problem
+	if out, status := run(t, c, iinst.WipeCommand, []byte("# another script\nwipefs -a /dev/sda\n")); status != 127 || !strings.Contains(out, "not found") || m.Count("wipe") != 1 {
+		t.Errorf("another script: %d %s", status, out)
+	}
+	m.Record(cp{Step: "in-rescue"})
+	run(t, c, iinst.WipeCommand, script)
+	if got := m.Problems(); !slices.Equal(got, []string{"wipe while the last record is at in-rescue, without the wipe started"}) {
+		t.Errorf("problems: %q", got)
+	}
+	// the disks are wiped: nothing boots from them
+	m.Disarm()
+	m.Reset()
+	if _, err := m.Dial(context.Background(), "tcp", net.JoinHostPort(m.Address(), "22")); err == nil || m.System() != SystemBooting {
+		t.Errorf("a boot from wiped disks: %s", m.System())
+	}
+
+	// refused: nothing changes
+	m = start(t, Options{Wipe: WipeAnswer{Status: 2, Reason: "no disk found"}})
+	c = rescue(m)
+	if out, status := run(t, c, iinst.WipeCommand, script); status != 2 || out != "ump-wipe: refused: no disk found; nothing was changed\n" || m.Count("wipe") != 0 {
+		t.Errorf("refused: %d %q", status, out)
+	}
+	// failed, with the disks given
+	disks = nil
+	m = start(t, Options{Wipe: WipeAnswer{Status: 1, Reason: "wipefs -af /dev/vdb failed", Disks: []WipedDisk{
+		{Path: "/dev/vda", Size: 40 << 30, Signatures: "removed", Discard: "done"},
+		{Path: "/dev/vdb", Size: 10 << 30, Model: "Volume", Signatures: "failed", Discard: "done"},
+	}}})
+	c = rescue(m)
+	out, status = run(t, c, iinst.WipeCommand, script)
+	disks, err = iinst.ParseWipe(out)
+	if status != 1 || err != nil || len(disks) != 2 || disks[1].Signatures != "failed" || !strings.Contains(out, "==> wiped /dev/vdb 10G Volume: signatures left; discarded\n") || !strings.Contains(out, "ump-wipe: wipefs -af /dev/vdb failed\n") {
+		t.Errorf("failed: %d %v\n%s", status, err, out)
+	}
+	// the connection drops half-way
+	m = start(t, Options{Wipe: WipeAnswer{Drop: true}})
+	c = rescue(m)
+	if out, status := run(t, c, iinst.WipeCommand, script); status != -1 || m.Count("wipe") != 1 || strings.Count(out, "==> wiped") != 1 {
+		t.Errorf("dropped: %d %q", status, out)
+	}
+}
+
 func TestProvider(t *testing.T) {
 	ctx := context.Background()
 	key := newKey(t)

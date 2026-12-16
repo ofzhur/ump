@@ -1,0 +1,24 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+#
+# A dedicated server: an NVMe SSD, a SATA SSD and a hard disk; a USB
+# stick, a read-only disk (virtual media), zram, loop, RAM, floppy,
+# network block and optical devices, which no wipe takes.
+# path type ro tran size parents fstype serial model
+/dev/loop0 loop 1 - 67108864 - squashfs - -
+/dev/sda disk 0 sata 960197124096 - - S4CNNX0N123456 SAMSUNG MZ7LH960HAJR-00005
+/dev/sda1 part 0 sata 1073741824 /dev/sda vfat - -
+/dev/sda2 part 0 sata 959121309184 /dev/sda ext4 - -
+/dev/sdb disk 0 sata 4000787030016 - - ZC1ABCDE ST4000NM0035-1V4107
+/dev/sdb1 part 0 sata 4000785104896 /dev/sdb xfs - -
+/dev/sdc disk 0 usb 15931539456 - vfat 4C530001 SanDisk Cruzer Blade
+/dev/sdd disk 1 - 1073741824 - iso9660 - Virtual Media
+/dev/sr0 rom 0 sata 1073741312 - iso9660 - DVD-ROM
+/dev/zram0 disk 0 - 4294967296 - swap - -
+/dev/ram0 disk 0 - 67108864 - - - -
+/dev/fd0 disk 0 - 1474560 - - - -
+/dev/nbd0 disk 0 - 0 - - - -
+/dev/nvme0n1 disk 0 nvme 512110190592 - - S675NX0T123456 SAMSUNG MZVL2512HCJQ-00B00
+/dev/nvme0n1p1 part 0 nvme 536870912 /dev/nvme0n1 vfat - -
+/dev/nvme0n1p2 part 0 nvme 511571279872 /dev/nvme0n1 ext4 - -

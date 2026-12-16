@@ -27,9 +27,9 @@
 //
 // A RescueEntry enters the provider's rescue system without an
 // installation (StartRescue, EnterRescue), for a program's own commands
-// there (Checkpoint.RescueTarget), and leaves it (LeaveRescue). The
-// package installtest plays a server and its provider for a program's
-// tests. See docs/library.md.
+// there (Checkpoint.RescueTarget) or a wipe of every disk (Wipe), and
+// leaves it (LeaveRescue). The package installtest plays a server and
+// its provider for a program's tests. See docs/library.md.
 package install
 
 import (
@@ -229,15 +229,21 @@ var (
 	ErrFetch = errors.New("the server could not fetch from the storage")
 	// ErrRefused is matched when the installer refused the
 	// specification or the machine (its exit status 2): nothing was
-	// changed, the server stays in UMP's rescue system.
-	ErrRefused = errors.New("the installer refused")
+	// changed, the server stays in UMP's rescue system. It is matched too
+	// when the wipe refused the disks before it changed anything (Wipe);
+	// the server stays in the provider's rescue system. Its text names no
+	// program: the error says which one refused.
+	ErrRefused = errors.New("refused on the server")
 	// ErrFailed is matched when a script on the server failed: the entry
 	// script (also when it could not fetch UMP's rescue image), or a step
 	// of the installer (also when it could not fetch the OS image; the
 	// disks may be written; the server stays in UMP's rescue system). The
 	// error carries the script's last line, where it wrote one. It is
 	// matched too when UMP's rescue system no longer has the installer's
-	// run this checkpoint started (the disks may be written).
+	// run this checkpoint started (the disks may be written), and when
+	// the wipe (Wipe) left signatures on a disk, which the error names,
+	// or ended with another exit status, or in a way its output does not
+	// account for (the disks may be partly wiped).
 	ErrFailed = errors.New("failed on the server")
 	// ErrStillRunning is matched when RunInstaller finds an installer
 	// running in UMP's rescue system that is not this checkpoint's run to
@@ -677,6 +683,9 @@ const (
 type lineWriter struct {
 	out      io.Writer
 	progress func(string)
+	// take, when set, is offered each line first: a line it takes (the
+	// wipe's lines for the library) goes nowhere else
+	take func(string) bool
 	// mu: the command's stdout and stderr are written at the same time
 	mu      sync.Mutex
 	partial []byte
@@ -716,6 +725,9 @@ func (w *lineWriter) add(b []byte) {
 
 func (w *lineWriter) line(l string) {
 	l = strings.TrimRight(l, "\r")
+	if w.take != nil && w.take(l) {
+		return
+	}
 	w.marker = w.marker || strings.Contains(l, iinst.BootMarker)
 	w.progressed = w.progressed || strings.Contains(l, "==> ")
 	w.installer = w.installer || strings.Contains(l, "install.sh:")
