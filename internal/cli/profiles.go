@@ -15,10 +15,11 @@ import (
 	"github.com/ofzhur/ump/internal/profile"
 )
 
-// profileFiles are what a profiles directory starts with.
-// publishedProfiles are the profiles the storage publishes; the named
-// files next to them hold the published entries and the user's own.
-var publishedProfiles = []string{"ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "debian-13", "debian-12", "nixos-25.11", "archlinux", "cachyos", "freebsd-15.1", "freebsd-14.5"}
+// publishedProfiles are the profiles the storage publishes, as this ump
+// knows them: the names of profiles/index.json of its source, which
+// images/upload.sh also puts on the storage. The named files next to
+// them hold the published entries and the user's own.
+var publishedProfiles = profile.Builtin().Names()
 
 var namedFiles = []*namedSet{layoutSet, firewallSet, networkSet, userSet, userdataSet}
 

@@ -4,17 +4,25 @@ Author: Oleg Zhurko <oleg@zhurko.de>
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# The provider library
+# The Go library
 
-ump's provider layer is a Go library as well: the package
-`github.com/ofzhur/ump/pkg/provider`, for programs other than the CLI
-that list and control the servers of provider accounts, such as an
-inventory service or a Kubernetes controller. It is the code the CLI
-runs, not a copy: its names are aliases of ump's own, so a provider
-fixed for the CLI is fixed for the library.
+ump's provider layer and its profiles are a Go library as well, for
+programs other than the CLI, such as an inventory service or a
+Kubernetes controller:
+
+- `github.com/ofzhur/ump/pkg/provider` lists and controls the servers of
+  provider accounts (most of this page);
+- `github.com/ofzhur/ump/pkg/profile` reads, checks and resolves the
+  [OS profiles](profiles.md), and fetches the profiles a storage
+  publishes ([profiles](#profiles)).
+
+Both are the code the CLI runs, not a copy: their names are aliases of
+ump's own, so a provider or a profile check fixed for the CLI is fixed
+for the library.
 
 ```go
 import (
+	"github.com/ofzhur/ump/pkg/profile"
 	"github.com/ofzhur/ump/pkg/provider"
 	_ "github.com/ofzhur/ump/pkg/provider/all" // registers the provider types
 )
@@ -44,11 +52,19 @@ import (
   `AcceptedError`, `ErrActionAccepted`, `ErrNoHostKeys`,
   `ErrHostKeyMismatch`, `FieldError` and `UnknownTypeError` (see
   [errors](#errors)).
+- **Profiles** (`pkg/profile`): `Profile` with `Parse`, the named
+  entries with `ParseLayouts`, `ParseFirewalls`, `ParseNetworks`,
+  `ParseUsers` and `ParseUserdata`, the installer's `Spec` that
+  `Profile.Resolve` makes with a `KeyResolver`, and `Storage`, which
+  fetches the catalogue of published profiles, the named entries and a
+  profile from a storage ([profiles](#profiles)).
 
-What the CLI does around the providers is not in the library: the
-configuration file and its secret references, the home and its state,
-the listing cache, the rescue image and the installation. The library
-reads no file, no home and no environment.
+What the CLI does around the providers and the profiles is not in the
+library: the configuration file and its secret references, the home and
+its state, the listing cache, the profiles directory
+(`~/.config/ump/profiles/`), the private addresses ump gives out, the
+rescue image and the installation. The library reads no file, no home
+and no environment.
 
 ## Building a provider
 
@@ -444,6 +460,133 @@ Per provider:
 
 The other types do not report hardware yet.
 
+## Profiles
+
+`pkg/profile` is ump's [OS profiles](profiles.md), the YAML that says
+what a server becomes when ump installs it, as a library: a program
+reads profiles and the files of named entries they refer to, checks
+them, and resolves a profile into the specification the installer
+takes, without ump's configuration, home or profiles directory. It
+also fetches the profiles a storage publishes, with their catalogue.
+
+### Reading and resolving
+
+```go
+p, err := profile.Parse(data)                   // a profile, NAME.yaml
+layouts, err := profile.ParseLayouts(data)      // layouts.yaml
+firewalls, err := profile.ParseFirewalls(data)  // firewalls.yaml
+networks, err := profile.ParseNetworks(data)    // networks.yaml
+users, err := profile.ParseUsers(data)          // users.yaml
+userdata, err := profile.ParseUserdata(data)    // userdata.yaml
+
+spec, err := p.Resolve(layouts, firewalls, users, userdata, keys)
+```
+
+The files are read as the CLI reads them: a field that is not known is
+an error, as in a profile file. `Profile.Resolve` checks the profile
+(`Validate`), takes its layout and its firewall (inline, or by name
+from the named entries), resolves its users and its userdata, checks
+the userdata's type against the OS's `Family` (`nix` for `nixos`,
+`bash` for the others) and a ZFS layout against FreeBSD, and turns each
+user's key references into key lines. It returns a `Spec`, or the error
+the CLI shows (`profile web: layout "nvme" is not in layouts.yaml`, with
+the names it knows). `Profile.ResolvePrivate` gives the private
+networks the profile names, looked up in the networks. `Profile.Set`
+applies overrides to a copy, as `--set` of `ump server reinstall` does
+(`p.Set([]string{"kernel.ipv6=true", "disks=lvm-raid1"})`), and checks
+the result as a profile again.
+
+**Keys.** A user's keys are references, and the caller says what each
+means: `Resolve` hands every reference to the `KeyResolver` (`ump`,
+`local`, `agent`, a named key, a file, a key line) and takes the lines
+it returns, each an `authorized_keys` line (`IsKeyLine`). The published
+user `ump` has the references `ump`, UMP's own key in the CLI, and
+`local`, the public keys next to your `~/.ssh/id_*`: a program returns
+its own key for `ump` and nothing for `local`. A user whose references
+give no key at all is an error.
+
+**What the caller fills in.** The `Spec` holds the profile's part; the
+machine's part is the caller's, as `ump server reinstall` fills it in:
+
+- `Hostname`, the new system's host name, and `Storage`, the storage
+  URL the installer fetches the OS image from.
+- `Disks`, the disks the installer may use (device paths); empty is
+  every local disk, NVMe first.
+- `Network.PrivateNetworks`, a `PrivateSpec` per private network the
+  profile names (the network, its CIDR and the server's address in
+  it), and `Network.Private`, the first of them, for installers from
+  before several networks. The CLI gives the addresses out of ump's
+  state. `Resolve` does not read the profile's private networks: a
+  program that gives out no addresses leaves both fields empty, and the
+  server gets no private network. `ResolvePrivate` says which networks
+  the profile names (the published profiles name `default`).
+- `Network.Uplink`, where the program knows the uplink: an
+  `UplinkSpec` with the interface's MAC, its IPv4 and IPv6 as an
+  `UplinkAddress` each (`UplinkStatic` with the address and gateway,
+  `UplinkDHCP`, `UplinkAuto`, `UplinkNone`) and the resolvers;
+  `Spec.ValidateUplink` checks it. Without one the installer
+  configures the uplink as the rescue system has it.
+
+`Spec.JSON` renders what the installer reads (`install.sh --spec`), and
+`Spec.Admin` names the user ump logs in as afterwards.
+
+### Published profiles
+
+`Storage` fetches the published profiles from a storage, the base URL
+ump fetches everything below ([`storage`](configuration.md#storage) in
+ump's configuration; `DefaultStorage` is the project's,
+`https://ump.zhurko.de/dl`), with the caller's `*http.Client` (nil is a
+client with a timeout of 30 seconds) and context:
+
+```go
+st := profile.Storage{URL: profile.DefaultStorage, Client: client}
+cat, err := st.Catalogue(ctx)               // profiles/index.json
+sets, err := st.Sets(ctx)                   // the five files of named entries
+p, err := st.Profile(ctx, "ubuntu-26.04")   // profiles/ubuntu-26.04.yaml
+spec, err := sets.Resolve(p, keys)
+```
+
+- **`Catalogue`** reads the storage's [index](profiles.md#the-index-on-the-storage),
+  `profiles/index.json`: a `Catalogue` whose `Profiles` are a
+  `Published` each, with `Name`, `OS`, `Family` (`image`, `nixos` or
+  `freebsd`), `Archs` (`amd64`, `arm64`: the architectures UMP builds
+  the OS for; the index is uploaded as it is in the repository, so a
+  storage of your own may hold fewer, and `os/<os>/<arch>/manifest.json`
+  is what a storage has) and `Description`, and whose `Sets` are the
+  files of named entries. A storage without an index (HTTP 404, or 403
+  as an S3 bucket answers for a file it does not have when it may not
+  be listed) gives `Builtin()` instead, with `Builtin` set: the
+  catalogue this ump was built with, the published profiles the CLI
+  knows, with what ump's source says of each. That storage's own files may differ; `Profile`
+  fetches what it has. Any other failure is an error, and so is an
+  answer that is no index (a bot challenge's web page, a JSON object
+  without the list `profiles`, a name that is no profile name).
+- **`Sets`** reads `layouts.yaml`, `firewalls.yaml`, `networks.yaml`,
+  `users.yaml` and `userdata.yaml` into a `Sets`. They are read, not
+  checked: `Sets.Resolve` and `Sets.ResolvePrivate` resolve a profile
+  with them and check the entries it names. A file that is missing is
+  an error.
+- **`Profile`** reads `profiles/NAME.yaml` as `Parse` does; a profile
+  without a name of its own gets `NAME`. A name that is no profile name
+  (`IsProfileName`: lower-case letters, digits, `.`, `_` and `-`,
+  starting with a letter or a digit, and not `layouts`, `firewalls`,
+  `networks`, `users` or `userdata`) is refused before any request.
+
+Every call fetches again: the library keeps nothing, in memory or on
+disk, so a program that wants a cache keeps its own. An answer larger
+than `MaxFileSize` (1 MiB) is an error that wraps `ErrTooLarge`, not
+cut short, and a file the storage does not have (HTTP 404) one that
+wraps `ErrNotFound`; errors name the URL of the file. The storage is
+read only: what a profile installs comes from the same storage later,
+when the installer runs.
+
+The storage URL is http or https without a user, a password, a query
+or a fragment. A URL with a user or password is refused before any
+request, and the error does not repeat it, so that no error carries
+the password. A storage that asks for credentials gets them from the
+client: a `Transport` that sets the `Authorization` header on a clone
+of each request (with `SetBasicAuth`, or a token).
+
 ## Errors
 
 - **`*APIError`** is a provider API's refusal or failure: `Provider`,
@@ -467,6 +610,10 @@ The other types do not report hardware yet.
   reported. They are wrapped; test with `errors.Is`. See [host
   keys](#host-keys).
 - **`*FieldError`** and **`*UnknownTypeError`** come from `Build`.
+- **`ErrNotFound`** and **`ErrTooLarge`** (`pkg/profile`) come from
+  `Storage`: the storage has no such file, or its answer is larger
+  than `MaxFileSize`. They are wrapped; test with `errors.Is`. See
+  [published profiles](#published-profiles).
 - A machine whose `ID` the provider cannot read (not a number where the
   provider numbers its servers) is refused before any request, with a
   plain error.
@@ -475,7 +622,7 @@ The other types do not report hardware yet.
 
 The library is versioned with ump: the module's release tags are its
 versions, and there is no separate promise for it. ump is not at 1.0
-yet, so a release can change these names; its release notes say how.
-Pin a version in `go.mod` and update deliberately. What `pkg/provider`
-does not export is not part of the library, even where ump's own
-packages have it.
+yet, so a release can change these names, and the profile format with
+them; its release notes say how. Pin a version in `go.mod` and update
+deliberately. What `pkg/provider` and `pkg/profile` do not export is not
+part of the library, even where ump's own packages have it.
