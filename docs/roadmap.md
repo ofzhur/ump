@@ -89,8 +89,8 @@ As of December 2026, ump does what the [README](../README.md) and the
 - **Distribution:** `get.sh` and the binaries for Linux, macOS and
   Windows on the storage, deb and rpm packages there and with the
   GitHub releases, `make release`.
-- **The Go library**, on the main branch and in no release yet: the providers as a Go library for other
-  programs (`pkg/provider`), with the hardware Hetzner Cloud's server
+- **The Go library**, since v0.11.0: the providers as a Go library for
+  other programs (`pkg/provider`), with the hardware Hetzner Cloud's server
   types and Hetzner Robot's product catalog state, the check of a rescue
   system's host key against the fingerprints Hetzner Robot reports, the
   removal of keys registered for a rescue at Hetzner Robot and Cloud,
@@ -126,9 +126,6 @@ As of December 2026, ump does what the [README](../README.md) and the
   keep-data, Linode's rescue system (set up through the Lish console
   with a key file) and the providers' stock installations through the
   library ([not covered yet](library.md#not-covered-yet)).
-- **A release with the library.** The first one after v0.10.0. The
-  rescue image that carries the detached installer and the index of the
-  published profiles are on the storage already.
 - **PXE serving, the rest.** Power control (Wake-on-LAN, then Redfish
   and IPMI); ump's own iPXE builds where a distribution's fails; VLANs
   and bonds for the installed system; adopting machines the PXE servers
