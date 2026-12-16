@@ -1,0 +1,1236 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+// Package installtest plays a server for the tests of programs that use
+// ump's installation library (pkg/install), and for its own: Machine is
+// an SSH server on 127.0.0.1 that plays the server's running system, its
+// provider's rescue system, UMP's rescue system (with the installer's
+// runner) and the system the installer puts on its disks, each with its
+// own host keys and keys it lets in; Provider wraps a Machine as its
+// provider. Neither needs a testing.T: Start, then Close.
+//
+//	m, err := installtest.Start(installtest.Options{})
+//	defer m.Close()
+//	p := installtest.NewProvider(m)
+//	entry := &install.RescueEntry{Provider: p, Machine: m.Listed(), Signers: []ssh.Signer{key}, Dial: m.Dial}
+//
+// A program's own fake of the provider (a fake API) drives the Machine
+// from outside instead: Arm, Disarm, Reset, PowerOn, PowerOff.
+package installtest
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	iinst "github.com/ofzhur/ump/internal/install"
+	"github.com/ofzhur/ump/pkg/provider"
+)
+
+// The systems a Machine runs (Machine.System).
+const (
+	// SystemOff: the machine is switched off.
+	SystemOff = "off"
+	// SystemBooting: the machine boots; it answers no SSH yet.
+	SystemBooting = "booting"
+	// SystemRunning is the system on its disks before the installation.
+	SystemRunning = "running"
+	// SystemRescue is the provider's rescue system.
+	SystemRescue = "rescue"
+	// SystemImage is UMP's rescue system.
+	SystemImage = "image"
+	// SystemInstalled is the system the installer put on its disks.
+	SystemInstalled = "installed"
+)
+
+// PlantedPassword is the password Provider's rescue system hands out
+// (RescueInfo.Password), as providers do: a test checks that it appears
+// nowhere a program writes.
+const PlantedPassword = "planted-Rescue-Secret-4711"
+
+// Outcome is how the entry script or the installer ends
+// (Options.Entry, Options.Install).
+type Outcome string
+
+const (
+	// Succeed: the entry script jumps into UMP's rescue system; the
+	// installer installs (exit status 0).
+	Succeed Outcome = ""
+	// Refuse: the entry script stops before the jump, the machine having
+	// too little memory (exit status 3); the installer refuses the
+	// specification (exit status 2). Nothing is changed.
+	Refuse Outcome = "refuse"
+	// Fail: the entry script fails (exit status 1); the installer fails
+	// after it wrote the disks (exit status 1), which then boot nothing.
+	Fail Outcome = "fail"
+	// FetchFail: the script or the installer cannot be fetched from the
+	// storage (curl's exit status 22).
+	FetchFail Outcome = "fetch-fail"
+	// LoseConnection: the connection drops while the entry script runs
+	// (no jump); an installer run over SSH ends with it, after it wrote
+	// the disks, and a detached run loses every connection half-way and
+	// goes on.
+	LoseConnection Outcome = "lose-connection"
+)
+
+// Options make a Machine. The zero value is a machine that runs, whose
+// scripts all succeed.
+type Options struct {
+	// Provider, Account, ID and Name are the machine as its provider
+	// lists it (Listed): installtest, one, 1 and web-01 when empty.
+	Provider, Account, ID, Name string
+	// Address is its public IPv4 address, which Dial routes to the
+	// machine; 203.0.113.10 when empty.
+	Address string
+	// RunningPort is the SSH port of the running system; 22 when zero.
+	// Every other system answers on 22.
+	RunningPort int
+	// Off: the machine starts switched off.
+	Off bool
+	// RunningOS is the PRETTY_NAME of the running system; Ubuntu 24.04.3
+	// LTS when empty.
+	RunningOS string
+	// ImageVersion is the version of UMP's rescue system; 2026.12.01
+	// when empty.
+	ImageVersion string
+	// NoRunner: UMP's rescue system has no runner for the installer, as
+	// images published before it have none.
+	NoRunner bool
+	// Entry and Install are the outcomes of the entry script and of the
+	// installer.
+	Entry, Install Outcome
+	// RunTime is how long a detached run of the installer takes; 300
+	// milliseconds when zero.
+	RunTime time.Duration
+	// NoRecordKeys: the installer's record holds no host keys.
+	NoRecordKeys bool
+	// ResetDoesNotTake: a reset leaves the system that runs as it is.
+	ResetDoesNotTake bool
+	// BootDials is how many dials a boot refuses before the system
+	// answers; 2 when zero. BootTime ends a boot as well, when nobody
+	// dials; 1 second when zero.
+	BootDials int
+	BootTime  time.Duration
+	// Exec, when set, is asked first for every command a system runs:
+	// handled says that it answered, status is the command's exit status,
+	// and a status below 0 drops the connection. It answers what the
+	// Machine does not know, such as a program's own script in the
+	// provider's rescue system.
+	Exec func(c *Command) (status int, handled bool)
+	// Effect, when set, is called after each side effect took effect,
+	// with its name (Effects).
+	Effect func(name string)
+}
+
+// Command is a command a system of the Machine runs (Options.Exec).
+type Command struct {
+	// System is the system that runs it, User who logged in.
+	System, User string
+	// Line is the command line.
+	Line string
+	// Stdin is what the client sends; Stdout and Stderr go back to it.
+	Stdin          io.Reader
+	Stdout, Stderr io.Writer
+}
+
+// hostKeys are a system's host keys: Ed25519 and ECDSA, as OpenSSH makes
+// both; a system shows the one the client asks for first.
+type hostKeys struct{ ed, ec ssh.Signer }
+
+// runState is a detached run of the installer.
+type runState struct {
+	id     string
+	log    []byte
+	exited bool
+	status int
+}
+
+// record is the installer's record of the new system.
+type record struct {
+	keys  []string
+	facts map[string]string
+}
+
+// Machine is a fake server, Start makes one. Its methods are safe for
+// concurrent use.
+type Machine struct {
+	ln   net.Listener
+	done chan struct{}
+
+	mu   sync.Mutex
+	opts Options
+	// system is what runs; next what a boot brings up ("": nothing),
+	// with the dials it refuses until then and when it began
+	system, next string
+	bootDials    int
+	bootStart    time.Time
+	keys         map[string]hostKeys
+	users        map[string]map[string][]string
+	armed        bool
+	disks        string // old, new, broken
+	conns        map[net.Conn]bool
+	cutUntil     time.Time
+	closed       bool
+	// UMP's rescue system: its installer, the run, the record (in RAM)
+	installer bool
+	run       *runState
+	runs      int
+	attached  bool
+	rec       *record
+	spec      []byte
+	entries   []string
+	effects   []string
+	fire      []string
+	// inst is what the installer put on the disks
+	inst *installed
+	// last is the program's last record (Record), problems what came
+	// without one ahead of it
+	last     *lastRecord
+	problems []string
+}
+
+// lastRecord is what Record keeps of a program's checkpoint.
+type lastRecord struct {
+	Step    string `json:"step"`
+	Started bool   `json:"started"`
+}
+
+// Start starts a Machine.
+func Start(opts Options) (*Machine, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("installtest: listening: %w", err)
+	}
+	m := &Machine{
+		ln: ln, done: make(chan struct{}), opts: opts,
+		system: SystemRunning, disks: "old",
+		keys:  map[string]hostKeys{},
+		users: map[string]map[string][]string{},
+		conns: map[net.Conn]bool{},
+	}
+	for _, s := range []string{SystemRunning, SystemInstalled} {
+		if m.keys[s], err = newHostKeys(); err != nil {
+			ln.Close()
+			return nil, err
+		}
+	}
+	if opts.Off {
+		m.system = SystemOff
+	}
+	go m.serve()
+	return m, nil
+}
+
+// Close stops the Machine: its listener, its connections and a run.
+func (m *Machine) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil
+	}
+	m.closed = true
+	close(m.done)
+	m.dropLocked()
+	return m.ln.Close()
+}
+
+// newHostKeys makes a system's host keys.
+func newHostKeys() (hostKeys, error) {
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return hostKeys{}, err
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return hostKeys{}, err
+	}
+	ed, err := ssh.NewSignerFromKey(edKey)
+	if err != nil {
+		return hostKeys{}, err
+	}
+	ec, err := ssh.NewSignerFromKey(ecKey)
+	if err != nil {
+		return hostKeys{}, err
+	}
+	return hostKeys{ed: ed, ec: ec}, nil
+}
+
+// Configure changes the Machine's options, the knobs a test turns
+// meanwhile.
+func (m *Machine) Configure(f func(o *Options)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f(&m.opts)
+}
+
+// Address is the machine's public address.
+func (m *Machine) Address() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.addressLocked()
+}
+
+func (m *Machine) addressLocked() string { return or(m.opts.Address, "203.0.113.10") }
+
+// Listed is the machine as its provider lists it.
+func (m *Machine) Listed() provider.Machine {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	o := m.opts
+	return provider.Machine{Provider: or(o.Provider, "installtest"), Account: or(o.Account, "one"), ID: or(o.ID, "1"), Name: or(o.Name, "web-01"), IPv4: m.addressLocked()}
+}
+
+// or returns s, or def when s is empty.
+func or(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// System says what the machine runs: SystemOff, SystemBooting, or the
+// system that answers.
+func (m *Machine) System() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.settleLocked()
+	return m.system
+}
+
+// Power is the machine's power state.
+func (m *Machine) Power() provider.PowerState {
+	if m.System() == SystemOff {
+		return provider.PowerOff
+	}
+	return provider.PowerOn
+}
+
+// HostKey is the Ed25519 host key of a system: the rescue system's for
+// its next boot once it is armed, UMP's rescue system's of its last
+// boot; nil for a system that has none yet.
+func (m *Machine) HostKey(system string) ssh.PublicKey {
+	keys := m.HostKeys(system)
+	if len(keys) == 0 {
+		return nil
+	}
+	return keys[0]
+}
+
+// HostKeys are the host keys of a system: Ed25519, then ECDSA.
+func (m *Machine) HostKeys(system string) []ssh.PublicKey {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.keys[system]
+	if !ok {
+		return nil
+	}
+	return []ssh.PublicKey{k.ed.PublicKey(), k.ec.PublicKey()}
+}
+
+// Allow lets a key in to a system as user, the running system's root
+// for one.
+func (m *Machine) Allow(system, user string, key ssh.PublicKey) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.allowLocked(system, user, key)
+}
+
+func (m *Machine) allowLocked(system, user string, key ssh.PublicKey) {
+	if m.users[system] == nil {
+		m.users[system] = map[string][]string{}
+	}
+	if !slices.Contains(m.users[system][user], string(key.Marshal())) {
+		m.users[system][user] = append(m.users[system][user], string(key.Marshal()))
+	}
+}
+
+// Effects are the side effects so far, in order: arm, disarm, reset,
+// power-on, power-off, entry (the jump into UMP's rescue system),
+// install (the installer writes the disks) and reboot (over SSH).
+func (m *Machine) Effects() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.effects)
+}
+
+// Count is how often a side effect happened.
+func (m *Machine) Count(name string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, e := range m.effects {
+		if e == name {
+			n++
+		}
+	}
+	return n
+}
+
+// Spec is the specification the installer got last.
+func (m *Machine) Spec() []byte {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.spec)
+}
+
+// Entries are the entry scripts' command lines, in order.
+func (m *Machine) Entries() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.entries)
+}
+
+// Record gives the Machine the program's last record of its checkpoint:
+// any value whose JSON has the checkpoint's step and started (a
+// pkg/install Checkpoint). From then on, a side effect that comes
+// without a record ahead of it, at its step and started, is listed in
+// Problems: the arm and the reset at enter-provider-rescue, the jump at
+// load-image, the installer at run-installer, the reboot (and a reset)
+// at reboot. A reset while the record is at in-rescue or done is the
+// program's own, and not checked.
+func (m *Machine) Record(cp any) {
+	data, err := json.Marshal(cp)
+	var last lastRecord
+	if err == nil {
+		err = json.Unmarshal(data, &last)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.problems = append(m.problems, fmt.Sprintf("a record that does not read: %v", err))
+		return
+	}
+	m.last = &last
+}
+
+// Problems are the side effects that came without a record ahead of
+// them (Record).
+func (m *Machine) Problems() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.problems)
+}
+
+// sideLocked notes a side effect, checks it against the last record and
+// has Options.Effect called once the lock is let go (unlock).
+func (m *Machine) sideLocked(name string) {
+	m.effects = append(m.effects, name)
+	m.fire = append(m.fire, name)
+	if m.last == nil {
+		return
+	}
+	steps := map[string][]string{
+		"arm":     {"enter-provider-rescue"},
+		"reset":   {"enter-provider-rescue", "reboot"},
+		"entry":   {"load-image"},
+		"install": {"run-installer"},
+		"reboot":  {"reboot"},
+	}[name]
+	if steps == nil || name == "reset" && (m.last.Step == "in-rescue" || m.last.Step == "done") {
+		return
+	}
+	if !slices.Contains(steps, m.last.Step) || !m.last.Started {
+		m.problems = append(m.problems, fmt.Sprintf("%s while the last record is at %s, started %v", name, m.last.Step, m.last.Started))
+	}
+}
+
+// unlock lets the lock go and calls Options.Effect for the side effects
+// noted meanwhile.
+func (m *Machine) unlock() {
+	fire, effect := m.fire, m.opts.Effect
+	m.fire = nil
+	m.mu.Unlock()
+	if effect != nil {
+		for _, name := range fire {
+			effect(name)
+		}
+	}
+}
+
+// Arm arms the provider's rescue system for the next boot, with keys
+// (authorized_keys lines) for root, and returns the host keys it will
+// show (Ed25519, then ECDSA), for a fake provider to report.
+func (m *Machine) Arm(keys []string) ([]ssh.PublicKey, error) {
+	var parsed []ssh.PublicKey
+	for _, k := range keys {
+		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k))
+		if err != nil {
+			return nil, fmt.Errorf("installtest: key %q: %w", k, err)
+		}
+		parsed = append(parsed, pk)
+	}
+	hk, err := newHostKeys()
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.unlock()
+	m.sideLocked("arm")
+	m.armed = true
+	m.keys[SystemRescue] = hk
+	m.users[SystemRescue] = map[string][]string{}
+	for _, pk := range parsed {
+		m.allowLocked(SystemRescue, "root", pk)
+	}
+	return []ssh.PublicKey{hk.ed.PublicKey(), hk.ec.PublicKey()}, nil
+}
+
+// Disarm disarms the provider's rescue system.
+func (m *Machine) Disarm() {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.armed {
+		m.sideLocked("disarm")
+		m.armed = false
+	}
+}
+
+// Armed says whether the provider's rescue system is armed for the
+// next boot.
+func (m *Machine) Armed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.armed
+}
+
+// Reset resets the machine, also one that is off: it boots the armed
+// rescue system once (the arm is used up), else its disks; with
+// ResetDoesNotTake nothing changes.
+func (m *Machine) Reset() {
+	m.mu.Lock()
+	defer m.unlock()
+	m.sideLocked("reset")
+	if m.opts.ResetDoesNotTake {
+		return
+	}
+	m.bootLocked()
+}
+
+// PowerOn switches a machine that is off on: it boots as Reset does.
+func (m *Machine) PowerOn() {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.system != SystemOff {
+		return
+	}
+	m.sideLocked("power-on")
+	m.bootLocked()
+}
+
+// PowerOff switches the machine off; what runs in RAM is gone.
+func (m *Machine) PowerOff() {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.system == SystemOff {
+		return
+	}
+	m.sideLocked("power-off")
+	m.dropLocked()
+	m.forgetLocked()
+	m.system, m.next = SystemOff, ""
+}
+
+// Cut drops every connection and lets no dial through for d, as a
+// network that fails for a while; the machine runs on.
+func (m *Machine) Cut(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cutUntil = time.Now().Add(d)
+	m.dropLocked()
+}
+
+// bootLocked boots the machine: the armed rescue system (the arm is used
+// up), else what is on the disks: the running system, the installed one,
+// or nothing after an installer that failed.
+func (m *Machine) bootLocked() {
+	next := ""
+	switch {
+	case m.armed:
+		next, m.armed = SystemRescue, false
+	case m.disks == "old":
+		next = SystemRunning
+	case m.disks == "new":
+		next = SystemInstalled
+	}
+	m.goDownLocked(next)
+}
+
+// goDownLocked ends what runs and begins the boot of next.
+func (m *Machine) goDownLocked(next string) {
+	m.dropLocked()
+	m.forgetLocked()
+	m.system, m.next = SystemBooting, next
+	m.bootDials = m.opts.BootDials
+	if m.bootDials <= 0 {
+		m.bootDials = 2
+	}
+	m.bootStart = time.Now()
+}
+
+// forgetLocked forgets what UMP's rescue system holds in RAM.
+func (m *Machine) forgetLocked() {
+	m.installer, m.run, m.rec, m.attached = false, nil, nil, false
+	m.runs++
+}
+
+// settleLocked ends a boot whose dials were refused, or whose time
+// passed.
+func (m *Machine) settleLocked() {
+	if m.system != SystemBooting || m.next == "" {
+		return
+	}
+	bootTime := m.opts.BootTime
+	if bootTime <= 0 {
+		bootTime = time.Second
+	}
+	if m.bootDials <= 0 || time.Since(m.bootStart) >= bootTime {
+		m.system, m.next = m.next, ""
+	}
+}
+
+// dropLocked closes every connection.
+func (m *Machine) dropLocked() {
+	for c := range m.conns {
+		c.Close()
+	}
+	clear(m.conns)
+}
+
+// Dial routes the machine's address to its SSH server while a system
+// answers there: port 22, the running system's RunningPort. Other
+// addresses have no route; a machine that is off, or boots, refuses.
+func (m *Machine) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	m.mu.Lock()
+	if err != nil || host != m.addressLocked() {
+		m.mu.Unlock()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("no route to host")}
+	}
+	refused := &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+	switch {
+	case m.closed:
+		m.mu.Unlock()
+		return nil, refused
+	case time.Now().Before(m.cutUntil):
+		m.mu.Unlock()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: errDialTimeout}
+	case m.system == SystemBooting:
+		m.settleLocked()
+		if m.system == SystemBooting {
+			if m.bootDials > 0 {
+				m.bootDials--
+			}
+			m.mu.Unlock()
+			return nil, refused
+		}
+	case m.system == SystemOff:
+		m.mu.Unlock()
+		return nil, refused
+	}
+	want := 22
+	if m.system == SystemRunning && m.opts.RunningPort != 0 {
+		want = m.opts.RunningPort
+	}
+	m.mu.Unlock()
+	if port != strconv.Itoa(want) {
+		return nil, refused
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", m.ln.Addr().String())
+}
+
+// errDialTimeout is the error of a dial the network does not answer.
+var errDialTimeout = timeoutError{}
+
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "i/o timeout" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+// serve takes the connections, each to the system that runs then.
+func (m *Machine) serve() {
+	for {
+		conn, err := m.ln.Accept()
+		if err != nil {
+			return
+		}
+		m.mu.Lock()
+		system := m.system
+		if m.closed || system == SystemOff || system == SystemBooting {
+			m.mu.Unlock()
+			conn.Close()
+			continue
+		}
+		m.conns[conn] = true
+		cfg := m.configLocked(system)
+		m.mu.Unlock()
+		go m.serveConn(conn, system, cfg)
+	}
+}
+
+// configLocked is the server's configuration for a connection to a
+// system: its host keys, and the keys it lets in.
+func (m *Machine) configLocked(system string) *ssh.ServerConfig {
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(meta ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if slices.Contains(m.users[system][meta.User()], string(k.Marshal())) {
+				return nil, nil
+			}
+			return nil, errors.New("key refused")
+		},
+	}
+	hk, ok := m.keys[system]
+	if !ok {
+		hk, _ = newHostKeys()
+		m.keys[system] = hk
+	}
+	cfg.AddHostKey(hk.ed)
+	cfg.AddHostKey(hk.ec)
+	return cfg
+}
+
+// result is how a command ends: its exit status, or a dropped
+// connection.
+type result struct {
+	status int
+	drop   bool
+}
+
+func (m *Machine) serveConn(conn net.Conn, system string, cfg *ssh.ServerConfig) {
+	defer func() {
+		m.mu.Lock()
+		delete(m.conns, conn)
+		m.mu.Unlock()
+		conn.Close()
+	}()
+	sc, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+	if err != nil {
+		return
+	}
+	go func() {
+		for r := range reqs {
+			if r.WantReply {
+				r.Reply(false, nil)
+			}
+		}
+	}()
+	for nc := range chans {
+		if nc.ChannelType() != "session" {
+			nc.Reject(ssh.UnknownChannelType, "no")
+			continue
+		}
+		ch, creqs, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go func() {
+			for r := range creqs {
+				if r.Type != "exec" {
+					r.Reply(false, nil)
+					continue
+				}
+				var p struct{ Command string }
+				ssh.Unmarshal(r.Payload, &p)
+				r.Reply(true, nil)
+				go func() {
+					c := &Command{System: system, User: sc.User(), Line: p.Command, Stdin: ch, Stdout: ch, Stderr: ch.Stderr()}
+					res := m.exec(c)
+					if res.drop {
+						conn.Close()
+						return
+					}
+					var b [4]byte
+					binary.BigEndian.PutUint32(b[:], uint32(res.status))
+					ch.SendRequest("exit-status", false, b[:])
+					ch.Close()
+				}()
+			}
+		}()
+	}
+}
+
+// exec runs a command in a system.
+func (m *Machine) exec(c *Command) result {
+	m.mu.Lock()
+	hook := m.opts.Exec
+	m.mu.Unlock()
+	if hook != nil {
+		if status, ok := hook(c); ok {
+			return result{status: status, drop: status < 0}
+		}
+	}
+	cmd, image := c.Line, c.System == SystemImage
+	switch {
+	case cmd == iinst.RescueProbe, cmd == iinst.DirectProbe:
+		uid := "0"
+		if c.User != "root" {
+			uid = "1000"
+		}
+		second := m.prettyName(c.System)
+		if cmd == iinst.DirectProbe {
+			second = "sudo"
+		}
+		fmt.Fprintf(c.Stdout, "%s\n%s\nLinux\n", uid, second)
+		return result{}
+	case strings.Contains(cmd, "kexec-into-rescue.sh"):
+		return m.entry(c)
+	case cmd == iinst.VersionCommand:
+		if !image {
+			fmt.Fprintln(c.Stderr, "cat: /etc/ump-rescue-version: No such file or directory")
+			return result{status: 1}
+		}
+		m.mu.Lock()
+		v := or(m.opts.ImageVersion, "2026.12.01")
+		m.mu.Unlock()
+		fmt.Fprintln(c.Stdout, v)
+		return result{}
+	case cmd == iinst.RunnerStatusCommand:
+		fmt.Fprintln(c.Stdout, m.runnerState(image))
+		return result{}
+	case cmd == iinst.InstallerRunning:
+		m.mu.Lock()
+		running := image && (m.attached || m.run != nil && !m.run.exited)
+		m.mu.Unlock()
+		if running {
+			return result{}
+		}
+		return result{status: 1}
+	case cmd == iinst.RecordCommand && image:
+		m.mu.Lock()
+		rec, noKeys := m.rec, m.opts.NoRecordKeys
+		m.mu.Unlock()
+		if rec != nil {
+			if !noKeys {
+				for _, k := range rec.keys {
+					fmt.Fprintf(c.Stdout, "key %s\n", k)
+				}
+			}
+			for _, k := range sortedKeys(rec.facts) {
+				fmt.Fprintf(c.Stdout, "fact %s=%s\n", k, rec.facts[k])
+			}
+		}
+		return result{}
+	case strings.HasPrefix(cmd, iinst.RunnerPath+" start ") && image && m.hasRunner():
+		return m.start(c)
+	case strings.HasPrefix(cmd, iinst.RunnerPath+" log ") && image && m.hasRunner():
+		return m.log(c)
+	case strings.Contains(cmd, "cat > "+iinst.SpecPath) && strings.Contains(cmd, `bash "$f"`) && image:
+		return m.installAttached(c)
+	case strings.Contains(cmd, "cat > "+iinst.SpecPath) && image:
+		return m.prepare(c)
+	case cmd == iinst.RebootCommand:
+		m.mu.Lock()
+		m.sideLocked("reboot")
+		m.bootLocked()
+		m.unlock()
+		return result{drop: true}
+	case cmd == iinst.SystemQuery:
+		m.mu.Lock()
+		facts := m.installedFacts()
+		m.mu.Unlock()
+		if c.System != SystemInstalled || facts == nil {
+			return result{status: 1}
+		}
+		var line strings.Builder
+		for _, k := range sortedKeys(facts) {
+			fmt.Fprintf(&line, "%s=%s ", k, facts[k])
+		}
+		fmt.Fprintf(c.Stdout, "%s\n%s\n%s\n", m.prettyName(SystemInstalled), facts["root"], line.String())
+		return result{}
+	}
+	fmt.Fprintf(c.Stderr, "sh: 1: %s: not found\n", strings.Fields(cmd + " ?")[0])
+	return result{status: 127}
+}
+
+// installed holds what the installer put on the disks: the
+// specification it installed, and its facts.
+type installed struct {
+	spec  installSpec
+	facts map[string]string
+}
+
+// hasRunner says whether UMP's rescue system has the runner.
+func (m *Machine) hasRunner() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.opts.NoRunner
+}
+
+// runnerState is the answer to RunnerStatusCommand.
+func (m *Machine) runnerState(image bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case !image || m.opts.NoRunner:
+		return "absent"
+	case m.run == nil:
+		return "none"
+	case !m.run.exited:
+		return "running " + m.run.id
+	}
+	return fmt.Sprintf("exited %s %d", m.run.id, m.run.status)
+}
+
+// prettyName is the PRETTY_NAME of a system.
+func (m *Machine) prettyName(system string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch system {
+	case SystemRunning:
+		return or(m.opts.RunningOS, "Ubuntu 24.04.3 LTS")
+	case SystemRescue:
+		return "Debian GNU/Linux 12 (bookworm)"
+	case SystemImage:
+		return "Debian GNU/Linux 13 (trixie)"
+	}
+	if m.inst == nil {
+		return ""
+	}
+	os := m.inst.spec.OS
+	if v, ok := strings.CutPrefix(os, "ubuntu-"); ok {
+		return "Ubuntu " + v + " LTS"
+	}
+	if v, ok := strings.CutPrefix(os, "debian-"); ok {
+		return "Debian GNU/Linux " + v
+	}
+	return os
+}
+
+var keyArg = regexp.MustCompile(`-K '([^']*)'`)
+
+// entry runs the entry script: as its outcome says, it jumps into UMP's
+// rescue system, which takes root's keys of the system it starts from
+// and the -K keys, and makes new host keys.
+func (m *Machine) entry(c *Command) result {
+	m.mu.Lock()
+	m.entries = append(m.entries, c.Line)
+	mode := m.opts.Entry
+	m.mu.Unlock()
+	switch mode {
+	case FetchFail:
+		fmt.Fprintln(c.Stderr, "curl: (22) The requested URL returned error: 403")
+		return result{status: 22}
+	case Refuse:
+		fmt.Fprint(c.Stdout, "==> downloading the rescue image for amd64\n==> verifying checksums\n")
+		fmt.Fprint(c.Stderr, "this machine has 900 MB of memory; the UMP rescue image needs 1400 MB to boot\nstopped before the jump; the running system is untouched (--ignore-memory jumps anyway)\n")
+		return result{status: 3}
+	case Fail:
+		fmt.Fprint(c.Stdout, "==> downloading the rescue image for amd64\n")
+		fmt.Fprint(c.Stderr, "download failed: manifest.json (HTTP 404)\n")
+		return result{status: 1}
+	case LoseConnection:
+		fmt.Fprint(c.Stdout, "==> downloading the rescue image for amd64\n")
+		return result{drop: true}
+	}
+	hk, err := newHostKeys()
+	if err != nil {
+		fmt.Fprintln(c.Stderr, err)
+		return result{status: 1}
+	}
+	m.mu.Lock()
+	address := m.addressLocked()
+	m.mu.Unlock()
+	fmt.Fprint(c.Stdout, "==> downloading the rescue image for amd64\n==> verifying checksums\n==> memory: 4096 MB, the image needs 1400 MB\n"+iinst.BootMarker+"; reconnect as root@"+address+"\n")
+	command := c.Line
+	if rest, ok := strings.CutPrefix(command, "sudo -n sh -c '"); ok {
+		command = strings.ReplaceAll(strings.TrimSuffix(rest, "'"), `'\''`, "'")
+	}
+	m.mu.Lock()
+	defer m.unlock()
+	m.sideLocked("entry")
+	keys := slices.Clone(m.users[c.System]["root"])
+	m.users[SystemImage] = map[string][]string{"root": keys}
+	for _, match := range keyArg.FindAllStringSubmatch(command, -1) {
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(match[1])); err == nil {
+			m.allowLocked(SystemImage, "root", pk)
+		}
+	}
+	m.goDownLocked(SystemImage)
+	m.keys[SystemImage] = hk
+	return result{drop: true}
+}
+
+// installSpec is what the fake reads of the installer's specification.
+type installSpec struct {
+	OS       string `json:"os"`
+	Hostname string `json:"hostname"`
+	Users    []struct {
+		Name string   `json:"name"`
+		Sudo bool     `json:"sudo"`
+		Keys []string `json:"keys"`
+	} `json:"users"`
+}
+
+// admin is the specification's administrator: the first user with sudo,
+// else root.
+func (s installSpec) admin() string {
+	for _, u := range s.Users {
+		if u.Sudo {
+			return u.Name
+		}
+	}
+	return "root"
+}
+
+// installLocked puts the new system on the disks, as the installer
+// does: its users and keys, new host keys, and the record.
+func (m *Machine) installLocked(spec installSpec) error {
+	hk, err := newHostKeys()
+	if err != nil {
+		return err
+	}
+	m.disks = "new"
+	m.keys[SystemInstalled] = hk
+	m.users[SystemInstalled] = map[string][]string{}
+	for _, u := range spec.Users {
+		for _, line := range u.Keys {
+			if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil {
+				m.allowLocked(SystemInstalled, u.Name, pk)
+			}
+		}
+	}
+	facts := map[string]string{
+		"os": spec.OS, "hostname": spec.Hostname, "admin": spec.admin(),
+		"image_version": "2026.11.01", "image_kernel": "6.17.0-8-generic",
+		"root": "/dev/mapper/vg0-root", "interfaces": "eth0=52:54:00:12:34:56",
+	}
+	m.inst = &installed{spec: spec, facts: facts}
+	comment := " root@" + or(spec.Hostname, "localhost")
+	m.rec = &record{keys: []string{
+		strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hk.ed.PublicKey()))) + comment,
+		strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hk.ec.PublicKey()))) + comment,
+	}, facts: facts}
+	return nil
+}
+
+// installedFacts are the facts of the installed system, nil when there
+// is none.
+func (m *Machine) installedFacts() map[string]string {
+	if m.inst == nil || m.disks != "new" {
+		return nil
+	}
+	return m.inst.facts
+}
+
+// The installer's lines, by its outcome.
+var (
+	linesDone    = []string{"==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
+	linesFailed  = []string{"==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "install.sh: mkfs.ext4 /dev/vg0/root failed"}
+	linesRefused = []string{"==> reading the specification", "install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1)"}
+)
+
+// installAttached runs the installer attached to the session, as UMP's
+// rescue system without the runner does: the specification on stdin.
+func (m *Machine) installAttached(c *Command) result {
+	data, _ := io.ReadAll(c.Stdin)
+	var spec installSpec
+	json.Unmarshal(data, &spec)
+	m.mu.Lock()
+	m.spec = data
+	mode := m.opts.Install
+	m.mu.Unlock()
+	switch mode {
+	case FetchFail:
+		fmt.Fprintln(c.Stderr, "curl: (22) The requested URL returned error: 404")
+		return result{status: 22}
+	case Refuse:
+		writeLines(c, linesRefused)
+		return result{status: 2}
+	}
+	m.mu.Lock()
+	m.sideLocked("install")
+	m.attached = true
+	m.unlock()
+	defer func() {
+		m.mu.Lock()
+		m.attached = false
+		m.mu.Unlock()
+	}()
+	switch mode {
+	case Fail:
+		writeLines(c, linesFailed)
+		m.mu.Lock()
+		m.disks = "broken"
+		m.mu.Unlock()
+		return result{status: 1}
+	case LoseConnection:
+		writeLines(c, linesDone[:2])
+		m.mu.Lock()
+		m.disks = "broken"
+		m.mu.Unlock()
+		return result{drop: true}
+	}
+	writeLines(c, linesDone)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.installLocked(spec); err != nil {
+		fmt.Fprintln(c.Stderr, err)
+		return result{status: 1}
+	}
+	return result{}
+}
+
+// writeLines writes the installer's lines: "==> " lines to stdout, its
+// errors to stderr.
+func writeLines(c *Command, lines []string) {
+	for _, l := range lines {
+		if strings.HasPrefix(l, "==> ") {
+			fmt.Fprintln(c.Stdout, l)
+		} else {
+			fmt.Fprintln(c.Stderr, l)
+		}
+	}
+}
+
+// prepare takes the specification and fetches the installer, for the
+// runner's start.
+func (m *Machine) prepare(c *Command) result {
+	data, _ := io.ReadAll(c.Stdin)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.spec = data
+	if m.opts.Install == FetchFail {
+		fmt.Fprintln(c.Stderr, "curl: (22) The requested URL returned error: 404")
+		return result{status: 22}
+	}
+	m.installer = true
+	return result{}
+}
+
+// start is the runner's start: it runs the installer apart from the
+// session, for RunTime, while its log grows.
+func (m *Machine) start(c *Command) result {
+	f := strings.Fields(c.Line)
+	if len(f) < 3 || !iinst.RunID(f[2]) {
+		fmt.Fprintln(c.Stderr, "usage: ump-install-run start ID [ARGS] | status | log OFFSET")
+		return result{status: 2}
+	}
+	id := f[2]
+	m.mu.Lock()
+	defer m.unlock()
+	switch {
+	case m.run != nil && !m.run.exited:
+		fmt.Fprintf(c.Stdout, "running %s\n", m.run.id)
+		return result{status: iinst.RunnerBusy}
+	case !m.installer:
+		fmt.Fprintf(c.Stderr, "ump-install-run: no installer at %s\n", iinst.InstallerPath)
+		return result{status: 1}
+	}
+	var spec installSpec
+	json.Unmarshal(m.spec, &spec)
+	mode := m.opts.Install
+	if mode != Refuse {
+		m.sideLocked("install")
+	}
+	r := &runState{id: id}
+	m.run = r
+	runTime := m.opts.RunTime
+	if runTime <= 0 {
+		runTime = 300 * time.Millisecond
+	}
+	go m.play(r, m.runs, mode, spec, runTime)
+	fmt.Fprintf(c.Stdout, "started %s\n", id)
+	return result{}
+}
+
+// play plays a detached run: its lines over runTime, then its end.
+func (m *Machine) play(r *runState, gen int, mode Outcome, spec installSpec, runTime time.Duration) {
+	lines, status := linesDone, 0
+	switch mode {
+	case Refuse:
+		lines, status = linesRefused, 2
+	case Fail:
+		lines, status = linesFailed, 1
+	}
+	pause := runTime / time.Duration(len(lines)+1)
+	for i, l := range lines {
+		select {
+		case <-m.done:
+			return
+		case <-time.After(pause):
+		}
+		m.mu.Lock()
+		if m.runs != gen {
+			m.mu.Unlock()
+			return
+		}
+		r.log = append(r.log, l+"\n"...)
+		if mode == LoseConnection && i == len(lines)/2 {
+			// the network drops every connection; the run goes on
+			m.dropLocked()
+		}
+		m.mu.Unlock()
+	}
+	select {
+	case <-m.done:
+		return
+	case <-time.After(pause):
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.runs != gen {
+		return
+	}
+	switch mode {
+	case Refuse:
+	case Fail:
+		m.disks = "broken"
+	default:
+		if err := m.installLocked(spec); err != nil {
+			r.log = append(r.log, "install.sh: "+err.Error()+"\n"...)
+			status = 1
+		}
+	}
+	r.exited, r.status = true, status
+}
+
+// log is the runner's log command: the run's output from an offset,
+// MaxLogChunk at most.
+func (m *Machine) log(c *Command) result {
+	f := strings.Fields(c.Line)
+	off, err := strconv.ParseInt(f[len(f)-1], 10, 64)
+	if err != nil || off < 0 {
+		fmt.Fprintln(c.Stderr, "usage: ump-install-run log OFFSET")
+		return result{status: 2}
+	}
+	m.mu.Lock()
+	var out []byte
+	if m.run != nil && off < int64(len(m.run.log)) {
+		out = bytes.Clone(m.run.log[off:min(int64(len(m.run.log)), off+iinst.MaxLogChunk)])
+	}
+	m.mu.Unlock()
+	c.Stdout.Write(out)
+	return result{}
+}
+
+// sortedKeys are a map's keys in order.
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}

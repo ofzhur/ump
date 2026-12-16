@@ -269,8 +269,40 @@ cannot be probed, the wrong firmware, no installer) is reported with
 exit status 2: nothing was written.
 
 `manifest.json` names the image's `features`: `boot-config` (the boot
-config and the parameters above) and `pxe-install` (the units), which a
-server checks before it boots an image.
+config and the parameters above), `pxe-install` (the units), which a
+server checks before it boots an image, and `install-run` (the
+[installer's runner](#the-installers-runner)).
+
+## The installer's runner
+
+[`ump-install-run`](overlay/usr/local/sbin/ump-install-run) runs the
+installer apart from the SSH session that starts it, so that the
+installation goes on when the session ends, and keeps what it wrote
+and how it ended for whoever connects next. ump's installation library
+uses it ([the installation](../../docs/library.md#the-installation));
+`ump server reinstall` runs the installer over SSH, as before.
+
+| Command | What it does |
+|---|---|
+| `ump-install-run start ID [ARGS]` | runs `bash /tmp/ump-install.sh --spec /tmp/ump-install.json --record /run/ump-install/record ARGS` in a transient systemd unit (`ump-install-ID`) and prints `started ID`; the ID is letters, digits, `.`, `_` and `-`, 64 at most. While a run is under way it starts nothing, prints `running OTHER` and exits with 3; a run that ended is replaced |
+| `ump-install-run status` | prints `none`, `running ID` or `exited ID STATUS` |
+| `ump-install-run log OFFSET` | prints the run's output from byte `OFFSET` on, 64 KiB at most |
+
+The caller puts the specification and the installer at their paths
+first: the same paths an installation over SSH uses, so that a program
+that looks for a running installer with `pgrep` finds it either way.
+`/run/ump-install` holds the run, in RAM:
+
+| File | What |
+|---|---|
+| `id` | the run's ID |
+| `log` | the installer's output and errors |
+| `status` | its exit status, written once the log is complete |
+| `record/` | the installer's record of the new system: `install` (its `/etc/ump/install`) and the public SSH host keys (`ssh_host_*_key.pub`) |
+
+A run whose unit is gone without a status (stopped by hand, or killed)
+counts as ended with 255. A reboot ends the run and forgets it.
+Images built before the runner came have none, nor the feature.
 
 ## Entering it by hand
 
@@ -344,7 +376,11 @@ guest it runs `kexec-into-rescue.sh` against an HTTP server on the host,
 which downloads and verifies the image, reads the DHCP configuration,
 kexecs with it carried over as static configuration, and checks that
 the new system came up with that address, gateway and DNS, the same
-key and a new boot ID (`KEXEC_TEST=0` skips this). Last, a network boot
+key and a new boot ID (`KEXEC_TEST=0` skips this). Then the
+installer's runner with a stand-in installer (`RUN_TEST=0` skips it):
+a start, a second start refused while the first runs, and once the
+session has ended, the status, the log by offset and the record. Last,
+a network boot
 (`PXE_TEST=0` skips it): the image with a boot config in front, nothing
 of UMP on the kernel command line, two NICs, the clock in 2020, and a
 stand-in PXE server on the host. It checks the hostname and key from the

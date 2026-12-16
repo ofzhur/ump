@@ -102,18 +102,23 @@ As of November 2026, ump does what the [README](../README.md) and the
   steps a program records with a checkpoint and resumes after a
   restart, on an SSH transport of its own without OpenSSH, every host
   key checked or pinned on the way ([the
-  installation](library.md#the-installation)).
+  installation](library.md#the-installation)). The installer runs
+  detached in UMP's rescue system (`ump-install-run`), with its log and
+  its exit status kept there, so that a program that restarts
+  reattaches to it instead of starting it again, and the new system's
+  host keys come from the installer's record, pinned before the reboot.
+  The provider's rescue system on its own, entered and left without an
+  installation ([on its
+  own](library.md#the-providers-rescue-system-on-its-own)), and fakes of
+  a server and its provider for a program's tests
+  ([installtest](library.md#testing-a-program)).
 
 ## Next
 
-- **The installation library, the rest.** The installer run detached in
-  UMP's rescue system, with a log and its exit status kept there, so
-  that a program that restarts reattaches to it instead of starting it
-  again; the new system's host keys recorded by the installer and
-  pinned before the reboot; then FreeBSD's two steps, keep-data,
-  Linode's rescue system (set up through the Lish console with a key
-  file) and the providers' stock installations through the library
-  ([not covered yet](library.md#not-covered-yet)).
+- **The installation library, the rest.** FreeBSD's two steps,
+  keep-data, Linode's rescue system (set up through the Lish console
+  with a key file) and the providers' stock installations through the
+  library ([not covered yet](library.md#not-covered-yet)).
 - **Mesh roles.** `ofzhur.ansible.wireguard` in the collection: a mesh
   per private network over the servers' private addresses, from the
   inventory's `ump_private_networks`, with the interfaces configured on

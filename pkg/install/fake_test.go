@@ -484,6 +484,15 @@ func (m *machine) handle(s *session) outcome {
 			return outcome{}
 		}
 		return outcome{status: 1}
+	case cmd == iinst.RunnerStatusCommand:
+		// an image published before the runner: the installer runs
+		// attached (installtest plays the runner)
+		fmt.Fprintln(s.stdout, "absent")
+		return outcome{}
+	case cmd == iinst.RecordCommand:
+		// an installer that recorded nothing: the new system's key is
+		// taken on first use (installtest plays the record)
+		return outcome{}
 	case strings.Contains(cmd, "/install/install.sh"):
 		return m.installer(s)
 	case cmd == iinst.RebootCommand:

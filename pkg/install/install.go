@@ -23,7 +23,13 @@
 // before Run (Start changes nothing), because the installation erases
 // every disk of the server. The server fetches the rescue image, the
 // installer and the OS image from the storage itself, so it must reach
-// the storage. See docs/library.md.
+// the storage.
+//
+// A RescueEntry enters the provider's rescue system without an
+// installation (StartRescue, EnterRescue), for a program's own commands
+// there (Checkpoint.RescueTarget), and leaves it (LeaveRescue). The
+// package installtest plays a server and its provider for a program's
+// tests. See docs/library.md.
 package install
 
 import (
@@ -110,11 +116,22 @@ type Installation struct {
 	// SystemHostKey that of the new system. Both make new keys at their
 	// first boot and nothing reports them before, so without a callback
 	// the first key that answers is taken and pinned for the rest of the
-	// installation (Checkpoint.HostKeys). A key of a system that should
-	// be gone (the running system, the provider's rescue system, UMP's
-	// once the new system is awaited) is refused either way.
+	// installation (Checkpoint.HostKeys). Where the installer recorded
+	// the new system's host keys (Checkpoint.Recorded), the recorded key
+	// is pinned and SystemHostKey is not asked. A key of a system that
+	// should be gone (the running system, the provider's rescue system,
+	// UMP's once the new system is awaited) is refused either way.
 	ImageHostKey  ssh.HostKeyCallback
 	SystemHostKey ssh.HostKeyCallback
+
+	// DetachedOnly runs the installer detached from the SSH session only
+	// (RunInstaller): an image of UMP's rescue system without the
+	// installer's runner, as images published before it are, is refused
+	// with ErrNotCovered before anything is written, instead of running
+	// the installer attached. A program that must not hold a connection
+	// for the installer's whole run sets it, and pins RescueVersion to an
+	// image that has the runner.
+	DetachedOnly bool
 
 	// KeepData and Unattended ask for what this version does not cover:
 	// an installation that keeps the old system's data (`ump server
@@ -166,6 +183,12 @@ type Waits struct {
 	// System is how long the new system has to let its administrator in
 	// after the reboot; 15 minutes.
 	System time.Duration
+	// Installer is how long one call of RunInstaller follows the
+	// installer's run where it runs detached: when it runs out, the step
+	// returns ErrWaited with how far it read recorded, and the installer
+	// goes on. Zero follows the run to its end. It never cuts an
+	// attached run, whose end would stop the installer.
+	Installer time.Duration
 	// Poll is the pause between two tries; 2 seconds.
 	Poll time.Duration
 }
@@ -190,7 +213,8 @@ var (
 	// steps), keep-data, unattended installations, a provider whose
 	// stock installation is the only way in, a network boot (PXE), a
 	// rescue system set up with a private key file (Linode's, through
-	// the Lish console).
+	// the Lish console), and an image of UMP's rescue system without the
+	// installer's runner where DetachedOnly is set.
 	ErrNotCovered = errors.New("not covered by this version of the installation library")
 	// ErrWaited is matched by the error of a step whose wait ran out:
 	// what it waited for did not come.
@@ -211,16 +235,21 @@ var (
 	// script (also when it could not fetch UMP's rescue image), or a step
 	// of the installer (also when it could not fetch the OS image; the
 	// disks may be written; the server stays in UMP's rescue system). The
-	// error carries the script's last line, where it wrote one.
+	// error carries the script's last line, where it wrote one. It is
+	// matched too when UMP's rescue system no longer has the installer's
+	// run this checkpoint started (the disks may be written).
 	ErrFailed = errors.New("failed on the server")
-	// ErrStillRunning is matched when RunInstaller resumes and finds an
-	// installer still running in UMP's rescue system.
+	// ErrStillRunning is matched when RunInstaller finds an installer
+	// running in UMP's rescue system that is not this checkpoint's run to
+	// follow: another run of the runner, or an installer an earlier call
+	// ran attached.
 	ErrStillRunning = errors.New("an installer is still running")
 	// ErrNoHostKey is matched when the provider reports no host keys for
-	// its rescue system and the Installation has no RescueHostKey: Start
-	// refuses such a provider's way before anything is armed. It is
-	// matched too when a provider that reports them reported none for an
-	// arm: the rescue system is disarmed again.
+	// its rescue system and the Installation or RescueEntry has no
+	// RescueHostKey: Start and StartRescue refuse such a provider's way
+	// before anything is armed. It is matched too when a provider that
+	// reports them reported none for an arm: the rescue system is
+	// disarmed again.
 	ErrNoHostKey = errors.New("no way to check the rescue system's host key")
 	// ErrLookAtServer is matched when a step finds the server where it
 	// cannot go on by itself, and running the step again would repeat a
@@ -425,31 +454,36 @@ func (in *Installation) imageURLs() (script, image string) {
 	return base + "/kexec-into-rescue.sh", image
 }
 
-// keys are the public keys for the rescue systems: the signers' public
-// halves first, which the installation gets in with, as the CLI puts
-// UMP's own key first (a provider that takes one key, OVHcloud's
-// dedicated servers, takes the first), then Keys, each once. A signer's
-// key that is among Keys keeps the name Keys gives it.
+// keys are the public keys for the rescue systems (RescueEntry.keys).
 func (in *Installation) keys() []provider.PublicKey {
-	given := map[string]int{}
-	for i, k := range in.Keys {
+	return rescueSystemKeys(in.Signers, in.Keys)
+}
+
+// rescueSystemKeys are the public keys for the rescue systems: the
+// signers' public halves first, which the installation gets in with, as
+// the CLI puts UMP's own key first (a provider that takes one key,
+// OVHcloud's dedicated servers, takes the first), then keys, each once.
+// A signer's key that is among keys keeps the name keys gives it.
+func rescueSystemKeys(signers []ssh.Signer, given []provider.PublicKey) []provider.PublicKey {
+	byKey := map[string]int{}
+	for i, k := range given {
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.Data)); err == nil {
-			if _, ok := given[string(pk.Marshal())]; !ok {
-				given[string(pk.Marshal())] = i
+			if _, ok := byKey[string(pk.Marshal())]; !ok {
+				byKey[string(pk.Marshal())] = i
 			}
 		}
 	}
 	var keys []provider.PublicKey
 	have := map[string]bool{}
 	used := map[int]bool{}
-	for _, s := range in.Signers {
+	for _, s := range signers {
 		pk := s.PublicKey()
 		if have[string(pk.Marshal())] {
 			continue
 		}
 		have[string(pk.Marshal())] = true
-		if i, ok := given[string(pk.Marshal())]; ok {
-			keys = append(keys, in.Keys[i])
+		if i, ok := byKey[string(pk.Marshal())]; ok {
+			keys = append(keys, given[i])
 			used[i] = true
 			continue
 		}
@@ -457,7 +491,7 @@ func (in *Installation) keys() []provider.PublicKey {
 		sum := md5.Sum(pk.Marshal())
 		keys = append(keys, provider.PublicKey{Name: "ump-install-" + hex.EncodeToString(sum[:4]), Data: hostKeyLine(pk), Fingerprint: fp})
 	}
-	for i, k := range in.Keys {
+	for i, k := range given {
 		if used[i] {
 			continue
 		}
@@ -468,12 +502,7 @@ func (in *Installation) keys() []provider.PublicKey {
 
 // address is where the server answers before the installation, as ump
 // reaches it: its IPv4, else its IPv6.
-func (in *Installation) address() string {
-	if in.Machine.IPv4 != "" {
-		return in.Machine.IPv4
-	}
-	return in.Machine.IPv6
-}
+func (in *Installation) address() string { return in.RescueEntry().address() }
 
 // sshPort is the SSH port of every system the installation boots: the
 // provider's rescue system, UMP's and the new system.
@@ -481,12 +510,7 @@ const sshPort = 22
 
 // runningPort is the SSH port of the system the server runs before the
 // installation: RunningPort, 22 when zero.
-func (in *Installation) runningPort() int {
-	if in.RunningPort != 0 {
-		return in.RunningPort
-	}
-	return sshPort
-}
+func (in *Installation) runningPort() int { return in.RescueEntry().runningPort() }
 
 // loadPort is the SSH port of the system LoadImage loads the image from:
 // the running system's on the direct way, else the provider's rescue
@@ -505,54 +529,18 @@ func hostPort(addr string, port int) string {
 
 // say reports a message of the installation's own.
 func (in *Installation) say(step Step, format string, args ...any) {
-	if in.Progress != nil {
-		in.Progress(step, fmt.Sprintf(format, args...))
-	}
+	in.RescueEntry().say(step, format, args...)
 }
 
-// record records the checkpoint.
+// record records the checkpoint (RescueEntry.record).
 func (in *Installation) record(ctx context.Context, cp *Checkpoint) error {
-	if in.Record == nil {
-		return nil
-	}
-	if err := in.Record(ctx, *cp); err != nil {
-		return fmt.Errorf("recording the checkpoint: %w", err)
-	}
-	return nil
+	return in.RescueEntry().record(ctx, cp)
 }
 
-// dial logs in to the server at addr and port as user with the signers,
-// asking for a host key of the algorithms given, else in the order of
-// hostKeyPreference.
+// dial logs in to the server at addr and port as user with the signers
+// (RescueEntry.dial).
 func (in *Installation) dial(ctx context.Context, addr string, port int, user string, check ssh.HostKeyCallback, algorithms []string) (*Client, error) {
-	if len(algorithms) == 0 {
-		algorithms = hostKeyPreference
-	}
-	return Dial(ctx, Target{
-		Address:           hostPort(addr, port),
-		User:              user,
-		Signers:           in.Signers,
-		HostKeyCallback:   check,
-		HostKeyAlgorithms: algorithms,
-		Dial:              in.Dial,
-	})
-}
-
-// answers reports whether the port of addr takes a connection.
-func (in *Installation) answers(ctx context.Context, addr string, port int) bool {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	dial := in.Dial
-	if dial == nil {
-		var d net.Dialer
-		dial = d.DialContext
-	}
-	conn, err := dial(ctx, "tcp", hostPort(addr, port))
-	if err != nil {
-		return false
-	}
-	conn.Close()
-	return true
+	return in.RescueEntry().dial(ctx, addr, port, user, check, algorithms)
 }
 
 // dialPinned logs in to the server at addr and port as user, with the
@@ -592,24 +580,9 @@ func algorithmsFor(line string) []string {
 var errScanned = errors.New("host key read")
 
 // scanHostKey reads the host key the server at addr and port shows,
-// without logging in, asking for the algorithms given in their order;
-// nil when nothing answers.
+// without logging in (RescueEntry.scanHostKey).
 func (in *Installation) scanHostKey(ctx context.Context, addr string, port int, algorithms []string) ssh.PublicKey {
-	var key ssh.PublicKey
-	_, err := Dial(ctx, Target{
-		Address: hostPort(addr, port),
-		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
-			key = k
-			return errScanned
-		},
-		HostKeyAlgorithms: algorithms,
-		Timeout:           5 * time.Second,
-		Dial:              in.Dial,
-	})
-	if !errors.Is(err, errScanned) {
-		return nil
-	}
-	return key
+	return in.RescueEntry().scanHostKey(ctx, addr, port, algorithms)
 }
 
 // errOtherHostKey is the error of a pinned host key check that saw
@@ -642,10 +615,21 @@ func (e *errGoneSystem) Error() string {
 	return fmt.Sprintf("the server shows the host key of %s (%s), which should be gone", e.system, e.key)
 }
 
+// maxHostKeyLine is the longest host key a checkpoint keeps, in
+// authorized_keys form: 1 KiB, an RSA key of about 5800 bits. Ed25519,
+// ECDSA and RSA keys up to 4096 bits take far less.
+const maxHostKeyLine = 1 << 10
+
+// keepable says whether a checkpoint keeps the host key.
+func keepable(key ssh.PublicKey) bool {
+	return len(hostKeyLine(key)) <= maxHostKeyLine
+}
+
 // refusing wraps a host key check so that it refuses the keys of the
-// systems named (by their key lines), and any key the provider reported
-// for its rescue system (rescue: Checkpoint.Rescue), before it asks
-// check; a nil check accepts every other key.
+// systems named (by their key lines), any key the provider reported for
+// its rescue system (rescue: Checkpoint.Rescue) and a key too long for a
+// checkpoint (keepable), before it asks check; a nil check accepts every
+// other key.
 func refusing(keys map[string]string, rescue *Rescue, check ssh.HostKeyCallback) ssh.HostKeyCallback {
 	gone := map[string]string{}
 	for system, line := range keys {
@@ -658,6 +642,9 @@ func refusing(keys map[string]string, rescue *Rescue, check ssh.HostKeyCallback)
 		reported = rescue.HostKeyFingerprints
 	}
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		if !keepable(key) {
+			return fmt.Errorf("the server shows a host key of %d bytes (%s), more than a checkpoint keeps (%d)", len(hostKeyLine(key)), key.Type(), maxHostKeyLine)
+		}
 		if system, ok := gone[string(key.Marshal())]; ok {
 			return &errGoneSystem{system: system, key: ssh.FingerprintSHA256(key)}
 		}
@@ -816,7 +803,7 @@ func Start(in *Installation) (Checkpoint, error) {
 	if err := in.Check(); err != nil {
 		return Checkpoint{}, err
 	}
-	if _, _, err := in.providerWay(); err != nil {
+	if _, _, err := in.RescueEntry().providerWay(); err != nil {
 		return Checkpoint{}, err
 	}
 	return Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepEnterProviderRescue, Way: WayProvider, Address: in.address(), User: "root"}, nil
@@ -837,6 +824,9 @@ func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Ch
 	}
 	if hostKey == nil {
 		return Checkpoint{}, errors.New("install: the running system's host key is needed for the direct way")
+	}
+	if !keepable(hostKey) {
+		return Checkpoint{}, fmt.Errorf("install: the running system's host key takes %d bytes, more than a checkpoint keeps (%d)", len(hostKeyLine(hostKey)), maxHostKeyLine)
 	}
 	if user == "" {
 		user = "root"
@@ -934,26 +924,4 @@ func fmtWait(d time.Duration) string {
 		out += fmt.Sprintf("%ds", s)
 	}
 	return out
-}
-
-// providerHostKeys is the check of the provider's rescue system's host
-// key: against the fingerprints it reported, else RescueHostKey where
-// the provider reports none at all; nil when there is neither, and when
-// a provider that reports them reported none for this rescue system
-// (RescueHostKey is not asked in its place).
-func (in *Installation) providerHostKeys(r *Rescue) (ssh.HostKeyCallback, []string) {
-	if r != nil && len(r.HostKeyFingerprints) > 0 {
-		return iprov.HostKeyCallback(r.HostKeyFingerprints), iprov.HostKeyAlgorithms(r.HostKeyFingerprints)
-	}
-	if in.reportsRescueHostKeys() {
-		return nil, nil
-	}
-	return in.RescueHostKey, nil
-}
-
-// reportsRescueHostKeys says whether the provider reports the host keys
-// of the machine's rescue system (provider.RescueHostKeyReporter).
-func (in *Installation) reportsRescueHostKeys() bool {
-	hr, ok := in.Provider.(iprov.RescueHostKeyReporter)
-	return ok && hr.ReportsRescueHostKeys(in.Machine)
 }

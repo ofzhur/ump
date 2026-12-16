@@ -17,21 +17,21 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	iinst "github.com/ofzhur/ump/internal/install"
-	iprov "github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/pkg/provider"
 )
 
-// rescueProbe asks the provider's rescue system who logged in, what it
-// is and its kernel, a line each.
-const rescueProbe = `id -u; { sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"'; echo; } | head -n 1; uname -s`
-
-// directProbe asks the running system on the direct way who logged in,
-// whether sudo asks no password and its kernel, a line each.
-const directProbe = `id -u; sudo -n true 2>/dev/null && echo sudo || echo -; uname -s`
-
-// installerRunning ends with 0 when an installer runs on the server.
-// The brackets keep the pattern from matching the command itself.
-const installerRunning = `pgrep -f '[/]tmp/ump-install[.]sh' >/dev/null`
+// The probes the steps send (internal/install, where the fakes find
+// them too).
+const (
+	// rescueProbe asks the provider's rescue system who logged in, what
+	// it is and its kernel, a line each.
+	rescueProbe = iinst.RescueProbe
+	// directProbe asks the running system on the direct way who logged
+	// in, whether sudo asks no password and its kernel, a line each.
+	directProbe = iinst.DirectProbe
+	// installerRunning ends with 0 when an installer runs on the server.
+	installerRunning = iinst.InstallerRunning
+)
 
 // probeTimeout bounds one try of a wait, a login and the short command
 // after it (the probe of a rescue system, the version file, the new
@@ -90,262 +90,7 @@ func EnterProviderRescue(ctx context.Context, in *Installation, cp *Checkpoint) 
 	if cp.Way != WayProvider {
 		return fmt.Errorf("%w: the way is %q, not %s", ErrCheckpoint, cp.Way, WayProvider)
 	}
-	rs, pw, err := in.providerWay()
-	if err != nil {
-		return err
-	}
-	sent := false
-	for cp.Phase != PhaseWait {
-		switch cp.Phase {
-		case "", PhaseArm:
-			if sent, err = in.arm(ctx, cp, rs); err != nil {
-				return err
-			}
-		case PhaseReset:
-			if sent, err = in.reset(ctx, cp, pw); err != nil {
-				return err
-			}
-		}
-	}
-	return in.awaitRescue(ctx, cp, sent)
-}
-
-// providerWay is the provider as the way through its rescue system
-// needs it: a rescue system that takes the keys, a reset, and a way to
-// check the rescue system's host key (the fingerprints the provider
-// reports, else RescueHostKey). It asks the provider nothing.
-func (in *Installation) providerWay() (provider.Rescue, provider.Power, error) {
-	prov, m := in.Provider, in.Machine
-	if _, ok := prov.(iprov.RescueWaiter); ok {
-		return nil, nil, fmt.Errorf("%w: %s boots UMP's rescue system over the network (provider type %s); ump server reinstall does that", ErrNotCovered, m.Ref(), m.Provider)
-	}
-	rs, hasRescue := prov.(provider.Rescue)
-	_, stock := prov.(iprov.StockInstaller)
-	keyless := false
-	if kr, ok := prov.(provider.KeylessRescue); ok && kr.RescueTakesNoKey(m) {
-		keyless = true
-	}
-	switch {
-	case (!hasRescue || keyless) && stock:
-		return nil, nil, fmt.Errorf("%w: the way into %s is the provider's stock installation, which erases it first (its rescue system takes no SSH key, or there is none); ump server reinstall does that, and FromRunningSystem goes from a running system that lets the installation in", ErrNotCovered, m.Ref())
-	case !hasRescue:
-		return nil, nil, fmt.Errorf("provider type %s has no rescue system; FromRunningSystem goes from a running system that lets the installation in", m.Provider)
-	case keyless:
-		return nil, nil, fmt.Errorf("the provider's rescue system of %s takes no SSH key (the password goes by mail); FromRunningSystem goes from a running system that lets the installation in", m.Ref())
-	}
-	if ir, ok := prov.(iprov.IdentityRescue); ok && ir.RescueNeedsIdentity(m) {
-		return nil, nil, fmt.Errorf("%w: the provider's rescue system of %s is set up through a console with a private key file (Linode's Lish), which the library does not take; ump server reinstall does that, and FromRunningSystem goes from a running system that lets the installation in", ErrNotCovered, m.Ref())
-	}
-	pw, ok := prov.(provider.Power)
-	if !ok {
-		return nil, nil, fmt.Errorf("provider type %s cannot reset %s into its rescue system", m.Provider, m.Ref())
-	}
-	if in.RescueHostKey == nil && !in.reportsRescueHostKeys() {
-		return nil, nil, fmt.Errorf("%w: provider type %s reports no host keys for the rescue system of %s, and the installation has no RescueHostKey to check one with; nothing was armed", ErrNoHostKey, m.Provider, m.Name)
-	}
-	return rs, pw, nil
-}
-
-// arm arms the provider's rescue system (PhaseArm): first the host key
-// of the system that runs, which the reset ends; a rescue system armed
-// before (by hand, or by an earlier run that was started over) is
-// disarmed, since its host keys are not known here. A step that resumes
-// after the record before the arm and finds the rescue system armed
-// fails instead: that arm may have gone out, and at a provider that
-// reboots into its rescue system as it arms it, a reboot with it. Then
-// PhaseReset, or PhaseWait where the provider reboots the server
-// itself, which rebooted says.
-func (in *Installation) arm(ctx context.Context, cp *Checkpoint, rs provider.Rescue) (rebooted bool, err error) {
-	const step = StepEnterProviderRescue
-	m := in.Machine
-	resumed := cp.Phase == PhaseArm && cp.Started
-	if cp.Phase == "" || cp.Rescue == nil {
-		key := in.scanHostKey(ctx, in.address(), in.runningPort(), hostKeyPreference)
-		if key != nil {
-			cp.HostKeys.Running = hostKeyLine(key)
-		}
-		cp.Rescue = &Rescue{WasUp: key != nil || in.answers(ctx, in.address(), in.runningPort()), RegisteredKeys: rescueKeys(cp.Rescue)}
-	}
-	on, err := rs.RescueEnabled(ctx, m)
-	switch {
-	case ctx.Err() != nil:
-		return false, ctx.Err()
-	case resumed && err != nil:
-		return false, fmt.Errorf("account %s: whether the arm of an earlier run went out cannot be told: %w", m.Account, err)
-	case resumed && on:
-		return false, fmt.Errorf("%w: the arm of an earlier run may have gone out: the rescue system of %s is armed, and a provider that reboots into its rescue system as it arms it (OVHcloud's instances) may have rebooted %s with it; it is not armed again: look at the server, then start the step over (Checkpoint.Restart), which disarms the rescue system and arms it afresh", ErrLookAtServer, m.Name, m.Name)
-	case err == nil && on:
-		in.say(step, "The rescue system of %s was armed before; it is disarmed, to arm it with the installation's keys.", m.Name)
-		if err := rs.DisableRescue(ctx, m); err != nil {
-			return false, fmt.Errorf("account %s: %w", m.Account, err)
-		}
-	}
-	cp.Phase = PhaseArm
-	if err := in.started(ctx, cp); err != nil {
-		return false, err
-	}
-	in.say(step, "Arming the provider's rescue system of %s.", m.Name)
-	info, err := rs.EnableRescue(ctx, m, provider.RescueOptions{Keys: in.keys()})
-	if info != nil {
-		for _, fp := range info.RegisteredKeys {
-			if !slices.Contains(cp.Rescue.RegisteredKeys, fp) {
-				cp.Rescue.RegisteredKeys = append(cp.Rescue.RegisteredKeys, fp)
-			}
-		}
-	}
-	if err != nil {
-		// the keys it registered, for the caller to remove
-		return false, errors.Join(fmt.Errorf("account %s: %w", m.Account, err), in.record(ctx, cp))
-	}
-	cp.Rescue.HostKeyFingerprints = info.HostKeyFingerprints
-	cp.Address = nonEmpty(info.Address, in.address())
-	cp.User = nonEmpty(info.User, "root")
-	if check, _ := in.providerHostKeys(cp.Rescue); check == nil {
-		// the provider reports the rescue system's host keys, and this
-		// arm reported none: nothing could check the key (RescueHostKey
-		// is not taken in their place), so the rescue system is disarmed
-		// again
-		derr := rs.DisableRescue(ctx, m)
-		if derr != nil {
-			derr = fmt.Errorf("account %s: disarming the rescue system again: %w", m.Account, derr)
-		}
-		what := "the rescue system was disarmed, nothing was reset"
-		if info.Reboots || info.Ready {
-			what = fmt.Sprintf("the provider rebooted %s into its rescue system as it armed it, and the rescue system was disarmed again, which at some providers reboots it once more", m.Name)
-		}
-		cp.Restart()
-		return false, errors.Join(fmt.Errorf("%w: %s; %s", ErrNoHostKey, in.noReportedKeys(), what), derr, in.record(ctx, cp))
-	}
-	if info.Reboots || info.Ready {
-		in.say(step, "The provider reboots %s into its rescue system itself.", m.Name)
-		if info.Ready {
-			// it rebooted and answers already: there is no going down to see
-			cp.Rescue.WasUp = false
-		}
-		cp.Phase, cp.Started = PhaseWait, true
-		return info.Reboots && !info.Ready, in.record(ctx, cp)
-	}
-	cp.Phase, cp.Started = PhaseReset, false
-	return false, in.record(ctx, cp)
-}
-
-// noReportedKeys says why the host key of the provider's rescue system
-// cannot be checked, where providerHostKeys gave no check.
-func (in *Installation) noReportedKeys() string {
-	m := in.Machine
-	if in.reportsRescueHostKeys() {
-		return fmt.Sprintf("provider type %s reports the host keys of its rescue systems, and reported none for the rescue system of %s, so its key cannot be checked (RescueHostKey is not taken in their place)", m.Provider, m.Name)
-	}
-	return fmt.Sprintf("provider type %s reported no host keys for the rescue system of %s, and the installation has no RescueHostKey to check one with", m.Provider, m.Name)
-}
-
-// rescueKeys are the keys an earlier arm registered, which a step
-// started over keeps for the caller.
-func rescueKeys(r *Rescue) []string {
-	if r == nil {
-		return nil
-	}
-	return r.RegisteredKeys
-}
-
-// reset resets the server into the armed rescue system (PhaseReset)
-// and says whether it sent the reset: not when the provider rebooted
-// it itself, nor when an earlier run may have sent it (Started). Then
-// PhaseWait.
-func (in *Installation) reset(ctx context.Context, cp *Checkpoint, pw provider.Power) (bool, error) {
-	const step = StepEnterProviderRescue
-	m := in.Machine
-	sent := false
-	if cp.Started {
-		in.say(step, "An earlier run may have reset %s already; the reset is not sent again.", m.Name)
-	} else {
-		if err := in.started(ctx, cp); err != nil {
-			return false, err
-		}
-		in.say(step, "Resetting %s into the provider's rescue system.", m.Name)
-		if err := pw.Reboot(ctx, m, provider.RebootHard); err != nil {
-			if !errors.Is(err, provider.ErrActionAccepted) {
-				err = fmt.Errorf("account %s: the rescue system is armed, but the reset failed: %w", m.Account, err)
-				if refused(err) {
-					// the provider refused it: nothing was reset
-					cp.Started = false
-					err = errors.Join(err, in.record(ctx, cp))
-				}
-				return false, err
-			}
-			in.say(step, "The provider accepted the reset of %s, but following it failed (%v); waiting for the rescue system all the same.", m.Name, err)
-		}
-		sent = true
-	}
-	cp.Phase, cp.Started = PhaseWait, true
-	return sent, in.record(ctx, cp)
-}
-
-// refused says whether a provider's error is its refusal, which leaves
-// the server as it was: an answer of the API that is an error, not a
-// request that got none.
-func refused(err error) bool {
-	var apiErr *provider.APIError
-	return errors.As(err, &apiErr) && apiErr.Status != 0 && !errors.Is(err, provider.ErrActionAccepted)
-}
-
-// awaitRescue waits for the provider's rescue system (PhaseWait): until
-// the system that ran before is down where the reset was sent now, then
-// until the rescue system lets the installation in, with its host key
-// checked. Then LoadImage.
-func (in *Installation) awaitRescue(ctx context.Context, cp *Checkpoint, sent bool) error {
-	const step = StepEnterProviderRescue
-	m := in.Machine
-	w := in.Waits.withDefaults()
-	check, algorithms := in.providerHostKeys(cp.Rescue)
-	if check == nil {
-		return fmt.Errorf("%w: %s", ErrNoHostKey, in.noReportedKeys())
-	}
-	check = refusing(map[string]string{sysRunning: cp.HostKeys.Running}, nil, check)
-	if sent && cp.Rescue != nil && cp.Rescue.WasUp {
-		if err := in.waitDown(ctx, step, cp.Address, in.runningPort(), w); err != nil {
-			return err
-		}
-	}
-	in.say(step, "Waiting for the provider's rescue system of %s on %s (up to %s).", m.Name, cp.Address, fmtWait(w.Rescue))
-	start := time.Now()
-	deadline := start.Add(w.Rescue)
-	for {
-		out, status, key, err := in.probe(ctx, deadline, cp.Address, cp.User, check, algorithms, rescueProbe)
-		if key != nil {
-			// it let the installation in
-			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-			for len(lines) < 3 {
-				lines = append(lines, "")
-			}
-			switch {
-			case err != nil:
-				// the probe failed: tried again
-			case status != 0:
-				err = fmt.Errorf("the rescue system's probe ended with exit status %d", status)
-			case strings.TrimSpace(lines[2]) == "FreeBSD":
-				return fmt.Errorf("%w: after the reset FreeBSD answers at %s, not the provider's rescue system: %s started from its disks again; look at it at its provider, then start the step over (Checkpoint.Restart)", ErrLookAtServer, cp.Address, m.Name)
-			case strings.TrimSpace(lines[0]) != "0":
-				return fmt.Errorf("the provider's rescue system of %s lets the installation in as %s, who is not root", m.Name, cp.User)
-			default:
-				cp.HostKeys.Rescue = hostKeyLine(key)
-				in.say(step, "The provider's rescue system of %s answers after %s (%s); its host key %s is pinned.", m.Name, time.Since(start).Round(time.Second), nonEmpty(clip(strings.TrimSpace(lines[1]), maxField), "unknown system"), ssh.FingerprintSHA256(key))
-				return in.next(ctx, cp, StepLoadImage)
-			}
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			if cp.HostKeys.Running != "" && errors.As(err, new(*errGoneSystem)) {
-				return fmt.Errorf("%w: %w: %s still runs the system it ran before after %s: the reset may not have gone out; look at the server, then start the step over (Checkpoint.Restart) to arm and reset again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
-			}
-			return fmt.Errorf("%w: the provider's rescue system of %s did not let the installation in as %s within %s: %w", ErrWaited, m.Name, cp.User, fmtWait(w.Rescue), err)
-		}
-		if err := sleep(ctx, w.Poll); err != nil {
-			return err
-		}
-	}
+	return in.RescueEntry().enter(ctx, cp, StepLoadImage)
 }
 
 // probe logs in to addr as user with the host key check and runs
@@ -354,15 +99,7 @@ func (in *Installation) awaitRescue(ctx context.Context, cp *Checkpoint, sent bo
 // host key the server showed, which is nil when the login failed; err is
 // the login's or the command's.
 func (in *Installation) probe(ctx context.Context, deadline time.Time, addr, user string, check ssh.HostKeyCallback, algorithms []string, command string) (string, int, ssh.PublicKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, tryTimeout(deadline))
-	defer cancel()
-	c, err := in.dial(ctx, addr, sshPort, user, check, algorithms)
-	if err != nil {
-		return "", -1, nil, err
-	}
-	defer c.Close()
-	out, status, err := c.Output(ctx, command)
-	return out, status, c.HostKey(), err
+	return in.RescueEntry().probe(ctx, deadline, addr, user, check, algorithms, command)
 }
 
 // reach logs in to the system pinned at line, at addr and port, when a
@@ -392,25 +129,6 @@ func (in *Installation) reach(ctx context.Context, addr string, port int, user, 
 			return nil, false, err
 		}
 	}
-}
-
-// waitDown waits until the SSH port of addr takes no connection, w.Down
-// at most: a system that answered before a reset may answer for a
-// moment after. A system that answers longer is told apart by its host
-// key.
-func (in *Installation) waitDown(ctx context.Context, step Step, addr string, port int, w Waits) error {
-	in.say(step, "Waiting for SSH on %s to go down (up to %s).", addr, fmtWait(w.Down))
-	deadline := time.Now().Add(w.Down)
-	for in.answers(ctx, addr, port) {
-		if time.Now().After(deadline) {
-			in.say(step, "SSH on %s still answers after %s; its host key tells the systems apart.", addr, fmtWait(w.Down))
-			return nil
-		}
-		if err := sleep(ctx, w.Poll); err != nil {
-			return err
-		}
-	}
-	return ctx.Err()
 }
 
 // LoadImage loads UMP's rescue image on the system the server runs now
@@ -610,87 +328,6 @@ func (in *Installation) stillShows(ctx context.Context, addr string, port int, l
 	return key != nil && bytes.Equal(key.Marshal(), want.Marshal())
 }
 
-// RunInstaller runs the installer in UMP's rescue system, as root with
-// its host key pinned: the installation's keys go into root's
-// authorized_keys there, the specification (with the storage and the
-// private networks) is written from stdin, and the installer is fetched
-// from the storage and run with it. It erases every disk the
-// specification names (every disk, when it names none). Its "==> "
-// lines go to Progress. The installer's exit status says what came of
-// it: 0 done, 2 refused with nothing changed (ErrRefused), 1 a failed
-// step (ErrFailed), and a connection that ended ErrConnectionLost; a
-// rescue system that could not fetch it fails with ErrFetch. The
-// checkpoint is recorded before the installer runs; a step that resumes
-// refuses while an installer still runs there (ErrStillRunning) and
-// otherwise runs it again, which starts over. Next: BootFromDisks.
-func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
-	const step = StepRunInstaller
-	if err := in.begin(cp, step); err != nil {
-		return err
-	}
-	if cp.HostKeys.Image == "" {
-		return fmt.Errorf("%w: it has no host key of UMP's rescue system", ErrCheckpoint)
-	}
-	spec, err := in.spec()
-	if err != nil {
-		return err
-	}
-	data, err := spec.JSON()
-	if err != nil {
-		return err
-	}
-	c, err := in.dialPinned(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image)
-	if err != nil {
-		return fmt.Errorf("UMP's rescue system on %s does not let the installation in: %w", cp.Address, err)
-	}
-	defer c.Close()
-	if cp.Started {
-		pctx, cancel := context.WithTimeout(ctx, probeTimeout)
-		status, err := c.Run(pctx, installerRunning, nil, nil, nil)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return fmt.Errorf("whether an installer of an earlier run still runs in UMP's rescue system on %s cannot be told: %w", cp.Address, err)
-		}
-		if status == 0 {
-			return fmt.Errorf("%w in UMP's rescue system on %s, an earlier run's: resume once it ended", ErrStillRunning, cp.Address)
-		}
-		in.say(step, "The installer of an earlier run on %s is over; it runs again, from the start.", cp.Address)
-	}
-	if err := in.started(ctx, cp); err != nil {
-		return err
-	}
-	in.say(step, "Installing %s on %s as %s.", spec.OS, in.Machine.Name, spec.Hostname)
-	lw := in.lines(step)
-	status, err := c.Run(ctx, iinst.InstallerCommand(spec.Storage, in.keys(), "", nil), bytes.NewReader(data), lw, lw)
-	lw.flush()
-	if err != nil {
-		if !errors.Is(err, ErrConnectionLost) {
-			return err
-		}
-		status = 255
-	}
-	var failed error
-	switch lw.installerResult(status) {
-	case iinst.InstallerDone:
-		in.say(step, "%s is installed on %s.", spec.OS, in.Machine.Name)
-		return in.next(ctx, cp, StepBootFromDisks)
-	case iinst.InstallerLost:
-		return fmt.Errorf("%w: the connection to %s ended during the installation; the server is in UMP's rescue system, and its disks may be written", ErrConnectionLost, cp.Address)
-	case iinst.InstallerFailed:
-		return fmt.Errorf("%w: the installation on %s failed (exit status %d)%s; the server stays in UMP's rescue system", ErrFailed, in.Machine.Name, status, lw.last())
-	case iinst.InstallerMissing:
-		failed = fmt.Errorf("%w: %s could not fetch the installer from %s/install/install.sh (exit status %d); the server must reach the storage", ErrFetch, cp.Address, spec.Storage, status)
-	default:
-		failed = fmt.Errorf("%w: the installer refused the specification or the machine (exit status 2)%s; nothing was changed, the server stays in UMP's rescue system", ErrRefused, lw.last())
-	}
-	// nothing was written: the step may run again
-	cp.Started = false
-	return errors.Join(failed, in.record(ctx, cp))
-}
-
 // BootFromDisks tells the provider to start the server from its disks
 // at its next boot: its rescue system is disarmed where it is still
 // armed (provider.Rescue), and a provider that boots its own kernel by
@@ -715,6 +352,10 @@ func BootFromDisks(ctx context.Context, in *Installation, cp *Checkpoint) error 
 	cp.DiskBoot = diskBoot
 	if err != nil {
 		return err
+	}
+	if cp.Rescue != nil && rescue {
+		// disarmed where it was still armed
+		cp.Rescue.Armed = false
 	}
 	return in.next(ctx, cp, StepReboot)
 }
@@ -804,11 +445,14 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 // its name, its root device and the installer's record /etc/ump/install
 // (Checkpoint.System), and pins its host key. A server that shows the
 // key of a system that should be gone (UMP's rescue system, the
-// provider's, the one it ran before) is not there yet. Without
-// SystemHostKey the first other key that lets the administrator in is
-// taken. When the wait runs out and UMP's rescue system still answers,
-// the reboot did not take: the checkpoint goes back to StepReboot, so
-// that a resume reboots again. Next: done.
+// provider's, the one it ran before) is not there yet. The host key the
+// installer recorded (HostKeys.System from Checkpoint.Recorded) is
+// pinned, and a server that shows another until the wait ends fails;
+// without a recorded key, SystemHostKey checks it, else the first other
+// key that lets the administrator in is taken. Its facts replace
+// Recorded.Facts. When the wait runs out and UMP's rescue system still
+// answers, the reboot did not take: the checkpoint goes back to
+// StepReboot, so that a resume reboots again. Next: done.
 func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepVerify
 	if err := in.begin(cp, step); err != nil {
@@ -835,8 +479,12 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			case status != 0 || !ok:
 				err = fmt.Errorf("%s lets %s in, but names no system", cp.Address, admin)
 			default:
-				cp.System = &System{Name: clip(s.Name, maxField), Root: clip(s.Root, maxField), Admin: admin, Facts: systemFacts(s.Facts())}
+				cp.System = &System{Name: clip(s.Name, maxField), Root: clip(s.Root, maxField), Admin: admin, Facts: keptFacts(s.Facts())}
 				cp.HostKeys.System = hostKeyLine(key)
+				if cp.Recorded != nil && cp.System.Facts != nil {
+					// the new system's facts replace the record's
+					cp.Recorded.Facts = nil
+				}
 				in.say(step, "%s is up after %s: %s, hostname %s, root on %s; its host key is %s.", m.Name, time.Since(start).Round(time.Second), cp.System.Name, in.Spec.Hostname, nonEmpty(cp.System.Root, "?"), ssh.FingerprintSHA256(key))
 				return in.next(ctx, cp, StepDone)
 			}
@@ -850,6 +498,9 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 				// the reboot did not take: a resume reboots again
 				cp.Step, cp.Started = StepReboot, false
 				return errors.Join(fmt.Errorf("%w: %s did not let %s in with the installation's keys within %s, and UMP's rescue system still answers there: the reboot did not take; the checkpoint is back at %s, which reboots it again: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), StepReboot, err), in.record(ctx, cp))
+			}
+			if errors.Is(err, errOtherHostKey) && cp.Recorded != nil && slices.Contains(cp.Recorded.HostKeys, cp.HostKeys.System) {
+				return fmt.Errorf("%w: %s did not let %s in within %s: the server shows a host key the installer did not record: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), err)
 			}
 			return fmt.Errorf("%w: %s did not let %s in with the installation's keys within %s; the new system may not have booted, look at the server's console: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), err)
 		}

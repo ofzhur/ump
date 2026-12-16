@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	iinst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/pkg/provider"
 )
 
@@ -43,12 +44,17 @@ const (
 	// StepVerify waits until the new system lets its administrator in
 	// and reads what it runs.
 	StepVerify Step = "verify"
-	// StepDone: the installation is over.
+	// StepDone: the installation is over; for a RescueEntry, the server
+	// left its rescue system (LeaveRescue).
 	StepDone Step = "done"
+	// StepInRescue: a RescueEntry is in the provider's rescue system
+	// (EnterRescue), with its host key pinned; it is not one of the
+	// installation's steps.
+	StepInRescue Step = "in-rescue"
 )
 
-// steps are the steps in order.
-var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone}
+// steps are the steps in order, and in-rescue.
+var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone, StepInRescue}
 
 // Valid reports whether s is one of the steps.
 func (s Step) Valid() bool { return slices.Contains(steps, s) }
@@ -77,6 +83,13 @@ const (
 // writes; ParseCheckpoint reads this one only.
 const CheckpointFormat = 1
 
+// MaxCheckpointSize is the most a checkpoint takes marshalled: 12 KiB,
+// so that a program's own fields fit beside it in its record. A step
+// keeps what it learns within it (host keys of 1 KiB at most, facts of 4
+// KiB), and one whose checkpoint would be larger fails before it
+// records it.
+const MaxCheckpointSize = 12 << 10
+
 // Checkpoint is where an installation stands: the step to run next,
 // whether that step's side effect may have happened, and what the steps
 // learned that the rest needs. It is plain data, JSON when marshalled:
@@ -89,7 +102,8 @@ type Checkpoint struct {
 	// Server is the server the installation is for (Machine.Ref):
 	// a step refuses a checkpoint of another.
 	Server string `json:"server"`
-	// Step is the step to run next; StepDone at the end.
+	// Step is the step to run next; StepDone at the end, and
+	// StepInRescue for a RescueEntry in the provider's rescue system.
 	Step Step `json:"step"`
 	// Started says that the step's side effect may have happened: the
 	// checkpoint was recorded right before it. A step that resumes with
@@ -126,9 +140,52 @@ type Checkpoint struct {
 	// from its disks, which takes a reboot through the provider
 	// (provider.DiskBooter).
 	DiskBoot bool `json:"disk_boot,omitempty"`
+	// Run is the installer's run, once RunInstaller started one.
+	Run *InstallerRun `json:"run,omitempty"`
+	// Recorded is what the installer recorded of the new system, once
+	// RunInstaller read its record: HostKeys.System is pinned from it
+	// where it holds host keys.
+	Recorded *Recorded `json:"recorded,omitempty"`
 	// System is what the new system said of itself, once Verify reached
 	// it.
 	System *System `json:"system,omitempty"`
+}
+
+// InstallerRun is a run of the installer in UMP's rescue system
+// (Checkpoint.Run).
+type InstallerRun struct {
+	// ID names the run, a new one per start.
+	ID string `json:"id"`
+	// Detached says that the runner of UMP's rescue system runs it
+	// (ump-install-run), apart from the SSH session: a step that resumes
+	// follows it again. Else it ran attached to the session, as the
+	// images published before the runner have it.
+	Detached bool `json:"detached,omitempty"`
+	// Offset is how much of the run's log the steps read, at the end of
+	// a line: a step that resumes reads on from there.
+	Offset int64 `json:"offset,omitempty"`
+	// Ended says that the run is over (its outcome taken): a later call
+	// of RunInstaller starts a new run.
+	Ended bool `json:"ended,omitempty"`
+	// RecordUnread says that the run ended with exit status 0 and its
+	// record of the new system could not be read yet: a step that
+	// resumes reads it, and runs the installer no more.
+	RecordUnread bool `json:"record_unread,omitempty"`
+}
+
+// Recorded is the installer's record of the new system
+// (/etc/ump/install and its SSH host keys), read in UMP's rescue system
+// once the installer was done.
+type Recorded struct {
+	// HostKeys are the new system's host keys in authorized_keys form,
+	// one per type: Ed25519, ECDSA, RSA, in that order. The first is
+	// pinned as HostKeys.System. Empty: the installer recorded none, and
+	// Verify leaves it to SystemHostKey where set, else takes the first
+	// key that lets the administrator in.
+	HostKeys []string `json:"host_keys,omitempty"`
+	// Facts are the record's /etc/ump/install, by key, kept as
+	// System.Facts are; Verify's System.Facts replace them.
+	Facts map[string]string `json:"facts,omitempty"`
 }
 
 // HostKeys are host keys in authorized_keys form ("ssh-ed25519
@@ -157,6 +214,12 @@ type Rescue struct {
 	RegisteredKeys []string `json:"registered_keys,omitempty"`
 	// WasUp says that the server answered over SSH before the reset.
 	WasUp bool `json:"was_up,omitempty"`
+	// Armed says that this checkpoint's arm may have gone out and was not
+	// disarmed since: the record before the arm sets it, an arm the
+	// provider refused and a disarm clear it. LeaveRescue disarms only
+	// then, and an entry that finds such an arm replaces it, since it is
+	// its own.
+	Armed bool `json:"armed,omitempty"`
 }
 
 // System is what the new system says of itself.
@@ -209,6 +272,22 @@ func (cp Checkpoint) Validate() error {
 		}
 		if _, err := parseHostKey(k); err != nil {
 			return fmt.Errorf("%w: host key %s: %v", ErrCheckpoint, name, err)
+		}
+	}
+	if r := cp.Run; r != nil {
+		// the ID goes into a command on the server
+		if !iinst.RunID(r.ID) {
+			return fmt.Errorf("%w: run %q: letters, digits, dots, hyphens and underscores only", ErrCheckpoint, r.ID)
+		}
+		if r.Offset < 0 {
+			return fmt.Errorf("%w: run %s: offset %d", ErrCheckpoint, r.ID, r.Offset)
+		}
+	}
+	if cp.Recorded != nil {
+		for i, k := range cp.Recorded.HostKeys {
+			if _, err := parseHostKey(k); err != nil {
+				return fmt.Errorf("%w: recorded host key %d: %v", ErrCheckpoint, i+1, err)
+			}
 		}
 	}
 	return nil
