@@ -73,8 +73,9 @@ import (
   installation](#the-installation)); the provider's rescue system
   without an installation (`StartRescue`, `EnterRescue`, `RescueTarget`,
   `LeaveRescue`: [on its own](#the-providers-rescue-system-on-its-own));
-  and fakes of a server and its provider for a program's tests
-  (`pkg/install/installtest`: [testing a
+  a wipe of every disk from there (`Wipe`: [wiping
+  disks](#wiping-disks)); and fakes of a server and its provider for a
+  program's tests (`pkg/install/installtest`: [testing a
   program](#testing-a-program)).
 
 What the CLI does around the providers, the profiles and the
@@ -830,10 +831,21 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   which `Verify`'s `system.facts` replace. A key in `recorded` is one
   the installer wrote; a `host_keys.system` that is not there was taken
   on first use.
+- `wipe` is the wipe of the server's disks ([wiping
+  disks](#wiping-disks)): `started` (recorded right before the wipe
+  runs; the disks may be partly wiped), `done` (the signatures of every
+  disk removed), and `disks`, 64 at most, each with its `path` (under
+  `/dev`, of letters, digits and `. _ + : / -` only), `size` in bytes,
+  `model` and `serial` (as `lsblk` tells them), `signatures` (`removed`
+  or `failed`) and `discard` (`done`, `unsupported`, `missing` or
+  `failed`). The format stays 1: a checkpoint without `wipe` reads as
+  before.
 - A checkpoint marshals to `MaxCheckpointSize` (12 KiB) at most, so a
   program's own fields fit beside it in its record. The library keeps
   host keys of 1 KiB at most, and the facts to 4 KiB: whole facts are
-  dropped, the last key first, and values are cut at 512 bytes.
+  dropped, the last key first, and values are cut at 512 bytes. A wipe
+  of many disks keeps their models and serial numbers while they fit:
+  past that, they are dropped, the last disk's first.
 
 A step that resumes does not repeat a side effect that must not run
 twice when it cannot tell whether it happened: a reset that may have
@@ -999,8 +1011,9 @@ still checks the architecture before it touches a disk.
 ## The provider's rescue system on its own
 
 A program that needs the provider's rescue system without an
-installation (to look at the hardware, say) enters it with a
-`RescueEntry`, the way an installation enters it:
+installation (to look at the hardware, say, or to [wipe the
+disks](#wiping-disks)) enters it with a `RescueEntry`, the way an
+installation enters it:
 
 ```go
 e := &install.RescueEntry{
@@ -1066,6 +1079,87 @@ err = install.LeaveRescue(ctx, e, &cp) // disarms its own arm; cp.Step is done
 on to `load-image`; `Installation.RescueEntry` returns the entry it
 uses.
 
+## Wiping disks
+
+`Wipe` erases every disk of a server from the provider's rescue system,
+for a program that gives back a server it installed. The entry enters
+the rescue system ([on its own](#the-providers-rescue-system-on-its-own)),
+`Wipe` runs there, and `LeaveRescue` leaves it:
+
+```go
+cp, err := install.StartRescue(e)      // checks; changes nothing
+err = install.EnterRescue(ctx, e, &cp) // cp.Step is in-rescue
+err = install.Wipe(ctx, e, &cp)        // cp.Wipe: started, done, the disks
+err = install.LeaveRescue(ctx, e, &cp) // cp.Step is done
+// then switch the server off (Power.PowerOff): its disks boot nothing
+```
+
+- **How it runs.** `Wipe` logs in as root at the checkpoint's address
+  on port 22, with the rescue system's host key pinned
+  (`host_keys.rescue`) and asked for by its type, and runs a POSIX shell
+  script there (`sh -s`). It uses the entry's `Machine`, `Signers`,
+  `Dial`, `Record` and `Progress`, so a program passes the entry it
+  entered with. It refuses with `ErrCheckpoint` a checkpoint of another
+  server, one at another step than `in-rescue`, and one without the
+  rescue system's host key. The CLI has no wipe.
+- **Which disks.** The disks the installer takes when the specification
+  names none: every whole disk that is not read-only, not a loop, RAM,
+  zram, optical, floppy, network block, md or device-mapper device, and
+  not on USB (an install medium or virtual media). A Hetzner Cloud
+  Volume attached to the server is a disk there, and is wiped with the
+  server's own disk: detach a volume to keep it. At most 64.
+- **It refuses before anything changes** (`ErrRefused`, with the reason;
+  the checkpoint stays as it was): when it does not run as root, when
+  the rescue system has no `wipefs`, `lsblk` or `findmnt`, when there is
+  no disk or more than 64, when a mount on `/` is on one of the disks
+  (also one of the devices of a file system on several) or on ZFS, and
+  when `findmnt` does not say what `/` is mounted from. The provider's
+  rescue system must run from memory.
+- **It frees the disks first**, each step where its tool exists: swap on
+  them is switched off, what is mounted from them is unmounted (lazily),
+  ZFS pools are exported, LVM volume groups deactivated, md arrays
+  stopped, and device-mapper mappings on them removed.
+- **Then, disk by disk:** `wipefs -af` on each partition, then on the
+  disk, and `wipefs -n` must list nothing afterwards; then `blkdiscard`
+  where the disk takes a discard (its `discard_max_bytes` in sysfs is
+  not 0) and the rescue system has `blkdiscard`. `Progress` gets the
+  wipe's own messages and a line per disk, with `StepWipe` (`wipe`),
+  which is no step of the installation: `==> wiped /dev/nvme0n1 476.9G
+  SAMSUNG MZVL2512HCJQ-00B00: signatures removed; discarded`, or why
+  not.
+- **What comes of it.** A wipe that removed the signatures of every disk
+  is done. A discard that failed, or that the disk or the rescue system
+  does not support, is reported, not a failure. Signatures left on a
+  disk fail with `ErrFailed`, which names the disk and the wipe's line
+  about it; the other disks, if any, are wiped. A connection that ended
+  during the wipe is `ErrConnectionLost`. Another exit status, and
+  output the library cannot read or that does not fit the exit status,
+  are `ErrFailed`. In these cases the disks may be partly wiped. A login
+  that fails (a key the rescue system refuses, `ErrAuth`; another host
+  key than the pinned one; a rescue system that does not answer)
+  changes and records nothing.
+- **It records, and may run again.** The checkpoint is recorded with
+  `wipe.started` right before the script runs, and with its result
+  after (`done`, `disks`). Called again, also after a restart that
+  resumes from its record, `Wipe` runs the script again: wiping wiped
+  disks changes nothing more.
+
+What a wipe removes, and what it leaves:
+
+- `wipefs` removes the signatures it knows: the partition tables (both
+  GPT headers), and the labels of file systems, swap, RAID (md) and LVM.
+  Nothing then finds a partition, a file system or an array on the
+  disks, and an installer starts on blank disks. It does not overwrite
+  the data.
+- `blkdiscard` tells an SSD, an NVMe disk or a virtual disk that takes
+  it that all its blocks are unused. They then usually read as zeros,
+  but a discard does not promise that the flash is cleared.
+- It is no secure erase. On hard disks, which take no discard, the data
+  stays on the platters, readable to anyone who reads the raw disk. On
+  SSDs, the flash may keep data a discard freed. The drive's own secure
+  erase (ATA Secure Erase, NVMe Format or Sanitize) clears it, and a
+  wipe does not run it.
+
 ## Testing a program
 
 `pkg/install/installtest` plays a server and its provider for a
@@ -1111,12 +1205,20 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   does not take; the running system's port. `Exec` answers the commands
   the machine does not know, such as a program's own script in the
   provider's rescue system.
+- **The wipe:** the provider's rescue system knows the wipe script by
+  its first line and answers it as `Options.Wipe` (a `WipeAnswer`) says:
+  the disks it reports (`DefaultDisks`, an NVMe SSD and a hard disk,
+  when none are given) and its exit status (0; 1 with the disks whose
+  `Signatures` is `failed`; 2, a refusal with its `Reason`, which
+  changes nothing), or a connection that drops half-way (`Drop`). A
+  wipe that ran leaves nothing to boot on the disks.
 - **What a test reads:** the side effects in order (`Effects`: arm,
-  disarm, reset, power-on, power-off, entry, install, reboot), the
+  disarm, reset, power-on, power-off, entry, install, reboot, wipe), the
   specification the installer got (`Spec`), and each system's host keys
   (`HostKeys`). `Record` hands the machine the program's last record of
   the checkpoint; from then on, a side effect that comes without its
-  record ahead of it is listed in `Problems`.
+  record ahead of it is listed in `Problems` (a wipe needs
+  `wipe.started` at `in-rescue`).
 
 installtest does not import `pkg/install`, so the library's own tests
 use it as well.
@@ -1152,12 +1254,15 @@ use it as well.
   **`ErrFetch`**, **`ErrRefused`**, **`ErrFailed`**,
   **`ErrStillRunning`**, **`ErrNoHostKey`**, **`ErrLookAtServer`**,
   **`ErrArmedBefore`** and **`ErrCheckpoint`** (`pkg/install`) come from
-  the installation's steps and the entry into the provider's rescue
-  system, and
+  the installation's steps, the entry into the provider's rescue system
+  and the wipe of the disks, and
   **`ErrConnectionLost`**, **`ErrAuth`** and **`ErrOutputTooLong`** from
-  its transport as well.
+  its transport as well. The wipe's are `ErrRefused` (nothing changed),
+  `ErrFailed` (signatures left on the disks it names, another exit
+  status, or output it cannot read), `ErrConnectionLost` (call again),
+  `ErrCheckpoint`, and `ErrAuth` from its login (nothing changed).
   They are wrapped; test with `errors.Is`. See [the
-  installation](#the-installation).
+  installation](#the-installation) and [wiping disks](#wiping-disks).
 - A machine whose `ID` the provider cannot read (not a number where the
   provider numbers its servers) is refused before any request, with a
   plain error.

@@ -1,0 +1,19 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+#
+# Two hard disks with md arrays, LVM on the first (a root and a swap
+# volume) and a stale device-mapper mapping on a partition.
+# path type ro tran size parents fstype serial model
+/dev/sda disk 0 sata 2000398934016 - - WD-WMC1T0123456 WDC WD2000FYYZ-01UL1B1
+/dev/sda1 part 0 sata 1999324118528 /dev/sda linux_raid_member - -
+/dev/sda2 part 0 sata 1073741824 /dev/sda linux_raid_member - -
+/dev/sda3 part 0 sata 1048576 /dev/sda LVM2_member - -
+/dev/sdb disk 0 sata 2000398934016 - - WD-WMC1T0654321 WDC WD2000FYYZ-01UL1B1
+/dev/sdb1 part 0 sata 1999324118528 /dev/sdb linux_raid_member - -
+/dev/sdb2 part 0 sata 1073741824 /dev/sdb linux_raid_member - -
+/dev/md0 raid1 0 - 1999189901312 /dev/sda1,/dev/sdb1 LVM2_member - -
+/dev/md1 raid1 0 - 1072693248 /dev/sda2,/dev/sdb2 ext4 - -
+/dev/mapper/vg0-root lvm 0 - 1932735283200 /dev/md0 ext4 - -
+/dev/mapper/vg0-swap lvm 0 - 17179869184 /dev/md0 swap - -
+/dev/mapper/old-data lvm 0 - 1048576 /dev/sda3 ext4 - -

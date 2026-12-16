@@ -109,8 +109,11 @@ As of November 2026, ump does what the [README](../README.md) and the
   host keys come from the installer's record, pinned before the reboot.
   The provider's rescue system on its own, entered and left without an
   installation ([on its
-  own](library.md#the-providers-rescue-system-on-its-own)), and fakes of
-  a server and its provider for a program's tests
+  own](library.md#the-providers-rescue-system-on-its-own)), and a wipe
+  of every disk from there, recorded and resumable like the
+  installation's steps: `wipefs` and `blkdiscard`, which is no secure
+  erase ([wiping disks](library.md#wiping-disks)). And fakes of a server
+  and its provider for a program's tests
   ([installtest](library.md#testing-a-program)).
 
 ## Next

@@ -7,8 +7,10 @@
 // an SSH server on 127.0.0.1 that plays the server's running system, its
 // provider's rescue system, UMP's rescue system (with the installer's
 // runner) and the system the installer puts on its disks, each with its
-// own host keys and keys it lets in; Provider wraps a Machine as its
-// provider. Neither needs a testing.T: Start, then Close.
+// own host keys and keys it lets in; its provider's rescue system
+// answers pkg/install's wipe of the disks as Options.Wipe says. Provider
+// wraps a Machine as its provider. Neither needs a testing.T: Start,
+// then Close.
 //
 //	m, err := installtest.Start(installtest.Options{})
 //	defer m.Close()
@@ -130,6 +132,10 @@ type Options struct {
 	// dials; 1 second when zero.
 	BootDials int
 	BootTime  time.Duration
+	// Wipe is how the provider's rescue system answers the wipe script
+	// (pkg/install's Wipe), which it knows by the script's first line;
+	// the zero value reports DefaultDisks wiped, with exit status 0.
+	Wipe WipeAnswer
 	// Exec, when set, is asked first for every command a system runs:
 	// handled says that it answered, status is the command's exit status,
 	// and a status below 0 drops the connection. It answers what the
@@ -139,6 +145,47 @@ type Options struct {
 	// Effect, when set, is called after each side effect took effect,
 	// with its name (Effects).
 	Effect func(name string)
+}
+
+// WipeAnswer is how the provider's rescue system answers the wipe
+// script (Options.Wipe).
+type WipeAnswer struct {
+	// Disks are the disks it reports, in order: a line for people and one
+	// for the library each; nil is DefaultDisks.
+	Disks []WipedDisk
+	// Status is the script's exit status: 0, every disk's signatures
+	// removed; 1, some left (the Disks whose Signatures is "failed"); 2,
+	// refused before anything changed: no disk is reported, and the
+	// machine stays as it is. Another status ends the script as well.
+	Status int
+	// Reason is the script's last line, on stderr: why it refused or
+	// failed. Empty: a refusal says that / is on one of the disks.
+	Reason string
+	// Drop drops the connection half-way through the disks' lines, as a
+	// network that fails during the wipe: the disks are wiped all the
+	// same.
+	Drop bool
+}
+
+// WipedDisk is a disk the wipe script reports (WipeAnswer.Disks):
+// Signatures is "removed" or "failed", Discard "done", "unsupported",
+// "missing" or "failed".
+type WipedDisk struct {
+	Path       string
+	Size       int64
+	Model      string
+	Serial     string
+	Signatures string
+	Discard    string
+}
+
+// DefaultDisks are the disks of a Machine: an NVMe SSD, discarded, and
+// a hard disk, which takes no discard.
+func DefaultDisks() []WipedDisk {
+	return []WipedDisk{
+		{Path: "/dev/nvme0n1", Size: 512110190592, Model: "SAMSUNG MZVL2512HCJQ-00B00", Serial: "S675NX0T123456", Signatures: iinst.SignaturesRemoved, Discard: iinst.DiscardDone},
+		{Path: "/dev/sda", Size: 4000787030016, Model: "ST4000NM0035-1V4107", Serial: "ZC1ABCDE", Signatures: iinst.SignaturesRemoved, Discard: iinst.DiscardUnsupported},
+	}
 }
 
 // Command is a command a system of the Machine runs (Options.Exec).
@@ -212,6 +259,9 @@ type Machine struct {
 type lastRecord struct {
 	Step    string `json:"step"`
 	Started bool   `json:"started"`
+	Wipe    *struct {
+		Started bool `json:"started"`
+	} `json:"wipe"`
 }
 
 // Start starts a Machine.
@@ -365,7 +415,8 @@ func (m *Machine) allowLocked(system, user string, key ssh.PublicKey) {
 
 // Effects are the side effects so far, in order: arm, disarm, reset,
 // power-on, power-off, entry (the jump into UMP's rescue system),
-// install (the installer writes the disks) and reboot (over SSH).
+// install (the installer writes the disks), reboot (over SSH) and wipe
+// (the wipe script, unless it refused).
 func (m *Machine) Effects() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -405,8 +456,9 @@ func (m *Machine) Entries() []string {
 // without a record ahead of it, at its step and started, is listed in
 // Problems: the arm and the reset at enter-provider-rescue, the jump at
 // load-image, the installer at run-installer, the reboot (and a reset)
-// at reboot. A reset while the record is at in-rescue or done is the
-// program's own, and not checked.
+// at reboot, and the wipe at in-rescue with the wipe started. A reset
+// while the record is at in-rescue or done is the program's own, and
+// not checked.
 func (m *Machine) Record(cp any) {
 	data, err := json.Marshal(cp)
 	var last lastRecord
@@ -445,6 +497,12 @@ func (m *Machine) sideLocked(name string) {
 		"install": {"run-installer"},
 		"reboot":  {"reboot"},
 	}[name]
+	if name == "wipe" {
+		if m.last.Step != "in-rescue" || m.last.Wipe == nil || !m.last.Wipe.Started {
+			m.problems = append(m.problems, fmt.Sprintf("wipe while the last record is at %s, without the wipe started", m.last.Step))
+		}
+		return
+	}
 	if steps == nil || name == "reset" && (m.last.Step == "in-rescue" || m.last.Step == "done") {
 		return
 	}
@@ -776,6 +834,12 @@ func (m *Machine) exec(c *Command) result {
 	m.mu.Lock()
 	hook := m.opts.Exec
 	m.mu.Unlock()
+	var script []byte
+	if c.Line == iinst.WipeCommand {
+		// a script on stdin: read whole, for the hook and for the wipe
+		script, _ = io.ReadAll(io.LimitReader(c.Stdin, 1<<20))
+		c.Stdin = bytes.NewReader(script)
+	}
 	if hook != nil {
 		if status, ok := hook(c); ok {
 			return result{status: status, drop: status < 0}
@@ -783,6 +847,8 @@ func (m *Machine) exec(c *Command) result {
 	}
 	cmd, image := c.Line, c.System == SystemImage
 	switch {
+	case cmd == iinst.WipeCommand && c.System == SystemRescue && bytes.HasPrefix(script, []byte(iinst.WipeHead+"\n")):
+		return m.wipe(c)
 	case cmd == iinst.RescueProbe, cmd == iinst.DirectProbe:
 		uid := "0"
 		if c.User != "root" {
@@ -1223,6 +1289,40 @@ func (m *Machine) log(c *Command) result {
 	m.mu.Unlock()
 	c.Stdout.Write(out)
 	return result{}
+}
+
+// wipe answers the wipe script as Options.Wipe says: a refusal changes
+// nothing; else the disks are wiped (nothing boots from them any more),
+// and their lines come, or the connection drops half-way.
+func (m *Machine) wipe(c *Command) result {
+	m.mu.Lock()
+	a := m.opts.Wipe
+	m.mu.Unlock()
+	disks := a.Disks
+	if disks == nil {
+		disks = DefaultDisks()
+	}
+	if a.Status == iinst.WipeRefused {
+		fmt.Fprintln(c.Stderr, "ump-wipe: refused: "+or(a.Reason, "/ is on one of the disks (/dev/sda2): the provider's rescue system must run from memory")+"; nothing was changed")
+		return result{status: a.Status}
+	}
+	m.mu.Lock()
+	m.sideLocked("wipe")
+	m.disks = "wiped"
+	m.unlock()
+	fmt.Fprintln(c.Stdout, iinst.WipeCountLine(len(disks)))
+	for i, d := range disks {
+		if a.Drop && i == len(disks)/2 {
+			return result{drop: true}
+		}
+		wd := iinst.WipeDisk{Path: d.Path, Size: d.Size, Model: d.Model, Serial: d.Serial, Signatures: d.Signatures, Discard: d.Discard}
+		fmt.Fprintln(c.Stdout, iinst.WipedLine(wd))
+		fmt.Fprintln(c.Stdout, iinst.WipeDiskLine(wd))
+	}
+	if a.Reason != "" {
+		fmt.Fprintln(c.Stderr, "ump-wipe: "+a.Reason)
+	}
+	return result{status: a.Status}
 }
 
 // sortedKeys are a map's keys in order.

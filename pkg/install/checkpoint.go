@@ -53,6 +53,11 @@ const (
 	StepInRescue Step = "in-rescue"
 )
 
+// StepWipe names the wipe of the server's disks (Wipe) in Progress. It
+// is no step a checkpoint stands at: the wipe runs at StepInRescue, and
+// Checkpoint.Wipe records it.
+const StepWipe Step = "wipe"
+
 // steps are the steps in order, and in-rescue.
 var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone, StepInRescue}
 
@@ -149,6 +154,61 @@ type Checkpoint struct {
 	// System is what the new system said of itself, once Verify reached
 	// it.
 	System *System `json:"system,omitempty"`
+	// Wipe is the wipe of the server's disks in the provider's rescue
+	// system, once Wipe began.
+	Wipe *DiskWipe `json:"wipe,omitempty"`
+}
+
+// MaxWipedDisks is the most disks a wipe takes: Wipe refuses a server
+// with more (ErrRefused), and a checkpoint holds no more.
+const MaxWipedDisks = iinst.MaxWipeDisks
+
+// The outcomes of a disk's wipe (WipedDisk).
+const (
+	// SignaturesRemoved: wipefs removed the signatures of the disk and
+	// its partitions, and lists none afterwards. SignaturesFailed: it
+	// failed, or still lists some.
+	SignaturesRemoved = iinst.SignaturesRemoved
+	SignaturesFailed  = iinst.SignaturesFailed
+	// DiscardDone: blkdiscard discarded the disk's blocks.
+	// DiscardUnsupported: the disk takes no discard (a hard disk).
+	// DiscardMissing: the rescue system has no blkdiscard. DiscardFailed:
+	// blkdiscard failed (reported, no failure of the wipe).
+	DiscardDone        = iinst.DiscardDone
+	DiscardUnsupported = iinst.DiscardUnsupported
+	DiscardMissing     = iinst.DiscardMissing
+	DiscardFailed      = iinst.DiscardFailed
+)
+
+// DiskWipe is the wipe of the server's disks (Checkpoint.Wipe).
+type DiskWipe struct {
+	// Started says that the wipe may have changed the disks: it is
+	// recorded right before the script runs, and stays after a failure
+	// or a lost connection. A refusal (ErrRefused) puts back what was
+	// recorded before.
+	Started bool `json:"started,omitempty"`
+	// Done says that the wipe ended and removed the signatures of every
+	// disk.
+	Done bool `json:"done,omitempty"`
+	// Disks are the disks the wipe reported, in its order (NVMe first,
+	// then by name), once it ended: done, or failed with signatures left
+	// on some (ErrFailed).
+	Disks []WipedDisk `json:"disks,omitempty"`
+}
+
+// WipedDisk is a disk the wipe took: its path, its size in bytes, its
+// model and serial number as the rescue system's lsblk tells them (empty
+// where it tells none, and dropped, the last disk's first, where a
+// checkpoint would grow past MaxCheckpointSize), and what came of its
+// signatures (SignaturesRemoved, SignaturesFailed) and its discard
+// (DiscardDone, DiscardUnsupported, DiscardMissing, DiscardFailed).
+type WipedDisk struct {
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	Model      string `json:"model,omitempty"`
+	Serial     string `json:"serial,omitempty"`
+	Signatures string `json:"signatures"`
+	Discard    string `json:"discard"`
 }
 
 // InstallerRun is a run of the installer in UMP's rescue system
@@ -239,8 +299,8 @@ type System struct {
 // that cannot be read.
 var ErrCheckpoint = errors.New("the checkpoint does not fit")
 
-// ParseCheckpoint reads a checkpoint from its JSON and checks it: its
-// format, its step, its phase and its host keys.
+// ParseCheckpoint reads a checkpoint from its JSON and checks it
+// (Validate).
 func ParseCheckpoint(data []byte) (Checkpoint, error) {
 	var cp Checkpoint
 	if err := json.Unmarshal(data, &cp); err != nil {
@@ -249,8 +309,10 @@ func ParseCheckpoint(data []byte) (Checkpoint, error) {
 	return cp, cp.Validate()
 }
 
-// Validate checks a checkpoint: its format, its step, its phase, its way
-// and that its host keys are keys.
+// Validate checks a checkpoint: its format, its step, its phase, its
+// way, that its host keys are keys, its installer's run, and its wipe
+// (MaxWipedDisks at most, each disk once, with a path under /dev and
+// outcomes it knows).
 func (cp Checkpoint) Validate() error {
 	switch {
 	case cp.Format != CheckpointFormat:
@@ -290,7 +352,30 @@ func (cp Checkpoint) Validate() error {
 			}
 		}
 	}
+	if w := cp.Wipe; w != nil {
+		switch {
+		case w.Done && !w.Started:
+			return fmt.Errorf("%w: a wipe done that never started", ErrCheckpoint)
+		case len(w.Disks) > MaxWipedDisks:
+			return fmt.Errorf("%w: a wipe of %d disks, more than %d", ErrCheckpoint, len(w.Disks), MaxWipedDisks)
+		}
+		seen := map[string]bool{}
+		for _, d := range w.Disks {
+			if err := d.disk().Check(); err != nil {
+				return fmt.Errorf("%w: wipe: %v", ErrCheckpoint, err)
+			}
+			if seen[d.Path] {
+				return fmt.Errorf("%w: wipe: disk %s twice", ErrCheckpoint, d.Path)
+			}
+			seen[d.Path] = true
+		}
+	}
 	return nil
+}
+
+// disk is the disk as internal/install checks it.
+func (d WipedDisk) disk() iinst.WipeDisk {
+	return iinst.WipeDisk{Path: d.Path, Size: d.Size, Model: d.Model, Serial: d.Serial, Signatures: d.Signatures, Discard: d.Discard}
 }
 
 // Restart starts the checkpoint's step over: its side effect is taken

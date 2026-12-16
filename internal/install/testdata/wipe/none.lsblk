@@ -1,0 +1,10 @@
+# Copyright 2026 Oleg Zhurko
+# Author: Oleg Zhurko <oleg@zhurko.de>
+# SPDX-License-Identifier: Apache-2.0
+#
+# No disk to wipe: loop, zram, optical, and a USB stick.
+# path type ro tran size parents fstype serial model
+/dev/loop0 loop 1 - 67108864 - squashfs - -
+/dev/zram0 disk 0 - 4294967296 - swap - -
+/dev/sr0 rom 0 sata 1073741312 - iso9660 - DVD-ROM
+/dev/sdc disk 0 usb 15931539456 - vfat 4C530001 SanDisk Cruzer Blade
