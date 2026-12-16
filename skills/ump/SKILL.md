@@ -3,7 +3,7 @@ name: ump
 description: Operate servers with UMP (ump, the Universal Machine Provisioner) - list the servers of every provider account, show one, install or reinstall an operating system on a bare-metal server, cloud VM or PXE machine, boot it into a rescue system, reboot, stop or start it, set its reverse DNS, provision it with the Ansible playbooks of an infrastructure repository after the installation, and keep the fleet inventory (what changed, prices, attributes, groups, the Ansible inventory). Use when asked to add, install, reinstall, rescue, power or inspect a server that ump manages, to run ump provision, or when a task mentions ump, ump.zhurko.de or a server at Hetzner, OVHcloud, Vultr, Linode or DigitalOcean that ump lists.
 license: Apache-2.0
 metadata:
-  ump-version: ">=0.8.0 <0.11"
+  ump-version: ">=0.8.0 <0.12"
 ---
 
 # Operating servers with UMP
@@ -23,7 +23,7 @@ https://github.com/ofzhur/ump/blob/main/docs/cli.md.
 Before the first action in a session:
 
 ```sh
-ump version                        # which ump; the skill is written for 0.8 to 0.10
+ump version                        # which ump; the skill is written for 0.8 to 0.11
 ump config isp list                # the provider accounts, where their secrets come from (never the values)
 ump config state view              # where the state lives: ~/.config/ump, or a shared backend
 ump server list                    # every server of every account; exit 4 = an account could not be listed
