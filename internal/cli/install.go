@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ofzhur/ump/internal/config"
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/profile"
 	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/sshkey"
@@ -1092,14 +1093,14 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 		// left the disks as they were
 		result.written = !r.dryRun && (code == 0 || code == 255 && strings.Contains(out, releasingDisks))
 	}
-	switch {
-	case code == 255:
+	switch inst.Installer(out, code) {
+	case inst.InstallerLost:
 		return result, nil, withExit(exitUnreachable, fmt.Errorf("the connection to %s ended during the installation; the server is in the UMP rescue system, look there (%s)", e.addr, e.staging))
-	case code != 0 && !ran && code != 1 && code != 2:
+	case inst.InstallerMissing:
 		return result, nil, a.noInstaller(p, e, code)
-	case code == 2:
+	case inst.InstallerRefused:
 		return result, nil, fmt.Errorf("the installer refused the specification or the machine (exit status 2, see above); nothing was changed, %s stays in the UMP rescue system", m.Name)
-	case code != 0:
+	case inst.InstallerFailed:
 		return result, nil, fmt.Errorf("the installation on %s failed (exit status %d, see above); the server stays in the UMP rescue system (%s)", m.Name, code, e.staging)
 	}
 	if r.dryRun {
@@ -1169,17 +1170,16 @@ func (a *app) enterInstall(cmd *cobra.Command, p *installPlan, stock bool) (*ins
 }
 
 // installerSpec is where the specification is put in the rescue system.
-const installerSpec = "/tmp/ump-install.json"
+const installerSpec = inst.SpecPath
 
 // runInstaller fetches the installer from the storage and runs it in the
 // rescue system, with the specification on its stdin and args after
 // --spec; first is a shell command that runs before it. What it prints
 // goes to stderr as it comes, and comes back with its exit status.
 func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry, args []string, first string) (int, string, error) {
-	installer := p.storage + "/install/install.sh"
 	// the keys go into the rescue system too, so that it stays reachable
 	// with them while the installation runs
-	remote := ensureKeysCommand(p.keys) + first + "cat > " + installerSpec + " && " + fetchAndRun(installer, "/tmp/ump-install.sh", append([]string{"--spec", installerSpec}, args...))
+	remote := inst.InstallerCommand(p.storage, p.keys, first, args)
 	argv := withSSHOptions(a.sshTo(e.user, e.addr, []string{p.keyPath}, true, true, []string{remote}), batchOptions(10*time.Second)...)
 	var buf bytes.Buffer
 	w := io.MultiWriter(a.stderr, &buf)
@@ -1190,7 +1190,7 @@ func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry,
 // installerRan says that the output is the installer's: a line of its
 // progress, or one of its errors.
 func installerRan(out string) bool {
-	return strings.Contains(out, "==> ") || strings.Contains(out, "install.sh:")
+	return inst.InstallerRan(out)
 }
 
 // noInstaller is the error of a rescue system that could not fetch the
@@ -1268,20 +1268,7 @@ func (a *app) startInstalled(cmd *cobra.Command, p *installPlan, r installRun, e
 // provider's reboot alone, which diskBoot says. lead says what the disks
 // hold, for the errors.
 func bootFromDisks(ctx context.Context, m provider.Machine, prov provider.Provider, lead string) (diskBoot bool, err error) {
-	if rs, ok := prov.(provider.Rescue); ok {
-		if on, err := rs.RescueEnabled(ctx, m); err == nil && on {
-			if err := rs.DisableRescue(ctx, m); err != nil {
-				return false, fmt.Errorf("account %s: %s, but the provider's rescue system could not be disabled, and would boot again: %w", m.Account, lead, err)
-			}
-		}
-	}
-	db, diskBoot := prov.(provider.DiskBooter)
-	if diskBoot {
-		if err := db.BootFromDisk(ctx, m); err != nil {
-			return true, fmt.Errorf("account %s: %s, but the provider could not be switched to boot it from its disks: %w", m.Account, lead, err)
-		}
-	}
-	return diskBoot, nil
+	return inst.BootFromDisks(ctx, m, prov, lead)
 }
 
 // rebootEntry reboots a server out of the rescue system it is in (e):
@@ -1707,40 +1694,20 @@ func (a *app) installReport(r installResult, format outputFormat) error {
 // installedSystem asks the machine, as user with UMP's key, what it runs
 // now.
 func (a *app) installedSystem(ctx context.Context, addr, keyPath, user string) (*installedSystem, bool) {
-	// findmnt is Linux's; FreeBSD's mount -p prints the mounted file
-	// systems as fstab has them
-	const query = `sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"'; { findmnt -no SOURCE / 2>/dev/null || mount -p 2>/dev/null | awk '$2 == "/" {print $1}'; }; cat /etc/ump/install 2>/dev/null | tr '\n' ' '`
-	argv := withSSHOptions(a.sshTo(user, addr, []string{keyPath}, true, true, []string{query}), batchOptions(10*time.Second)...)
+	argv := withSSHOptions(a.sshTo(user, addr, []string{keyPath}, true, true, []string{inst.SystemQuery}), batchOptions(10*time.Second)...)
 	var out bytes.Buffer
 	code, err := a.sshExec(ctx, argv, nil, &out, io.Discard)
 	if err != nil || code != 0 {
 		return nil, false
 	}
-	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
-	sys := &installedSystem{}
-	if len(lines) > 0 {
-		sys.Name = strings.TrimSpace(lines[0])
-	}
-	if len(lines) > 1 {
-		sys.Root = strings.TrimSpace(lines[1])
-	}
-	if len(lines) > 2 {
-		sys.Details = strings.TrimSpace(lines[2])
-	}
-	return sys, sys.Name != ""
+	s, ok := inst.ParseSystem(out.String())
+	return &installedSystem{Name: s.Name, Root: s.Root, Details: s.Details}, ok
 }
 
 // ensureKeysCommand is a shell command prefix that adds the keys to
 // root's authorized_keys on the machine, those that are not there yet.
 func ensureKeysCommand(keys []provider.PublicKey) string {
-	if len(keys) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(keys))
-	for _, k := range keys {
-		parts = append(parts, shellJoin([]string{k.Data}))
-	}
-	return `mkdir -p -m 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && for k in ` + strings.Join(parts, " ") + `; do grep -qxF "$k" /root/.ssh/authorized_keys || echo "$k" >> /root/.ssh/authorized_keys; done; `
+	return inst.EnsureKeysCommand(keys)
 }
 
 // forgetOldHostKey removes the address's entries from ~/.ssh/known_hosts

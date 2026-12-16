@@ -112,6 +112,17 @@ func (f *fakeProvider) RescueEnabled(ctx context.Context, m provider.Machine) (b
 	return fakePower.rescue[m.Ref()], nil
 }
 
+// fakePreflight is what the fake providers' Preflight says, and
+// fakePreflightErr its failure.
+var (
+	fakePreflight    []string
+	fakePreflightErr error
+)
+
+func (f *fakeProvider) Preflight(ctx context.Context, m provider.Machine) ([]string, error) {
+	return fakePreflight, fakePreflightErr
+}
+
 // fakeKeyless makes the fake rescue system one that takes no key.
 var fakeKeyless bool
 
@@ -332,8 +343,9 @@ type testEnv struct {
 	// system does not take UMP's key; entryExit: the entry script fails
 	// with this status; entryNoMarker: the connection drops before the
 	// script reports the jump; entryNoScript: the server cannot fetch the
-	// entry script; versionAfter: how many version checks the kexec'd
-	// system needs before it answers.
+	// entry script; entryNoJump: the script ends with status 0 without
+	// reporting the jump; versionAfter: how many version checks the
+	// kexec'd system needs before it answers.
 	directRoot bool
 	// forgotHosts are the addresses whose old host keys ump removed;
 	// interruptAt interrupts the run, as Ctrl-C does, once ump removes
@@ -355,6 +367,7 @@ type testEnv struct {
 	entryExit     int
 	entryNoMarker bool
 	entryNoScript bool
+	entryNoJump   bool
 	versionAfter  int
 	kexeced       bool
 	versionPolls  int
@@ -926,8 +939,14 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 		if e.entryNoScript {
 			return "", "curl: (22) The requested URL returned error: 403\n", 22
 		}
+		if e.entryExit == 3 {
+			return "==> downloading the rescue image for amd64 from https://ump.zhurko.de/dl/rescue\n==> verifying checksums\n", "this machine has 900 MB of memory; the UMP rescue image needs 1400 MB to boot, and with less the jump ends in a kernel panic with nothing to come back to\nstopped before the jump; the running system is untouched (--ignore-memory jumps anyway)\n", 3
+		}
 		if e.entryExit != 0 {
 			return "==> downloading the rescue image for amd64 from https://nowhere.invalid\n", "download failed: https://nowhere.invalid/amd64/manifest.json (HTTP 403)\n", e.entryExit
+		}
+		if e.entryNoJump {
+			return "==> downloading the rescue image for amd64\n==> verifying checksums\n", "", 0
 		}
 		if e.entryNoMarker {
 			return "==> downloading the rescue image for amd64\n", "Connection reset by peer\n", 255
@@ -1011,7 +1030,7 @@ func (e *testEnv) entryCommands() []string {
 // entryPrefix is how the entry command for a base URL starts: the server
 // fetches the published script and runs it with the URL.
 func entryPrefix(url string) string {
-	return `f=/tmp/kexec-into-rescue.sh; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 ` + url + `/kexec-into-rescue.sh -o "$f"; else wget -q -T 10 -O "$f" ` + url + `/kexec-into-rescue.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" -u ` + url + ` `
+	return `d=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 ` + url + `/kexec-into-rescue.sh -o "$f"; else wget -q -T 10 -O "$f" ` + url + `/kexec-into-rescue.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" -u ` + url + ` `
 }
 
 // writeProfiles puts the repository's profiles into the configuration
@@ -2730,6 +2749,25 @@ func TestRescueWaysAndFailures(t *testing.T) {
 	}
 	e.entryExit = 0
 
+	// the machine has too little memory for the image: the script stops
+	// before the jump and says why
+	resetFakePower()
+	e.entryExit = 3
+	_, errOut, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one")
+	if code != 1 || !strings.Contains(errOut, "stopped before the jump; the running system is untouched") || !strings.HasSuffix(errOut, "ump: the rescue image does not fit the memory of 203.0.113.10 (see above); nothing was changed there\n") {
+		t.Errorf("too little memory: code %d, %q", code, errOut)
+	}
+	e.entryExit = 0
+
+	// the script ends without the jump and without an error
+	resetFakePower()
+	e.entryNoJump = true
+	_, errOut, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one")
+	if code != 1 || !strings.HasSuffix(errOut, "ump: the entry script on 203.0.113.10 ended without booting the rescue image\n") {
+		t.Errorf("no jump: code %d, %q", code, errOut)
+	}
+	e.entryNoJump = false
+
 	// the server cannot fetch the script: the base URL is the thing to look at
 	resetFakePower()
 	e.entryNoScript = true
@@ -2776,6 +2814,33 @@ func TestRescueWaysAndFailures(t *testing.T) {
 
 func installerPrefix(storage string) string {
 	return `cat > /tmp/ump-install.json && f=/tmp/ump-install.sh; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 ` + storage + `/install/install.sh -o "$f"; else wget -q -T 10 -O "$f" ` + storage + `/install/install.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" --spec /tmp/ump-install.json`
+}
+
+// TestReinstallPreflight: what the provider says stands in the way is a
+// warning before the question; a provider that cannot tell says
+// nothing, but with --verbose.
+func TestReinstallPreflight(t *testing.T) {
+	e := newTestEnv(t)
+	e.write(testConfig)
+	e.writeProfiles()
+	resetFakePower()
+	defer func() { fakePreflight, fakePreflightErr = nil, nil }()
+	fakePreflight = []string{"the firewall of web-01 at its provider lets no DNS answers in: the rescue system cannot fetch from the storage", "a second finding"}
+	_, errOut, code := e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
+	if code != 0 || !strings.Contains(errOut, "Warning: the firewall of web-01 at its provider lets no DNS answers in: the rescue system cannot fetch from the storage\nWarning: a second finding\n") {
+		t.Errorf("warnings: code %d, %q", code, errOut)
+	}
+	fakePreflight, fakePreflightErr = nil, errors.New("no answer")
+	resetFakePower()
+	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
+	if code != 0 || strings.Contains(errOut, "Warning: ") || strings.Contains(errOut, "could not check") {
+		t.Errorf("no answer: code %d, %q", code, errOut)
+	}
+	resetFakePower()
+	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one", "--verbose")
+	if code != 0 || !strings.Contains(errOut, "ump: could not check fake/1 at its provider: no answer\n") {
+		t.Errorf("no answer, verbose: code %d, %q", code, errOut)
+	}
 }
 
 func TestInstallServer(t *testing.T) {
@@ -2919,6 +2984,20 @@ func TestInstallServer(t *testing.T) {
 	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
 	if code != 1 || !strings.Contains(errOut, "no disk matches") || !strings.Contains(errOut, "ump: the installer refused the specification or the machine (exit status 2, see above); nothing was changed, web-01 stays in the UMP rescue system") {
 		t.Errorf("refused specification: code %d, %q", code, errOut)
+	}
+	// another status after the installer's own lines is a failed step too;
+	// a connection that ends during the installation says where to look
+	resetFakePower()
+	e.installExit = 4
+	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
+	if code != 1 || !strings.HasSuffix(errOut, "ump: the installation on web-01 failed (exit status 4, see above); the server stays in the UMP rescue system (ump ssh web-01 --staging)\n") || e.reboots != 0 {
+		t.Errorf("failed installation, status 4: code %d, reboots %d, %q", code, e.reboots, errOut)
+	}
+	resetFakePower()
+	e.installExit = 255
+	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
+	if code != 5 || !strings.HasSuffix(errOut, "ump: the connection to 203.0.113.10 ended during the installation; the server is in the UMP rescue system, look there (ump ssh web-01 --staging)\n") || e.reboots != 0 {
+		t.Errorf("lost installation: code %d, reboots %d, %q", code, e.reboots, errOut)
 	}
 	e.installExit = 0
 	resetFakePower()

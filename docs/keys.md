@@ -214,7 +214,10 @@ Hetzner Cloud reports none, and neither do the other providers' rescue
 systems. UMP's rescue system on a machine of `pxe.yaml` reports its host
 keys itself when it reports in, and ump pins them for the run ([PXE
 serving](pxe.md#how-a-machine-boots)). The provider library checks
-Robot's for programs ([host keys](library.md#host-keys)).
+Robot's for programs ([host keys](library.md#host-keys)), and its
+installation checks every host key on the way: it pins those of UMP's
+rescue system and the new system, which nothing reports, as they first
+answer ([host keys on the way](library.md#host-keys-on-the-way)).
 
 ## Using keys
 

@@ -315,6 +315,10 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 	return info, nil
 }
 
+// ReportsRescueHostKeys implements provider.RescueHostKeyReporter:
+// arming the rescue system answers with its host keys' fingerprints.
+func (p *Provider) ReportsRescueHostKeys(m provider.Machine) bool { return true }
+
 // RemoveKey implements provider.KeyRemover: DELETE /key/{fingerprint}
 // removes the key from Robot's key management, one request.
 func (p *Provider) RemoveKey(ctx context.Context, k provider.PublicKey) error {

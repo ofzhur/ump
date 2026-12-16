@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ofzhur/ump/internal/config"
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/profile"
 	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/sshkey"
@@ -24,9 +25,6 @@ import (
 // skips the firmware, so a minute is usual; the limit is generous for
 // slow providers, slow network cards and large machines.
 var imageWaitTimeout = 15 * time.Minute
-
-// bootMarker is the line the entry script prints right before it jumps.
-const bootMarker = "==> booting into the UMP rescue system"
 
 // probeCommand asks a machine who it is: the uid we got, the UMP rescue
 // version when it runs one of UMP's rescue systems, the name of the
@@ -190,20 +188,9 @@ func (a *app) setupUMPKey(ctx context.Context, m provider.Machine, user, addr st
 
 // entryCommand is what runs on the machine to load the image: the entry
 // script, fetched from the base URL, with the base URL, the hostname and
-// the keys to carry over.
+// the keys to carry over (the library's, internal/install).
 func entryCommand(url, hostname string, keys []provider.PublicKey, sudo bool) string {
-	args := []string{"-u", url}
-	if hostname != "" {
-		args = append(args, "-H", hostname)
-	}
-	for _, k := range keys {
-		args = append(args, "-K", k.Data)
-	}
-	cmd := fetchAndRun(url+"/kexec-into-rescue.sh", "/tmp/kexec-into-rescue.sh", args)
-	if sudo {
-		return "sudo -n sh -c " + shellJoin([]string{cmd})
-	}
-	return cmd
+	return inst.EntryCommand(url, hostname, keys, sudo)
 }
 
 // jumpNoise is what ssh says when the kexec cuts its session; the jump
@@ -262,19 +249,18 @@ func (a *app) enterImage(ctx context.Context, user, addr string, identities []st
 	if err != nil {
 		return err
 	}
-	out := buf.String()
-	switch {
-	case strings.Contains(out, bootMarker):
+	switch inst.Entry(buf.String(), code) {
+	case inst.EntryJumped:
 		return nil
-	case code == 255:
+	case inst.EntryLost:
 		return withExit(exitUnreachable, fmt.Errorf("the connection to %s ended before the rescue image was loaded", addr))
-	case !strings.Contains(out, "==> "):
+	case inst.EntryNoScript:
 		return fmt.Errorf("%s could not fetch the entry script from %s/kexec-into-rescue.sh (exit status %d); the server must reach the image's base URL", addr, url, code)
-	case code == 3:
+	case inst.EntryNoMemory:
 		// kexec-into-rescue.sh stops before the jump when the machine has
 		// too little memory for the image; it said why above
 		return fmt.Errorf("the rescue image does not fit the memory of %s (see above); nothing was changed there", addr)
-	case code != 0:
+	case inst.EntryFailed:
 		return fmt.Errorf("loading the rescue image on %s failed (exit status %d)", addr, code)
 	}
 	return fmt.Errorf("the entry script on %s ended without booting the rescue image", addr)
@@ -283,7 +269,7 @@ func (a *app) enterImage(ctx context.Context, user, addr string, identities []st
 // imageVersion asks the machine for the version of the UMP rescue system
 // it runs, with UMP's key; anything else answering, or nothing, is false.
 func (a *app) imageVersion(ctx context.Context, addr, keyPath string) (string, bool) {
-	argv := withSSHOptions(a.sshTo("root", addr, []string{keyPath}, true, true, []string{"cat /etc/ump-rescue-version"}), batchOptions(5*time.Second)...)
+	argv := withSSHOptions(a.sshTo("root", addr, []string{keyPath}, true, true, []string{inst.VersionCommand}), batchOptions(5*time.Second)...)
 	var out bytes.Buffer
 	code, err := a.sshExec(ctx, argv, nil, &out, io.Discard)
 	v := strings.TrimSpace(out.String())
@@ -324,11 +310,7 @@ func (a *app) waitForImage(ctx context.Context, addr, keyPath string) (string, e
 // name when it is a valid one, otherwise nothing, which leaves the name
 // of the system the jump started from.
 func rescueHostname(name string) string {
-	n := strings.ToLower(strings.TrimSpace(name))
-	if validateServerName(n) != nil {
-		return ""
-	}
-	return n
+	return inst.RescueHostname(name)
 }
 
 // nonEmpty returns s, or def when s is empty.
@@ -405,14 +387,11 @@ func (a *app) stockThenImage(ctx context.Context, m provider.Machine, si provide
 
 // fetchAndRun is a shell command that fetches a script from the storage
 // (with curl, or wget where there is no curl) to path on the machine and
-// runs it with args. Nothing is bundled with ump: the storage is the one
-// source, see images/rescue/README.md for what it serves. A failed fetch
-// is tried again for half a minute: a rescue system that has just come up
-// answers SSH before its resolver reaches a DNS server. The fetch's own
-// exit status is the command's when every try failed.
+// runs it with args (inst.FetchAndRun). Nothing is bundled with ump: the
+// storage is the one source, see images/rescue/README.md for what it
+// serves.
 func fetchAndRun(url, path string, args []string) string {
-	src := shellJoin([]string{url})
-	return fmt.Sprintf(`f=%s; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 %s -o "$f"; else wget -q -T 10 -O "$f" %s; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" %s`, path, src, src, shellJoin(args))
+	return inst.FetchAndRun(url, path, args)
 }
 
 // entryOptions say how a server is brought into the UMP rescue system.

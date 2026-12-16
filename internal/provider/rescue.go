@@ -195,6 +195,28 @@ type KeylessRescue interface {
 	RescueTakesNoKey(m Machine) bool
 }
 
+// IdentityRescue is implemented by providers whose rescue system is set
+// up with UMP's private key file (RescueOptions.Identity: Linode's,
+// through the Lish console), so that a caller that has no such file (a
+// program using the installation library) can refuse before it arms
+// one.
+type IdentityRescue interface {
+	// RescueNeedsIdentity reports whether EnableRescue needs
+	// RescueOptions.Identity for the machine.
+	RescueNeedsIdentity(m Machine) bool
+}
+
+// RescueHostKeyReporter is implemented by providers that report the host
+// keys of the rescue system when they arm it
+// (RescueInfo.HostKeyFingerprints: Hetzner Robot), so that a caller
+// knows before the arm whether it will have them to check the rescue
+// system's key against.
+type RescueHostKeyReporter interface {
+	// ReportsRescueHostKeys reports whether EnableRescue reports the
+	// host keys of the machine's rescue system.
+	ReportsRescueHostKeys(m Machine) bool
+}
+
 // Preflight is implemented by providers whose settings can stand in the
 // way of a rescue system or an installation, such as a firewall at the
 // provider. Preflight returns one warning per finding, none when nothing

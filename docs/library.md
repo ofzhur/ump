@@ -6,22 +6,28 @@ SPDX-License-Identifier: Apache-2.0
 
 # The Go library
 
-ump's provider layer and its profiles are a Go library as well, for
-programs other than the CLI, such as an inventory service or a
-Kubernetes controller:
+ump's provider layer, its profiles and its installation are a Go
+library as well, for programs other than the CLI, such as an inventory
+service or a Kubernetes controller:
 
 - `github.com/ofzhur/ump/pkg/provider` lists and controls the servers of
   provider accounts (most of this page);
 - `github.com/ofzhur/ump/pkg/profile` reads, checks and resolves the
   [OS profiles](profiles.md), and fetches the profiles a storage
-  publishes ([profiles](#profiles)).
+  publishes ([profiles](#profiles));
+- `github.com/ofzhur/ump/pkg/install` installs a server as `ump server
+  reinstall` does, in steps a program records and resumes ([the
+  installation](#the-installation)).
 
-Both are the code the CLI runs, not a copy: their names are aliases of
-ump's own, so a provider or a profile check fixed for the CLI is fixed
-for the library.
+The first two are the code the CLI runs, not a copy: their names are
+aliases of ump's own, so a provider or a profile check fixed for the CLI
+is fixed for the library. The installation shares with the CLI the
+commands it runs on the server and what their outcomes mean; it talks to
+the server over SSH itself, where the CLI runs OpenSSH.
 
 ```go
 import (
+	"github.com/ofzhur/ump/pkg/install"
 	"github.com/ofzhur/ump/pkg/profile"
 	"github.com/ofzhur/ump/pkg/provider"
 	_ "github.com/ofzhur/ump/pkg/provider/all" // registers the provider types
@@ -40,8 +46,9 @@ import (
 - **The capability interfaces** a provider implements, checked with type
   assertions: `Inventory`, `Describer`, `Renamer`, `ReverseDNS`,
   `Power`, `Rescue` and `HardwareReporter` (see
-  [below](#capabilities)), and the optional `KeyRemover`, `Preflight`
-  and `KeylessRescue` ([optional interfaces](#optional-interfaces)).
+  [below](#capabilities)), and the optional `KeyRemover`, `Preflight`,
+  `KeylessRescue` and `DiskBooter` ([optional
+  interfaces](#optional-interfaces)).
 - **Rescue host keys:** `RescueInfo.HostKeyFingerprints`,
   `CheckHostKey`, `HostKeyCallback` and `HostKeyAlgorithms`, which check
   the host key of a rescue system against the fingerprints its provider
@@ -58,13 +65,20 @@ import (
   `Profile.Resolve` makes with a `KeyResolver`, and `Storage`, which
   fetches the catalogue of published profiles, the named entries and a
   profile from a storage ([profiles](#profiles)).
+- **The installation** (`pkg/install`): the steps from the provider's
+  rescue system to the new system answering (`EnterProviderRescue`,
+  `LoadImage`, `WaitImage`, `RunInstaller`, `BootFromDisks`, `Reboot`,
+  `Verify`), a `Checkpoint` to record and resume from, the progress, and
+  the SSH transport they use (`Dial`) ([the
+  installation](#the-installation)).
 
-What the CLI does around the providers and the profiles is not in the
-library: the configuration file and its secret references, the home and
-its state, the listing cache, the profiles directory
-(`~/.config/ump/profiles/`), the private addresses ump gives out, the
-rescue image and the installation. The library reads no file, no home
-and no environment.
+What the CLI does around the providers, the profiles and the
+installation is not in the library: the configuration file and its
+secret references, the home and its state, the listing cache, the
+profiles directory (`~/.config/ump/profiles/`), the private addresses
+ump gives out, its locks, `~/.ssh/known_hosts`, its questions and the
+provisioning with Ansible. The library reads no file, no home and no
+environment.
 
 ## Building a provider
 
@@ -163,6 +177,7 @@ assertion finds it as well:
 | `KeyRemover` | `RemoveKey`: removes a key `EnableRescue` registered at the account ([keys at the provider](#keys-at-the-provider)) | `hetzner-robot`, `hetzner-cloud` |
 | `Preflight` | `Preflight`: a warning per setting at the provider that stands in the way of a rescue system or an installation, none when nothing does | `hetzner-robot` (its firewall lets no DNS answers in, so downloads in the rescue system fail), `pxe` |
 | `KeylessRescue` | `RescueTakesNoKey`: the machine's rescue system takes no SSH key, its password goes by mail, so say so before `EnableRescue` | `ovh` (a VPS) |
+| `DiskBooter` | `BootFromDisk`: the provider boots the machine with its own kernel unless told otherwise; this switches it to its disks, which takes a reboot through the provider (`Power.Reboot`), not one from inside the machine | `linode` |
 
 ### Actions the provider accepted
 
@@ -587,6 +602,330 @@ the password. A storage that asks for credentials gets them from the
 client: a `Transport` that sets the `Authorization` header on a clone
 of each request (with `SetBasicAuth`, or a token).
 
+## The installation
+
+`pkg/install` installs a server as `ump server reinstall` does ([how a
+reinstall runs](concepts.md#how-a-reinstall-runs)): the server goes into
+the provider's rescue system, from there into UMP's rescue system, the
+installer runs there with the specification, and the server reboots
+into the new system, which ump checks. It needs no OpenSSH, no
+configuration directory, no home and none of ump's state: it talks to
+the server over SSH itself ([the transport](#the-ssh-transport)), and
+the program gives it everything else.
+
+```go
+in := &install.Installation{
+	Provider: p,                         // the account's provider
+	Machine:  m,                         // as List returned it
+	Spec:     spec,                      // resolved (pkg/profile), with Hostname
+	Storage:  profile.DefaultStorage,    // what the server fetches from
+	Private:  nil,                       // no private network
+	Signers:  []ssh.Signer{key},         // the program's key
+	Keys:     []provider.PublicKey{ops}, // more keys for the rescue systems
+	Progress: func(step install.Step, line string) { log.Printf("%s: %s", step, line) },
+	Record:   save,                      // func(ctx, install.Checkpoint) error
+}
+cp, err := install.Start(in)               // checks; changes nothing
+warnings, err := install.Warnings(ctx, in) // show them with the question
+// ask: every disk of the server is erased
+err = install.Run(ctx, in, &cp)
+// cp.System: what came up; cp.HostKeys.System: its host key
+```
+
+### What the program does
+
+- **It asks.** The library asks no questions: the installation erases
+  every disk of the server, so a program asks for the confirmation (and
+  shows `Warnings`, what the provider says stands in the way, such as
+  Hetzner Robot's firewall) before `Run`. `Start` changes nothing and
+  refuses what this version does not cover, so a program calls it
+  before it asks. The library takes no lock either: one installation
+  per server at a time is the program's to keep.
+- **It records the checkpoint.** A step calls `Record` with the
+  `Checkpoint` right before each side effect (the arm of the rescue
+  system, the reset, the jump, the installer, the reboot) and when it is
+  done; when `Record` fails, the step stops before the side effect. After
+  a restart the program reads its record (`ParseCheckpoint`) and calls
+  `Run` with it, which resumes at the step it names.
+- **It gives the inputs.** `Spec` is the profile resolved with
+  `pkg/profile` ([profiles](#profiles)), with the hostname and, where the
+  program knows them, the disks and the uplink; the installation sends a
+  copy with `Storage` and `Private` (the server's addresses in its
+  private networks; none, and it gets none). The hostname must be a host
+  name (lower-case letters, digits and hyphens, with dots between
+  labels), and each private entry a network name, an IPv4 network and an
+  IPv4 address in it: the installer writes them into the new system's
+  files line by line, so `Check` refuses anything else. The
+  specification's administrator must take one of the `Signers`: the
+  program's `KeyResolver` returns the program's key for the reference
+  `ump`. `RescueImage` is the base URL of UMP's rescue image (`Storage` +
+  `/rescue` when empty) and `RescueVersion` pins its version
+  (`<RescueImage>/v/<version>`, and another version is refused). Both
+  URLs are http or https without a user, a password, a query or a
+  fragment (not even a bare `?` or `#`), and an error about one shows
+  its scheme, host and path at most, never a credential it held.
+  `RunningPort` is the SSH port of the system the server runs (22 when
+  zero); every system the installation boots answers on 22.
+- **The server must reach the storage.** The server fetches the entry
+  script, UMP's rescue image, the installer and the OS image from the
+  storage itself, not through the program. A server that cannot fetch
+  the entry script or the installer fails with `ErrFetch`; one that
+  cannot fetch UMP's rescue image or the OS image fails with `ErrFailed`,
+  whose message carries the script's last line. Up to the OS image's
+  manifest the disks are untouched (the image itself is fetched after
+  they were partitioned), but the server may be in the provider's
+  rescue system or in UMP's.
+- **It cleans up when it gives up.** A program that gives up before the
+  installer may have written the disks (at a step before
+  `run-installer`, or at `run-installer` with `started` false) disarms
+  the provider's rescue system where `cp.Rescue` is set (the provider's
+  way: `Rescue.DisableRescue`), since at some providers (OVHcloud's
+  dedicated servers) it stays the boot option until disarmed, and then
+  resets the server through the provider (`Power.Reboot`), which brings
+  back the system on its disks, after the jump on the direct way as
+  well. `BootFromDisks` takes no checkpoint of an earlier step. Once the
+  installer may have written the disks, the program finishes the
+  installation instead.
+- **It stops for a person where the library says so.** An error that
+  matches `ErrLookAtServer` says that the step cannot go on by itself
+  and that running it again would repeat a side effect that may have
+  happened (an arm that may have gone out, a server that still runs, or
+  runs again, the system it ran before after the reset). A program that
+  resumes by itself stops there and asks a person to look at the server;
+  once they have, `Restart` starts the step over. After any other error
+  the checkpoint is one `Run` resumes from, once the cause is gone.
+- **It removes the keys it does not want kept.** The provider's rescue
+  system is armed with the public halves of `Signers` first, which the
+  installation gets in with (a provider that takes one key, as
+  OVHcloud's dedicated servers do, takes the first), then with `Keys`;
+  keys the account did not have are registered there, and
+  `Checkpoint.Rescue.RegisteredKeys` names them, for `KeyRemover` once
+  the installation is over ([keys at the
+  provider](#keys-at-the-provider)).
+
+### The steps
+
+Each step is a function that takes the `Installation` and the
+`Checkpoint`, does its part and moves the checkpoint to the next step;
+`Run` calls them in turn from the checkpoint's step to `StepDone`, and
+stops at the first that fails, the checkpoint saying where.
+
+| Step | Function | What it does | Resumed after its record |
+|---|---|---|---|
+| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; a reset that may have gone out is not sent again |
+| `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again |
+| `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
+| `run-installer` | `RunInstaller` | runs the installer with the specification on its stdin | refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start |
+| `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
+| `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute) | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
+| `verify` | `Verify` | waits until the new system lets the administrator in, reads its name, its root device and `/etc/ump/install` | waits again; when the wait runs out and UMP's rescue system still answers, the checkpoint goes back to `reboot` |
+
+`Start` checks the installation and the way through the provider's
+rescue system (a rescue system that takes the keys, a reset, and a way
+to check the rescue system's host key), and returns the first
+checkpoint, at `enter-provider-rescue`; it asks the provider nothing.
+`FromRunningSystem` returns one at `load-image` instead, for the direct
+way: the server's running system lets the
+program in as root, or as a user whose `sudo` asks no password, and the
+program knows its host key (of any type: the one it recorded is asked
+for by its type); the jump starts there, without the provider's rescue
+system, and when it fails only the provider's console brings the server
+back. A running system that is FreeBSD, or whose user is not root and
+has no such `sudo`, is refused at `load-image` with nothing changed.
+
+The outcomes of the scripts are those of the CLI. The entry script ends
+with the jump, or stops before it: with status 3 when the machine has
+too little memory for the image (`ErrNoMemory`, nothing changed), and
+without a line of its own when the server could not fetch it
+(`ErrFetch`, with the last line the server wrote). The installer's status is 0 when it is done, 2 when it
+refused the specification or the machine (`ErrRefused`, nothing
+changed), 1 (or another after its own lines) when a step failed
+(`ErrFailed`, the disks may be written), and a connection that ended
+during it is `ErrConnectionLost`. After a failure the server stays in
+UMP's rescue system, and the step runs again once the cause is gone. A
+wait that runs out is `ErrWaited`, with what it last saw wrapped. Each
+try of a wait (a login and the short command after it) ends within
+half a minute, or by the wait's end when that comes first, so a server
+that lets the installation in and never answers does not hold a wait
+past it.
+
+### The checkpoint
+
+A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
+(no password, no private key):
+
+```json
+{"format":1,"server":"hetzner-robot/321","step":"load-image","way":"provider",
+ "address":"203.0.113.10","user":"root",
+ "host_keys":{"running":"ssh-ed25519 AAAA...","rescue":"ssh-ed25519 AAAA..."},
+ "rescue":{"host_key_fingerprints":[{"type":"ssh-ed25519","bits":256,"fingerprint":"c1:e4:08:...","hash":"md5"}],
+           "registered_keys":["c1:e4:08:..."],"was_up":true}}
+```
+
+- `format` is `CheckpointFormat`, and `server` the machine's `Ref`: a
+  step refuses the checkpoint of another server or another step
+  (`ErrCheckpoint`).
+- `step` is the step to run next (`done` at the end), and `started` says
+  that its side effect may have happened: the record was made right
+  before it. `phase` is where `enter-provider-rescue` stands (`arm`,
+  `reset`, `wait`).
+- `way` is `provider` or `direct`; `address` and `user` are where the
+  server answers and who logs in there, `image_version` the version of
+  UMP's rescue system.
+- `host_keys` are the host keys pinned on the way, in `authorized_keys`
+  form ([host keys on the way](#host-keys-on-the-way)); `rescue` is what
+  the provider said when it armed its rescue system; `disk_boot` says
+  that the reboot goes through the provider; `system` is what `Verify`
+  read: `name`, `root`, `admin` and the `facts` of `/etc/ump/install`.
+
+A step that resumes does not repeat a side effect that must not run
+twice when it cannot tell whether it happened: a reset that may have
+gone out is not sent again, nor an arm of the rescue system (at
+OVHcloud's instances the arm reboots the server). When the wait after
+the reset runs out and the server still runs its old system, when
+FreeBSD answers after the reset, or when the rescue system is found
+armed, the error matches `ErrLookAtServer`: a person looks at the
+server, and `Restart` then starts the step over (call it only when you
+know the side effect did not happen, or may run again).
+
+A step that resumes takes its side effect for done only on a definite
+answer: the system it ran on shows another host key, or answers
+nothing for `Waits.Down`; a login that failed for a moment is tried
+again. When the wait of the next step then still meets that system
+(`wait-image` the system the image was loaded from, `verify` UMP's
+rescue system), the side effect did not take: the step records the
+checkpoint back at the step before, so that a resume repeats it. At the
+end of `wait-image` the server is asked once more for a key of the type
+of that system's pinned key, so that a system with keys of several
+types is recognised also when the key pinned for it is not the one it
+shows first.
+
+### Host keys on the way
+
+Every login of the installation checks the server's host key:
+
+- **The provider's rescue system:** against the fingerprints the
+  provider reported (`HostKeyCallback` of the [host keys](#host-keys)).
+  Hetzner Cloud and OVHcloud report none: `RescueHostKey` checks the
+  key then, and trusting the first key is the program's choice. Without
+  either, `Start` refuses the way with `ErrNoHostKey` before anything is
+  armed. Should a provider that reports them report none for an arm,
+  the rescue system is disarmed again and the step fails with
+  `ErrNoHostKey`, also when the program gave a `RescueHostKey`, which is
+  not taken in their place: before the reset, or, at a provider that
+  reboots into its rescue system as it arms it, after that reboot.
+- **UMP's rescue system and the new system** make new host keys when
+  they first boot, and nothing reports them: `ImageHostKey` and
+  `SystemHostKey` check them where the program has a way, else the
+  first key that answers as expected (the version file, the
+  administrator's login) is taken. Either way it is pinned in the
+  checkpoint for the rest of the installation.
+- The running system's key is read before the reset, and a key of a
+  system that should be gone (the running system, the provider's rescue
+  system, UMP's once the new system is awaited) is refused: a server
+  that still shows one has not changed yet, and the step waits on. Any
+  key the provider reported for its rescue system counts as that
+  system's.
+- **Key types:** a server has host keys of several types (OpenSSH makes
+  RSA, ECDSA and Ed25519 ones) and shows the one the client asks for
+  first. A pinned key is asked for by its type, so the server shows
+  that one; where nothing is pinned yet, Ed25519 is asked for first, so
+  that a system shows the same key each time. The provider's rescue
+  system is asked for the types the provider reported.
+
+### Progress
+
+`Progress` gets the installation's own messages and the `==> ` lines of
+the entry script and the installer, with the step (`run-installer: ==>
+partitioning /dev/nvme0n1`); `Output` gets everything the two scripts
+write, as it comes. Neither gets a password or a private key. The
+library keeps no more of what a server writes than it needs: a line is
+read up to 64 KiB, and goes to `Progress` or into an error up to 1 KiB;
+what a server says of itself is kept short in the checkpoint as well
+(a version of 64 characters at most, the new system's name and root
+device up to 256, 64 of its facts).
+
+### The SSH transport
+
+The steps log in with `Dial`, on `golang.org/x/crypto/ssh`, and never
+run an ssh program, so the library works where there is none (a
+container image without OpenSSH). A program can use it for its own
+logins:
+
+```go
+c, err := install.Dial(ctx, install.Target{
+	Address:         "203.0.113.10",   // port 22 unless given
+	User:            "root",
+	Signers:         []ssh.Signer{key},
+	Password:        password,         // tried after the keys
+	HostKeyCallback: ssh.FixedHostKey(known),
+})
+status, err := c.Run(ctx, "uname -a", nil, os.Stdout, os.Stderr)
+```
+
+- **Logins:** the keys first, then the password, and keyboard-interactive
+  answered with the password. The password is never logged nor put into
+  an error. A login the server refused matches `ErrAuth`, and says which
+  ways were tried.
+- **Host keys:** `HostKeyCallback` is required; its error comes back
+  wrapped (`errors.Is` finds it). `Client.HostKey` is the key the
+  server showed.
+- **Commands:** `Run` takes the command's stdin (nil: none) and its
+  stdout and stderr, and returns its exit status; a status other than 0
+  is no error, and a command a signal ended has 128 plus its number.
+  When the connection ends before the status came (a kexec, a reboot, a
+  network failure), `Run` returns `ErrConnectionLost` and -1, so a lost
+  connection is told apart from a command that failed with 255. A
+  server that is up and refuses the session or the command (`sshd`'s
+  `MaxSessions`, a refused exec request) gives a plain error and -1, not
+  `ErrConnectionLost`: the command did not run, and the error does not
+  repeat it. When
+  the context ends first, `Run` returns its error: a command that runs
+  is left, its session closed; while the server has not yet opened the
+  session or started the command, the connection is closed, since
+  nothing else ends that wait. `Output` keeps `MaxOutput` (64 KiB) of
+  stdout and leaves a command that writes more, with
+  `ErrOutputTooLong`.
+- **Keepalives:** a request every 5 seconds (`KeepAlive`), and one left
+  unanswered for three of them ends the connection, as the CLI's
+  OpenSSH does with `ServerAliveInterval=5` and `ServerAliveCountMax=3`:
+  a kexec that cuts the connection without a word is noticed in
+  seconds. `Timeout` bounds the connection and the login (10 seconds),
+  `Dial` makes the TCP connection. When the timeout or the context
+  ends the login, the connection is closed, so it ends also on a
+  connection that takes no deadline (the channel of a jump host's
+  `x/crypto/ssh` client).
+
+`ump`'s own commands still run OpenSSH, so that your `~/.ssh/config`,
+`ProxyJump` and agent keep working there.
+
+### Not covered yet
+
+This version refuses, with an error that matches `ErrNotCovered`:
+
+- FreeBSD, which installs in two steps through the UMP FreeBSD rescue
+  system the first step writes to the disks;
+- keep-data (`KeepData`, or a layout named `keep-data`);
+- unattended installations, which a machine runs by itself at its next
+  boot (`Unattended`);
+- a server whose way in is the provider's stock installation, which
+  erases it first: one with no rescue system, or one that takes no key,
+  at a provider that can reinstall (Vultr, an OVHcloud VPS);
+- a rescue system set up with a private key file: Linode's, through the
+  Lish console;
+- a network boot of UMP's rescue system (PXE);
+- a machine behind a jump host, unless `Dial` reaches it.
+
+`ump server reinstall` does all of these. `Start` refuses them before
+anything is done, as it refuses a provider with no rescue system or no
+reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
+neither, and goes from a running system that lets the installation in.
+The installer's dry run, an
+installation that stays in the rescue system (`--no-reboot`), the check
+of the OS's architecture against the storage before anything is done
+and the provisioning afterwards are the CLI's as well; the installer
+still checks the architecture before it touches a disk.
+
 ## Errors
 
 - **`*APIError`** is a provider API's refusal or failure: `Provider`,
@@ -614,6 +953,15 @@ of each request (with `SetBasicAuth`, or a token).
   `Storage`: the storage has no such file, or its answer is larger
   than `MaxFileSize`. They are wrapped; test with `errors.Is`. See
   [published profiles](#published-profiles).
+- **`ErrNotCovered`**, **`ErrWaited`**, **`ErrNoMemory`**,
+  **`ErrFetch`**, **`ErrRefused`**, **`ErrFailed`**,
+  **`ErrStillRunning`**, **`ErrNoHostKey`**, **`ErrLookAtServer`** and
+  **`ErrCheckpoint`** (`pkg/install`) come from the installation's
+  steps, and
+  **`ErrConnectionLost`**, **`ErrAuth`** and **`ErrOutputTooLong`** from
+  its transport as well.
+  They are wrapped; test with `errors.Is`. See [the
+  installation](#the-installation).
 - A machine whose `ID` the provider cannot read (not a number where the
   provider numbers its servers) is refused before any request, with a
   plain error.
@@ -624,5 +972,8 @@ The library is versioned with ump: the module's release tags are its
 versions, and there is no separate promise for it. ump is not at 1.0
 yet, so a release can change these names, and the profile format with
 them; its release notes say how. Pin a version in `go.mod` and update
-deliberately. What `pkg/provider` and `pkg/profile` do not export is not
-part of the library, even where ump's own packages have it.
+deliberately. What `pkg/provider`, `pkg/profile` and `pkg/install` do
+not export is not part of the library, even where ump's own packages
+have it. A checkpoint carries its `format`: a version that changes it
+says so in its release notes, and reads the formats before it or
+refuses them with `ErrCheckpoint`.

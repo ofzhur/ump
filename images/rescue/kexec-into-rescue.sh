@@ -56,9 +56,11 @@ fi
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 
 # /var/tmp, not /tmp: on systems with /tmp in RAM (Ubuntu since 25.04) the
-# download would hold 100 MB of memory that the kexec needs
-dir="/var/tmp/ump-rescue-$arch"
-mkdir -p "$dir"
+# download would hold 100 MB of memory that the kexec needs. A new
+# directory of root's alone each time, not a fixed name: another user of
+# this system could make that directory first and swap the kernel or the
+# initramfs after the checksums were checked.
+dir="$(mktemp -d /var/tmp/ump-rescue.XXXXXX)" || { echo "cannot make a directory in /var/tmp for the download" >&2; exit 1; }
 fetch() { # fetch URL FILE: download, and say what went wrong when it did not
 	if command -v curl >/dev/null; then
 		curl -fsSL -o "$2" "$1" && return 0

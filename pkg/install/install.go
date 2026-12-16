@@ -1,0 +1,959 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+// Package install is ump's installation as a Go library: it puts an
+// operating system on a server's disks the way `ump server reinstall`
+// does, for programs other than the ump CLI (a Kubernetes controller that
+// installs servers), without OpenSSH, a configuration directory, a home
+// or ump's state.
+//
+// The installation runs in steps, each an exported function that takes
+// the Installation (what the caller gives: the provider and the machine,
+// the resolved specification, the storage, the keys) and a Checkpoint
+// (where it stands). A step records the checkpoint through the
+// Installation's Record before each side effect, so that a program that
+// restarts resumes from the record:
+//
+//	in := &install.Installation{Provider: p, Machine: m, Spec: spec, Signers: []ssh.Signer{key}, Record: save}
+//	cp, err := install.Start(in)        // checks what this version covers, the provider's way included
+//	err = install.Run(ctx, in, &cp)     // EnterProviderRescue ... Verify
+//
+// The library asks no questions: a program asks for the confirmation
+// before Run (Start changes nothing), because the installation erases
+// every disk of the server. The server fetches the rescue image, the
+// installer and the OS image from the storage itself, so it must reach
+// the storage. See docs/library.md.
+package install
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
+
+	iinst "github.com/ofzhur/ump/internal/install"
+	iprof "github.com/ofzhur/ump/internal/profile"
+	iprov "github.com/ofzhur/ump/internal/provider"
+	"github.com/ofzhur/ump/pkg/profile"
+	"github.com/ofzhur/ump/pkg/provider"
+)
+
+// Installation is what the caller gives an installation: the server, the
+// specification, where the server fetches from, the keys, and how to
+// report and record. The steps do not change it.
+type Installation struct {
+	// Provider is the account of the server's provider, and Machine the
+	// server as the provider listed it. The way through the provider's
+	// rescue system needs provider.Rescue and provider.Power.
+	Provider provider.Provider
+	Machine  provider.Machine
+
+	// Spec is the resolved specification (profile.Profile.Resolve) with
+	// the machine's part filled in: Hostname, and Disks and
+	// Network.Uplink where the caller knows them. The installation
+	// sends a copy with Storage set to the Installation's Storage and
+	// the private networks set to Private.
+	Spec *profile.Spec
+	// Storage is the base URL the server fetches the installer and the
+	// OS image from; profile.DefaultStorage when empty. It takes no user
+	// or password.
+	Storage string
+	// RescueImage is the base URL of UMP's rescue image, which holds
+	// kexec-into-rescue.sh; Storage + "/rescue" when empty.
+	RescueImage string
+	// RescueVersion pins the version of UMP's rescue image: the server
+	// loads RescueImage + "/v/" + RescueVersion, and WaitImage refuses a
+	// rescue system of another version. Empty: the current one.
+	RescueVersion string
+	// Private are the server's addresses in its private networks, in
+	// order (profile.PrivateSpec); none, and the new system has no
+	// private network.
+	Private []profile.PrivateSpec
+
+	// Signers are the private keys the installation logs in with: to
+	// the provider's rescue system, to UMP's and to the new system, as
+	// root and then as the specification's administrator, whose keys
+	// must hold one of them. Required.
+	Signers []ssh.Signer
+	// Keys are more public keys that open the rescue systems on the way
+	// for root: the provider's rescue system is armed with the public
+	// halves of Signers first, which the installation gets in with (a
+	// provider that takes one key takes the first), then with Keys, and
+	// UMP's takes them over. Keys the provider does not have yet are
+	// registered at the account (Checkpoint.Rescue.RegisteredKeys names
+	// them).
+	Keys []provider.PublicKey
+
+	// RescueHostKey checks the host key of the provider's rescue system
+	// where the provider reports none (Hetzner Cloud, OVHcloud): without
+	// it such a provider's way is refused before anything is armed
+	// (ErrNoHostKey). Where the provider reports them (Hetzner Robot),
+	// they are checked (provider.HostKeyCallback) and RescueHostKey is
+	// never asked: an arm for which such a provider reports none is
+	// disarmed again, and the step fails with ErrNoHostKey.
+	RescueHostKey ssh.HostKeyCallback
+	// ImageHostKey checks the host key of UMP's rescue system, and
+	// SystemHostKey that of the new system. Both make new keys at their
+	// first boot and nothing reports them before, so without a callback
+	// the first key that answers is taken and pinned for the rest of the
+	// installation (Checkpoint.HostKeys). A key of a system that should
+	// be gone (the running system, the provider's rescue system, UMP's
+	// once the new system is awaited) is refused either way.
+	ImageHostKey  ssh.HostKeyCallback
+	SystemHostKey ssh.HostKeyCallback
+
+	// KeepData and Unattended ask for what this version does not cover:
+	// an installation that keeps the old system's data (`ump server
+	// reinstall --keep-data`) and one the machine runs by itself at its
+	// next boot (`--unattended`). Start refuses either with
+	// ErrNotCovered.
+	KeepData   bool
+	Unattended bool
+
+	// Progress, when set, receives what the installation does: ump's
+	// own messages and the "==> " lines of the entry script and the
+	// installer, one line each, with the step.
+	Progress func(step Step, line string)
+	// Output, when set, receives everything the entry script and the
+	// installer write, as it comes.
+	Output io.Writer
+	// Record, when set, records the checkpoint: a step calls it right
+	// before each side effect, and when it is done. When it fails, the
+	// step stops before the side effect and returns its error.
+	Record func(ctx context.Context, cp Checkpoint) error
+
+	// Dial opens the TCP connections to the server; nil is a
+	// net.Dialer.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// RunningPort is the SSH port of the system the server runs before
+	// the installation; 22 when zero. It is dialled for that system
+	// alone: the running system on the direct way, and its host key read
+	// before the reset on the provider's way. The provider's rescue
+	// system, UMP's and the new system answer on 22.
+	RunningPort int
+	// Waits are how long the steps wait; zero values are the defaults.
+	Waits Waits
+}
+
+// Waits are how long the steps wait for the server.
+type Waits struct {
+	// Rescue is how long the provider's rescue system has to let the
+	// installation in after the reset; 15 minutes.
+	Rescue time.Duration
+	// Down is how long a system that answered before a reset may take to
+	// stop answering; 90 seconds. The host key tells the systems apart
+	// as well, so the wait goes on after it. A step that resumes after
+	// its record tries as long to reach the system its side effect may
+	// have ended before it takes that system for gone.
+	Down time.Duration
+	// Image is how long UMP's rescue system has to answer after the
+	// jump; 15 minutes.
+	Image time.Duration
+	// System is how long the new system has to let its administrator in
+	// after the reboot; 15 minutes.
+	System time.Duration
+	// Poll is the pause between two tries; 2 seconds.
+	Poll time.Duration
+}
+
+func (w Waits) withDefaults() Waits {
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&w.Rescue, 15*time.Minute)
+	def(&w.Down, 90*time.Second)
+	def(&w.Image, 15*time.Minute)
+	def(&w.System, 15*time.Minute)
+	def(&w.Poll, 2*time.Second)
+	return w
+}
+
+var (
+	// ErrNotCovered is matched by the error of an installation this
+	// version of the library does not cover: FreeBSD (installed in two
+	// steps), keep-data, unattended installations, a provider whose
+	// stock installation is the only way in, a network boot (PXE), a
+	// rescue system set up with a private key file (Linode's, through
+	// the Lish console).
+	ErrNotCovered = errors.New("not covered by this version of the installation library")
+	// ErrWaited is matched by the error of a step whose wait ran out:
+	// what it waited for did not come.
+	ErrWaited = errors.New("waited in vain")
+	// ErrNoMemory is matched when the server has too little memory for
+	// UMP's rescue image: the entry script stopped before the jump, and
+	// nothing was changed there.
+	ErrNoMemory = errors.New("too little memory for the rescue image")
+	// ErrFetch is matched when the server could not fetch from the
+	// storage (the entry script, the installer): it must reach the
+	// storage. Nothing was changed there.
+	ErrFetch = errors.New("the server could not fetch from the storage")
+	// ErrRefused is matched when the installer refused the
+	// specification or the machine (its exit status 2): nothing was
+	// changed, the server stays in UMP's rescue system.
+	ErrRefused = errors.New("the installer refused")
+	// ErrFailed is matched when a script on the server failed: the entry
+	// script (also when it could not fetch UMP's rescue image), or a step
+	// of the installer (also when it could not fetch the OS image; the
+	// disks may be written; the server stays in UMP's rescue system). The
+	// error carries the script's last line, where it wrote one.
+	ErrFailed = errors.New("failed on the server")
+	// ErrStillRunning is matched when RunInstaller resumes and finds an
+	// installer still running in UMP's rescue system.
+	ErrStillRunning = errors.New("an installer is still running")
+	// ErrNoHostKey is matched when the provider reports no host keys for
+	// its rescue system and the Installation has no RescueHostKey: Start
+	// refuses such a provider's way before anything is armed. It is
+	// matched too when a provider that reports them reported none for an
+	// arm: the rescue system is disarmed again.
+	ErrNoHostKey = errors.New("no way to check the rescue system's host key")
+	// ErrLookAtServer is matched when a step finds the server where it
+	// cannot go on by itself, and running the step again would repeat a
+	// side effect that may have happened: the arm of an earlier run may
+	// have gone out, or the server still runs, or runs again, the system
+	// it ran before after the reset. A person looks at the server (at its
+	// provider, its console); then the program starts the step over
+	// (Checkpoint.Restart). Retrying without the restart fails the same
+	// way.
+	ErrLookAtServer = errors.New("a person must look at the server, then start the step over (Checkpoint.Restart)")
+)
+
+// Check checks an installation before anything is done: what it needs,
+// and what this version does not cover (ErrNotCovered) of the
+// specification and the machine. It does not judge the way through the
+// provider's rescue system, which FromRunningSystem does not need:
+// Start does. It asks no provider and connects to nothing.
+func (in *Installation) Check() error {
+	m := in.Machine
+	spec := in.Spec
+	switch {
+	case in.Provider == nil:
+		return errors.New("install: no provider")
+	case m.ID == "":
+		return errors.New("install: no machine")
+	case m.IPv4 == "" && m.IPv6 == "":
+		return fmt.Errorf("install: %s has no public address", m.Ref())
+	case m.IPv4 == "" && net.ParseIP(m.IPv6) == nil:
+		return fmt.Errorf("install: %s has no IPv4 and its IPv6 %s is no single address to reach it at", m.Ref(), m.IPv6)
+	case spec == nil:
+		return errors.New("install: no specification")
+	case spec.OS == "":
+		return errors.New("install: the specification names no OS")
+	case spec.Hostname == "":
+		return errors.New("install: the specification has no hostname")
+	case len(in.Signers) == 0:
+		return errors.New("install: no key to log in with (Signers)")
+	}
+	// the installer writes the hostname and the private addresses line by
+	// line into the new system's files, and checks neither
+	if err := iprov.CheckHostname(spec.Hostname); err != nil {
+		return fmt.Errorf("install: the specification's hostname: %v", err)
+	}
+	if err := checkPrivate(in.Private); err != nil {
+		return err
+	}
+	if profile.Family(spec.OS) == "freebsd" || spec.Layout != nil && spec.Layout.IsZFS() {
+		return fmt.Errorf("%w: FreeBSD (%s) installs in two steps, through the UMP FreeBSD rescue system the first step writes to the disks; ump server reinstall does that", ErrNotCovered, spec.OS)
+	}
+	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
+		return fmt.Errorf("%w: keep-data, an installation that keeps the old system's data; ump server reinstall --keep-data does that", ErrNotCovered)
+	}
+	if in.Unattended {
+		return fmt.Errorf("%w: an unattended installation, which the machine runs by itself at its next boot; ump server reinstall --unattended does that", ErrNotCovered)
+	}
+	if m.Jump != "" && in.Dial == nil {
+		return fmt.Errorf("%w: %s is reached through the jump host %s; give a Dial that reaches it", ErrNotCovered, m.Ref(), m.Jump)
+	}
+	if _, err := storageURL(in.Storage); err != nil {
+		return err
+	}
+	if in.RescueImage != "" {
+		if _, err := storageURL(in.RescueImage); err != nil {
+			return fmt.Errorf("rescue image: %w", err)
+		}
+	}
+	if in.RescueVersion != "" && !versionName(in.RescueVersion) {
+		return fmt.Errorf("install: rescue image version %q: letters, digits, dots, hyphens and underscores only", in.RescueVersion)
+	}
+	admin := spec.Admin()
+	if admin == "" {
+		return errors.New("install: the specification has no administrator (a user with sudo, or root) to log in as afterwards")
+	}
+	if !in.opensAdmin(admin) {
+		return fmt.Errorf("install: the administrator %s of the specification has none of the installation's keys (Signers), so the new system could not be checked", admin)
+	}
+	if _, err := in.spec(); err != nil {
+		return err
+	}
+	for _, k := range in.Keys {
+		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.Data)); err != nil {
+			return fmt.Errorf("install: key %q: %v", k.Name, err)
+		}
+	}
+	return nil
+}
+
+// versionName says whether s can be a version in a URL path.
+func versionName(s string) bool {
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return s != "" && s != "." && s != ".."
+}
+
+// checkPrivate checks the server's addresses in its private networks: a
+// network name, an IPv4 network, and an IPv4 address in it.
+func checkPrivate(private []profile.PrivateSpec) error {
+	for i, p := range private {
+		if !iprof.IsNetworkName(p.Network) {
+			return fmt.Errorf("install: private network %d: %q is no network name (lower-case letters, digits, '.', '_' and '-')", i+1, p.Network)
+		}
+		prefix, err := netip.ParsePrefix(p.CIDR)
+		if err != nil || !prefix.Addr().Is4() {
+			return fmt.Errorf("install: private network %s: cidr %q is no IPv4 network like 10.0.0.0/24", p.Network, p.CIDR)
+		}
+		addr, err := netip.ParseAddr(p.Address)
+		if err != nil || !addr.Is4() || !prefix.Contains(addr) {
+			return fmt.Errorf("install: private network %s: address %q is no IPv4 address in %s", p.Network, p.Address, prefix)
+		}
+	}
+	return nil
+}
+
+// storageURL checks a base URL: http or https, a host, and no user,
+// password, query or fragment (not even a bare '?' or '#', which would
+// turn what is appended into one); it returns it without a trailing
+// slash. Its errors show the scheme, the host and the path at most, so
+// that a credential in the URL never reaches one.
+func storageURL(s string) (string, error) {
+	if s == "" {
+		s = profile.DefaultStorage
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", errors.New("install: the storage URL cannot be read")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		// what is read as the scheme may be a user's name (user:password@host
+		// without a scheme): the error names no part of the URL
+		return "", errors.New("install: the storage URL is no http or https URL")
+	}
+	shown := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}).String()
+	switch {
+	case u.User != nil:
+		return "", fmt.Errorf("install: storage URL %s: it holds a user or a password; the server fetches without credentials", shown)
+	case u.Host == "":
+		return "", fmt.Errorf("install: storage URL %s: http or https with a host", shown)
+	case strings.ContainsAny(s, "?#"):
+		return "", fmt.Errorf("install: storage URL %s: no query or fragment", shown)
+	}
+	return strings.TrimRight(s, "/"), nil
+}
+
+// opensAdmin says whether a key of the specification's administrator
+// is one of the signers'.
+func (in *Installation) opensAdmin(admin string) bool {
+	for _, u := range in.Spec.Users {
+		if u.Name != admin {
+			continue
+		}
+		for _, line := range u.Keys {
+			k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+			if err != nil {
+				continue
+			}
+			for _, s := range in.Signers {
+				if bytes.Equal(k.Marshal(), s.PublicKey().Marshal()) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// spec is the specification the installer gets: a copy with the
+// storage and the private networks.
+func (in *Installation) spec() (*profile.Spec, error) {
+	storage, err := storageURL(in.Storage)
+	if err != nil {
+		return nil, err
+	}
+	s := *in.Spec
+	s.Storage = storage
+	s.Network.Private, s.Network.PrivateNetworks = nil, nil
+	if len(in.Private) > 0 {
+		s.Network.PrivateNetworks = append([]profile.PrivateSpec(nil), in.Private...)
+		first := s.Network.PrivateNetworks[0]
+		s.Network.Private = &first
+	}
+	if err := s.ValidateUplink(); err != nil {
+		return nil, fmt.Errorf("install: %w", err)
+	}
+	return &s, nil
+}
+
+// imageURLs are where the server fetches the entry script and UMP's
+// rescue image from.
+func (in *Installation) imageURLs() (script, image string) {
+	base := strings.TrimRight(in.RescueImage, "/")
+	if base == "" {
+		storage, _ := storageURL(in.Storage)
+		base = storage + "/rescue"
+	}
+	image = base
+	if in.RescueVersion != "" {
+		image = base + "/v/" + in.RescueVersion
+	}
+	return base + "/kexec-into-rescue.sh", image
+}
+
+// keys are the public keys for the rescue systems: the signers' public
+// halves first, which the installation gets in with, as the CLI puts
+// UMP's own key first (a provider that takes one key, OVHcloud's
+// dedicated servers, takes the first), then Keys, each once. A signer's
+// key that is among Keys keeps the name Keys gives it.
+func (in *Installation) keys() []provider.PublicKey {
+	given := map[string]int{}
+	for i, k := range in.Keys {
+		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.Data)); err == nil {
+			if _, ok := given[string(pk.Marshal())]; !ok {
+				given[string(pk.Marshal())] = i
+			}
+		}
+	}
+	var keys []provider.PublicKey
+	have := map[string]bool{}
+	used := map[int]bool{}
+	for _, s := range in.Signers {
+		pk := s.PublicKey()
+		if have[string(pk.Marshal())] {
+			continue
+		}
+		have[string(pk.Marshal())] = true
+		if i, ok := given[string(pk.Marshal())]; ok {
+			keys = append(keys, in.Keys[i])
+			used[i] = true
+			continue
+		}
+		fp := ssh.FingerprintLegacyMD5(pk)
+		sum := md5.Sum(pk.Marshal())
+		keys = append(keys, provider.PublicKey{Name: "ump-install-" + hex.EncodeToString(sum[:4]), Data: hostKeyLine(pk), Fingerprint: fp})
+	}
+	for i, k := range in.Keys {
+		if used[i] {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// address is where the server answers before the installation, as ump
+// reaches it: its IPv4, else its IPv6.
+func (in *Installation) address() string {
+	if in.Machine.IPv4 != "" {
+		return in.Machine.IPv4
+	}
+	return in.Machine.IPv6
+}
+
+// sshPort is the SSH port of every system the installation boots: the
+// provider's rescue system, UMP's and the new system.
+const sshPort = 22
+
+// runningPort is the SSH port of the system the server runs before the
+// installation: RunningPort, 22 when zero.
+func (in *Installation) runningPort() int {
+	if in.RunningPort != 0 {
+		return in.RunningPort
+	}
+	return sshPort
+}
+
+// loadPort is the SSH port of the system LoadImage loads the image from:
+// the running system's on the direct way, else the provider's rescue
+// system's.
+func (in *Installation) loadPort(cp *Checkpoint) int {
+	if cp.Way == WayDirect {
+		return in.runningPort()
+	}
+	return sshPort
+}
+
+// hostPort is addr with the port.
+func hostPort(addr string, port int) string {
+	return net.JoinHostPort(addr, strconv.Itoa(port))
+}
+
+// say reports a message of the installation's own.
+func (in *Installation) say(step Step, format string, args ...any) {
+	if in.Progress != nil {
+		in.Progress(step, fmt.Sprintf(format, args...))
+	}
+}
+
+// record records the checkpoint.
+func (in *Installation) record(ctx context.Context, cp *Checkpoint) error {
+	if in.Record == nil {
+		return nil
+	}
+	if err := in.Record(ctx, *cp); err != nil {
+		return fmt.Errorf("recording the checkpoint: %w", err)
+	}
+	return nil
+}
+
+// dial logs in to the server at addr and port as user with the signers,
+// asking for a host key of the algorithms given, else in the order of
+// hostKeyPreference.
+func (in *Installation) dial(ctx context.Context, addr string, port int, user string, check ssh.HostKeyCallback, algorithms []string) (*Client, error) {
+	if len(algorithms) == 0 {
+		algorithms = hostKeyPreference
+	}
+	return Dial(ctx, Target{
+		Address:           hostPort(addr, port),
+		User:              user,
+		Signers:           in.Signers,
+		HostKeyCallback:   check,
+		HostKeyAlgorithms: algorithms,
+		Dial:              in.Dial,
+	})
+}
+
+// answers reports whether the port of addr takes a connection.
+func (in *Installation) answers(ctx context.Context, addr string, port int) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	dial := in.Dial
+	if dial == nil {
+		var d net.Dialer
+		dial = d.DialContext
+	}
+	conn, err := dial(ctx, "tcp", hostPort(addr, port))
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// dialPinned logs in to the server at addr and port as user, with the
+// host key pinned at line and asked for by its type.
+func (in *Installation) dialPinned(ctx context.Context, addr string, port int, user, line string) (*Client, error) {
+	return in.dial(ctx, addr, port, user, pinned(line), algorithmsFor(line))
+}
+
+// hostKeyPreference is the order of the host key algorithms the
+// installation asks a server for where it pins no key: Ed25519 first,
+// in the order provider.HostKeyAlgorithms gives them, so that a system
+// with keys of several types shows the same key each time
+// (x/crypto/ssh's own order puts ECDSA and RSA first). The insecure
+// ones come last, as x/crypto/ssh offers them too.
+var hostKeyPreference = []string{
+	ssh.KeyAlgoED25519,
+	ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+	ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256,
+	ssh.KeyAlgoRSA, ssh.InsecureKeyAlgoDSA,
+}
+
+// algorithmsFor are the host key algorithms that ask a server for a
+// key of the type of the key at line: the server shows the pinned key,
+// not another of its keys. nil when the line is no key.
+func algorithmsFor(line string) []string {
+	key, err := parseHostKey(line)
+	if err != nil {
+		return nil
+	}
+	if key.Type() == ssh.KeyAlgoRSA {
+		return []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	}
+	return []string{key.Type()}
+}
+
+// errScanned ends the handshake of scanHostKey once the key is seen.
+var errScanned = errors.New("host key read")
+
+// scanHostKey reads the host key the server at addr and port shows,
+// without logging in, asking for the algorithms given in their order;
+// nil when nothing answers.
+func (in *Installation) scanHostKey(ctx context.Context, addr string, port int, algorithms []string) ssh.PublicKey {
+	var key ssh.PublicKey
+	_, err := Dial(ctx, Target{
+		Address: hostPort(addr, port),
+		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
+			key = k
+			return errScanned
+		},
+		HostKeyAlgorithms: algorithms,
+		Timeout:           5 * time.Second,
+		Dial:              in.Dial,
+	})
+	if !errors.Is(err, errScanned) {
+		return nil
+	}
+	return key
+}
+
+// errOtherHostKey is the error of a pinned host key check that saw
+// another key: the system the key was pinned for does not answer there.
+var errOtherHostKey = errors.New("the server shows another host key than the one pinned")
+
+// pinned is a host key callback that accepts only the key line; another
+// key is errOtherHostKey.
+func pinned(line string) ssh.HostKeyCallback {
+	key, err := parseHostKey(line)
+	if err != nil {
+		return func(string, net.Addr, ssh.PublicKey) error {
+			return fmt.Errorf("%w: the pinned host key cannot be read", ErrCheckpoint)
+		}
+	}
+	want := key.Marshal()
+	return func(_ string, _ net.Addr, k ssh.PublicKey) error {
+		if !bytes.Equal(k.Marshal(), want) {
+			return fmt.Errorf("%w (%s %s, pinned %s)", errOtherHostKey, k.Type(), ssh.FingerprintSHA256(k), ssh.FingerprintSHA256(key))
+		}
+		return nil
+	}
+}
+
+// errGoneSystem is the error of a host key that belongs to a system that
+// should be gone.
+type errGoneSystem struct{ system, key string }
+
+func (e *errGoneSystem) Error() string {
+	return fmt.Sprintf("the server shows the host key of %s (%s), which should be gone", e.system, e.key)
+}
+
+// refusing wraps a host key check so that it refuses the keys of the
+// systems named (by their key lines), and any key the provider reported
+// for its rescue system (rescue: Checkpoint.Rescue), before it asks
+// check; a nil check accepts every other key.
+func refusing(keys map[string]string, rescue *Rescue, check ssh.HostKeyCallback) ssh.HostKeyCallback {
+	gone := map[string]string{}
+	for system, line := range keys {
+		if k, err := parseHostKey(line); err == nil {
+			gone[string(k.Marshal())] = system
+		}
+	}
+	var reported []provider.HostKeyFingerprint
+	if rescue != nil {
+		reported = rescue.HostKeyFingerprints
+	}
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		if system, ok := gone[string(key.Marshal())]; ok {
+			return &errGoneSystem{system: system, key: ssh.FingerprintSHA256(key)}
+		}
+		if len(reported) > 0 && iprov.CheckHostKey(reported, key) == nil {
+			return &errGoneSystem{system: sysRescue, key: ssh.FingerprintSHA256(key)}
+		}
+		if check == nil {
+			return nil
+		}
+		return check(hostname, remote, key)
+	}
+}
+
+// The bounds of what the installation keeps of a script's output: a
+// server that writes without end costs it no more memory than this.
+const (
+	// maxLine is how much of a line is read; the rest of a longer line
+	// is dropped up to its end.
+	maxLine = 64 << 10
+	// maxShown is how much of a line goes to Progress and into an
+	// error.
+	maxShown = 1 << 10
+)
+
+// lineWriter passes what is written to it on line by line: to out as it
+// comes, each "==> " line to progress, and keeps the last lines that are
+// not progress, for an error. It keeps no more of the output than that:
+// whether a line held the jump's marker (marker), a "==> " line
+// (progressed) or an error of the installer ("install.sh:", installer).
+type lineWriter struct {
+	out      io.Writer
+	progress func(string)
+	// mu: the command's stdout and stderr are written at the same time
+	mu      sync.Mutex
+	partial []byte
+	tail    []string
+	// what the lines held
+	marker, progressed, installer bool
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.out != nil {
+		w.out.Write(p)
+	}
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			w.add(p)
+			break
+		}
+		w.add(p[:i])
+		w.line(string(w.partial))
+		w.partial = w.partial[:0]
+		p = p[i+1:]
+	}
+	return n, nil
+}
+
+// add adds b to the line, up to maxLine; the rest is dropped.
+func (w *lineWriter) add(b []byte) {
+	if room := maxLine - len(w.partial); len(b) > room {
+		b = b[:room]
+	}
+	w.partial = append(w.partial, b...)
+}
+
+func (w *lineWriter) line(l string) {
+	l = strings.TrimRight(l, "\r")
+	w.marker = w.marker || strings.Contains(l, iinst.BootMarker)
+	w.progressed = w.progressed || strings.Contains(l, "==> ")
+	w.installer = w.installer || strings.Contains(l, "install.sh:")
+	l = clip(l, maxShown)
+	if strings.HasPrefix(l, "==> ") {
+		if w.progress != nil {
+			w.progress(l)
+		}
+		return
+	}
+	if strings.TrimSpace(l) == "" {
+		return
+	}
+	w.tail = append(w.tail, l)
+	if len(w.tail) > 3 {
+		w.tail = w.tail[1:]
+	}
+}
+
+// flush passes on a last line without a newline.
+func (w *lineWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.partial) > 0 {
+		w.line(string(w.partial))
+		w.partial = nil
+	}
+}
+
+// entry is what came of the entry script, from its lines and its exit
+// status (internal/install.Entry).
+func (w *lineWriter) entry(status int) iinst.EntryResult {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return iinst.EntryOutcome(w.marker, w.progressed, status)
+}
+
+// installerResult is what came of the installer, from its lines and its
+// exit status (internal/install.Installer).
+func (w *lineWriter) installerResult(status int) iinst.InstallerResult {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return iinst.InstallerOutcome(w.progressed || w.installer, status)
+}
+
+// clip cuts s to n bytes at most, at a character's start, and marks the
+// cut with "...".
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := n
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i] + "..."
+}
+
+// last is the last line that was not progress, as ": LINE" for an
+// error; empty when there is none.
+func (w *lineWriter) last() string {
+	if len(w.tail) == 0 {
+		return ""
+	}
+	return ": " + w.tail[len(w.tail)-1]
+}
+
+// Warnings are what the server's provider says stands in the way of the
+// installation (provider.Preflight: a firewall at the provider that
+// lets no DNS answers in, so the rescue system cannot fetch from the
+// storage), a sentence each, for the caller to show before it asks for
+// the confirmation; none when nothing does. The provider is asked for a
+// few seconds at most.
+func Warnings(ctx context.Context, in *Installation) ([]string, error) {
+	return iinst.Preflight(ctx, in.Machine, in.Provider)
+}
+
+// Start checks the installation (Check) and the way through the
+// provider's rescue system: a rescue system that takes the keys, a
+// reset, and a way to check the rescue system's host key (ErrNotCovered,
+// ErrNoHostKey). It returns the checkpoint it starts from:
+// StepEnterProviderRescue. It asks the provider nothing and changes
+// nothing.
+func Start(in *Installation) (Checkpoint, error) {
+	if err := in.Check(); err != nil {
+		return Checkpoint{}, err
+	}
+	if _, _, err := in.providerWay(); err != nil {
+		return Checkpoint{}, err
+	}
+	return Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepEnterProviderRescue, Way: WayProvider, Address: in.address(), User: "root"}, nil
+}
+
+// FromRunningSystem checks the installation (Check) and returns the
+// checkpoint of the direct way: the system the server runs lets the
+// installation in as user (root, or a user whose sudo asks no
+// password) with one of its Signers on RunningPort, and shows hostKey,
+// which the caller knows (a key it recorded, of any type); LoadImage
+// jumps from there into UMP's rescue system, without the provider's
+// rescue system, once the running system said that it can (root or such
+// a sudo, and no FreeBSD). If the jump fails, only the provider's
+// console brings the server back. It changes nothing.
+func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Checkpoint, error) {
+	if err := in.Check(); err != nil {
+		return Checkpoint{}, err
+	}
+	if hostKey == nil {
+		return Checkpoint{}, errors.New("install: the running system's host key is needed for the direct way")
+	}
+	if user == "" {
+		user = "root"
+	}
+	return Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepLoadImage, Way: WayDirect, Address: in.address(), User: user, HostKeys: HostKeys{Running: hostKeyLine(hostKey)}}, nil
+}
+
+// Run runs the installation's steps from the checkpoint's to the end,
+// and stops at the first that fails: the checkpoint then says where it
+// stands, and Run with it resumes there.
+func Run(ctx context.Context, in *Installation, cp *Checkpoint) error {
+	for cp.Step != StepDone {
+		var run func(context.Context, *Installation, *Checkpoint) error
+		switch cp.Step {
+		case StepEnterProviderRescue:
+			run = EnterProviderRescue
+		case StepLoadImage:
+			run = LoadImage
+		case StepWaitImage:
+			run = WaitImage
+		case StepRunInstaller:
+			run = RunInstaller
+		case StepBootFromDisks:
+			run = BootFromDisks
+		case StepReboot:
+			run = Reboot
+		case StepVerify:
+			run = Verify
+		default:
+			return fmt.Errorf("%w: unknown step %q", ErrCheckpoint, cp.Step)
+		}
+		if err := run(ctx, in, cp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// begin checks that the checkpoint is the installation's, at step.
+func (in *Installation) begin(cp *Checkpoint, step Step) error {
+	if err := cp.Validate(); err != nil {
+		return err
+	}
+	if cp.Server != in.Machine.Ref() {
+		return fmt.Errorf("%w: it is of %s, the installation of %s", ErrCheckpoint, cp.Server, in.Machine.Ref())
+	}
+	if cp.Step != step {
+		return fmt.Errorf("%w: it is at step %s, not %s", ErrCheckpoint, cp.Step, step)
+	}
+	if cp.Address == "" {
+		return fmt.Errorf("%w: it has no address", ErrCheckpoint)
+	}
+	return in.Check()
+}
+
+// next moves the checkpoint to the next step and records it.
+func (in *Installation) next(ctx context.Context, cp *Checkpoint, step Step) error {
+	cp.Step, cp.Started, cp.Phase = step, false, ""
+	return in.record(ctx, cp)
+}
+
+// started records that the step's side effect is about to happen.
+func (in *Installation) started(ctx context.Context, cp *Checkpoint) error {
+	cp.Started = true
+	return in.record(ctx, cp)
+}
+
+// sleep waits for d, or until the context ends.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// fmtWait renders a wait for people: 15m, 1h30m, 45s.
+func fmtWait(d time.Duration) string {
+	if d < time.Second {
+		return d.String()
+	}
+	d = d.Round(time.Second)
+	h, m, s := int(d/time.Hour), int(d%time.Hour/time.Minute), int(d%time.Minute/time.Second)
+	var out string
+	if h > 0 {
+		out += fmt.Sprintf("%dh", h)
+	}
+	if m > 0 {
+		out += fmt.Sprintf("%dm", m)
+	}
+	if s > 0 || out == "" {
+		out += fmt.Sprintf("%ds", s)
+	}
+	return out
+}
+
+// providerHostKeys is the check of the provider's rescue system's host
+// key: against the fingerprints it reported, else RescueHostKey where
+// the provider reports none at all; nil when there is neither, and when
+// a provider that reports them reported none for this rescue system
+// (RescueHostKey is not asked in its place).
+func (in *Installation) providerHostKeys(r *Rescue) (ssh.HostKeyCallback, []string) {
+	if r != nil && len(r.HostKeyFingerprints) > 0 {
+		return iprov.HostKeyCallback(r.HostKeyFingerprints), iprov.HostKeyAlgorithms(r.HostKeyFingerprints)
+	}
+	if in.reportsRescueHostKeys() {
+		return nil, nil
+	}
+	return in.RescueHostKey, nil
+}
+
+// reportsRescueHostKeys says whether the provider reports the host keys
+// of the machine's rescue system (provider.RescueHostKeyReporter).
+func (in *Installation) reportsRescueHostKeys() bool {
+	hr, ok := in.Provider.(iprov.RescueHostKeyReporter)
+	return ok && hr.ReportsRescueHostKeys(in.Machine)
+}

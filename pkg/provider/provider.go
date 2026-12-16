@@ -162,6 +162,10 @@ type (
 	// of a rescue system or an installation (a firewall at the
 	// provider).
 	Preflight = iprov.Preflight
+	// DiskBooter switches a machine whose provider boots it with its own
+	// kernel or boot loader to boot from its disks; the switch takes
+	// effect with a reboot through the provider.
+	DiskBooter = iprov.DiskBooter
 )
 
 // Power states and reboot modes.

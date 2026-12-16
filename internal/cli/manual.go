@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
-	"time"
 
 	"github.com/spf13/cobra"
 
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/provider/manual"
 	"github.com/ofzhur/ump/internal/pxe"
@@ -176,13 +176,7 @@ func (a *app) warnNoRescue(m provider.Machine, prov provider.Provider) {
 // rescue system or an installation (provider.Preflight), within a few
 // seconds; a provider that cannot tell says nothing.
 func (a *app) warnPreflight(ctx context.Context, m provider.Machine, prov provider.Provider) {
-	pf, ok := prov.(provider.Preflight)
-	if !ok {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	warnings, err := pf.Preflight(ctx, m)
+	warnings, err := inst.Preflight(ctx, m, prov)
 	if err != nil {
 		if a.verbose {
 			fmt.Fprintf(a.stderr, "ump: could not check %s at its provider: %v\n", m.Ref(), err)
