@@ -1,0 +1,239 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package install
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/ofzhur/ump/pkg/provider"
+)
+
+// Step names a step of the installation, as a checkpoint records it.
+type Step string
+
+// The steps, in the order they run.
+const (
+	// StepEnterProviderRescue arms the provider's rescue system with the
+	// installation's keys, resets the server into it and waits until it
+	// lets the installation in.
+	StepEnterProviderRescue Step = "enter-provider-rescue"
+	// StepLoadImage loads UMP's rescue image on the system the server
+	// runs (the provider's rescue system, or the running system) and
+	// jumps into it with kexec.
+	StepLoadImage Step = "load-image"
+	// StepWaitImage waits until UMP's rescue system answers and says its
+	// version.
+	StepWaitImage Step = "wait-image"
+	// StepRunInstaller runs the installer in UMP's rescue system with
+	// the specification: the disks are erased and the new system is
+	// written.
+	StepRunInstaller Step = "run-installer"
+	// StepBootFromDisks tells the provider to start the server from its
+	// disks: its rescue system is disarmed where it is still armed.
+	StepBootFromDisks Step = "boot-from-disks"
+	// StepReboot reboots the server into the new system.
+	StepReboot Step = "reboot"
+	// StepVerify waits until the new system lets its administrator in
+	// and reads what it runs.
+	StepVerify Step = "verify"
+	// StepDone: the installation is over.
+	StepDone Step = "done"
+)
+
+// steps are the steps in order.
+var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone}
+
+// Valid reports whether s is one of the steps.
+func (s Step) Valid() bool { return slices.Contains(steps, s) }
+
+// Ways into UMP's rescue system (Checkpoint.Way).
+const (
+	// WayProvider: through the provider's rescue system
+	// (EnterProviderRescue).
+	WayProvider = "provider"
+	// WayDirect: from the system the server runs, which lets the
+	// installation in (FromRunningSystem).
+	WayDirect = "direct"
+)
+
+// The phases of StepEnterProviderRescue (Checkpoint.Phase).
+const (
+	// PhaseArm: the provider's rescue system is being armed.
+	PhaseArm = "arm"
+	// PhaseReset: the server is being reset into it.
+	PhaseReset = "reset"
+	// PhaseWait: the reset went out; the rescue system is awaited.
+	PhaseWait = "wait"
+)
+
+// CheckpointFormat is the format of the checkpoints this version
+// writes; ParseCheckpoint reads this one only.
+const CheckpointFormat = 1
+
+// Checkpoint is where an installation stands: the step to run next,
+// whether that step's side effect may have happened, and what the steps
+// learned that the rest needs. It is plain data, JSON when marshalled:
+// a program records it before each side effect (Installation.Record)
+// and resumes from the record after a restart. It holds no secret: no
+// password, no private key.
+type Checkpoint struct {
+	// Format is CheckpointFormat.
+	Format int `json:"format"`
+	// Server is the server the installation is for (Machine.Ref):
+	// a step refuses a checkpoint of another.
+	Server string `json:"server"`
+	// Step is the step to run next; StepDone at the end.
+	Step Step `json:"step"`
+	// Started says that the step's side effect may have happened: the
+	// checkpoint was recorded right before it. A step that resumes with
+	// Started repeats its side effect only where it can tell that it did
+	// not take: the jump and the reboot, while the system they leave
+	// still answers with its pinned key; the installer, when none runs.
+	// Where it cannot tell (the arm, the reset into the provider's rescue
+	// system), it does not repeat it: it waits for what the side effect
+	// brings, or fails with ErrLookAtServer, and Restart starts the step
+	// over.
+	Started bool `json:"started,omitempty"`
+	// Phase is where StepEnterProviderRescue stands (PhaseArm,
+	// PhaseReset, PhaseWait).
+	Phase string `json:"phase,omitempty"`
+	// Way is how the server goes into UMP's rescue system: WayProvider
+	// or WayDirect.
+	Way string `json:"way,omitempty"`
+	// Address is where the server answers over SSH, and User who logs in
+	// there: the provider's rescue system or the running system, then
+	// UMP's rescue system (root) once WaitImage reached it. The new
+	// system answers at Address as well, as the specification's
+	// administrator.
+	Address string `json:"address,omitempty"`
+	User    string `json:"user,omitempty"`
+	// ImageVersion is the version of UMP's rescue system the server
+	// runs, once WaitImage read it.
+	ImageVersion string `json:"image_version,omitempty"`
+	// HostKeys are the host keys the installation pinned on its way.
+	HostKeys HostKeys `json:"host_keys,omitzero"`
+	// Rescue is the provider's rescue system, once
+	// EnterProviderRescue began.
+	Rescue *Rescue `json:"rescue,omitempty"`
+	// DiskBoot says that the provider was switched to boot the server
+	// from its disks, which takes a reboot through the provider
+	// (provider.DiskBooter).
+	DiskBoot bool `json:"disk_boot,omitempty"`
+	// System is what the new system said of itself, once Verify reached
+	// it.
+	System *System `json:"system,omitempty"`
+}
+
+// HostKeys are host keys in authorized_keys form ("ssh-ed25519
+// AAAA..."), one per system the installation met: a later step refuses
+// a server that shows another key, and one that shows the key of a
+// system that should be gone is taken for that system.
+type HostKeys struct {
+	// Running is the key of the system the server ran before.
+	Running string `json:"running,omitempty"`
+	// Rescue is the key of the provider's rescue system.
+	Rescue string `json:"rescue,omitempty"`
+	// Image is the key of UMP's rescue system.
+	Image string `json:"image,omitempty"`
+	// System is the key of the new system.
+	System string `json:"system,omitempty"`
+}
+
+// Rescue is what the provider said when it armed its rescue system.
+type Rescue struct {
+	// HostKeyFingerprints are the host keys of the rescue system as the
+	// provider reported them; none when it reports none.
+	HostKeyFingerprints []provider.HostKeyFingerprint `json:"host_key_fingerprints,omitempty"`
+	// RegisteredKeys are the keys the arm registered at the account
+	// (RescueInfo.RegisteredKeys), for the caller to remove once the
+	// installation is over (provider.KeyRemover).
+	RegisteredKeys []string `json:"registered_keys,omitempty"`
+	// WasUp says that the server answered over SSH before the reset.
+	WasUp bool `json:"was_up,omitempty"`
+}
+
+// System is what the new system says of itself.
+type System struct {
+	// Name is its PRETTY_NAME (os-release), Root the device of its root
+	// file system, and Admin the user Verify logged in as.
+	Name  string `json:"name"`
+	Root  string `json:"root,omitempty"`
+	Admin string `json:"admin"`
+	// Facts are the installer's record, /etc/ump/install, by key
+	// (image_version, image_kernel, interfaces, ...).
+	Facts map[string]string `json:"facts,omitempty"`
+}
+
+// ErrCheckpoint is matched (errors.Is) by the error of a step given a
+// checkpoint that does not fit: another server's, another step's, or one
+// that cannot be read.
+var ErrCheckpoint = errors.New("the checkpoint does not fit")
+
+// ParseCheckpoint reads a checkpoint from its JSON and checks it: its
+// format, its step, its phase and its host keys.
+func ParseCheckpoint(data []byte) (Checkpoint, error) {
+	var cp Checkpoint
+	if err := json.Unmarshal(data, &cp); err != nil {
+		return Checkpoint{}, fmt.Errorf("%w: %v", ErrCheckpoint, err)
+	}
+	return cp, cp.Validate()
+}
+
+// Validate checks a checkpoint: its format, its step, its phase, its way
+// and that its host keys are keys.
+func (cp Checkpoint) Validate() error {
+	switch {
+	case cp.Format != CheckpointFormat:
+		return fmt.Errorf("%w: format %d, this version reads format %d", ErrCheckpoint, cp.Format, CheckpointFormat)
+	case cp.Server == "":
+		return fmt.Errorf("%w: it names no server", ErrCheckpoint)
+	case !cp.Step.Valid():
+		return fmt.Errorf("%w: unknown step %q", ErrCheckpoint, cp.Step)
+	case !slices.Contains([]string{"", PhaseArm, PhaseReset, PhaseWait}, cp.Phase):
+		return fmt.Errorf("%w: unknown phase %q", ErrCheckpoint, cp.Phase)
+	case cp.Phase != "" && cp.Step != StepEnterProviderRescue:
+		return fmt.Errorf("%w: phase %s belongs to step %s, not %s", ErrCheckpoint, cp.Phase, StepEnterProviderRescue, cp.Step)
+	case !slices.Contains([]string{"", WayProvider, WayDirect}, cp.Way):
+		return fmt.Errorf("%w: unknown way %q", ErrCheckpoint, cp.Way)
+	}
+	for name, k := range map[string]string{"running": cp.HostKeys.Running, "rescue": cp.HostKeys.Rescue, "image": cp.HostKeys.Image, "system": cp.HostKeys.System} {
+		if k == "" {
+			continue
+		}
+		if _, err := parseHostKey(k); err != nil {
+			return fmt.Errorf("%w: host key %s: %v", ErrCheckpoint, name, err)
+		}
+	}
+	return nil
+}
+
+// Restart starts the checkpoint's step over: its side effect is taken
+// not to have happened. Call it only when you know that it did not, or
+// that it may run again (a reset that the provider refused, a server
+// that a person reset by hand meanwhile).
+func (cp *Checkpoint) Restart() {
+	cp.Started = false
+	cp.Phase = ""
+}
+
+// hostKeyLine renders a host key as a checkpoint keeps it.
+func hostKeyLine(key ssh.PublicKey) string {
+	if key == nil {
+		return ""
+	}
+	line := ssh.MarshalAuthorizedKey(key)
+	return string(line[:len(line)-1])
+}
+
+// parseHostKey reads a host key as a checkpoint keeps it.
+func parseHostKey(line string) (ssh.PublicKey, error) {
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
+	return key, err
+}

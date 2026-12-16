@@ -7,7 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
-	"strings"
+
+	inst "github.com/ofzhur/ump/internal/install"
 )
 
 // sshRunner runs the local ssh client with argv (argv[0] is "ssh") and
@@ -109,17 +110,7 @@ func sshArgs(r sshRoute, user, addr string, identities []string, identitiesOnly,
 }
 
 // shellJoin renders argv for copy and paste, quoting what needs it.
-func shellJoin(argv []string) string {
-	parts := make([]string, len(argv))
-	for i, a := range argv {
-		if a == "" || strings.ContainsAny(a, " \t'\"$`\\|&;<>()*?[]#~") {
-			parts[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		} else {
-			parts[i] = a
-		}
-	}
-	return strings.Join(parts, " ")
-}
+func shellJoin(argv []string) string { return inst.ShellJoin(argv) }
 
 // exitCode ends the program with a status and no message, for example the
 // exit status of a command run over SSH.

@@ -95,10 +95,25 @@ As of November 2026, ump does what the [README](../README.md) and the
   The profiles as a library too (`pkg/profile`): reading, checking and
   resolving them into the installer's specification, and the profiles
   a storage publishes, with an index of them on the storage
-  ([published profiles](library.md#published-profiles)).
+  ([published profiles](library.md#published-profiles)). And the
+  installation (`pkg/install`): `ump server reinstall`'s way through the
+  provider's rescue system (or from the running system), UMP's rescue
+  system, the installer, the reboot and the check of the new system, as
+  steps a program records with a checkpoint and resumes after a
+  restart, on an SSH transport of its own without OpenSSH, every host
+  key checked or pinned on the way ([the
+  installation](library.md#the-installation)).
 
 ## Next
 
+- **The installation library, the rest.** The installer run detached in
+  UMP's rescue system, with a log and its exit status kept there, so
+  that a program that restarts reattaches to it instead of starting it
+  again; the new system's host keys recorded by the installer and
+  pinned before the reboot; then FreeBSD's two steps, keep-data,
+  Linode's rescue system (set up through the Lish console with a key
+  file) and the providers' stock installations through the library
+  ([not covered yet](library.md#not-covered-yet)).
 - **Mesh roles.** `ofzhur.ansible.wireguard` in the collection: a mesh
   per private network over the servers' private addresses, from the
   inventory's `ump_private_networks`, with the interfaces configured on

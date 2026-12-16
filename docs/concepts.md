@@ -145,7 +145,10 @@ No passwords are set anywhere. See [keys](keys.md) and
    UMP's key, and report the system that came up.
 
 Steps 3 and 4 are identical at every provider; that is where the
-homogeneity comes from.
+homogeneity comes from. Programs run steps 2 to 4 through ump's
+library, step by step with a checkpoint to resume from; the library
+asks nothing, so the program asks for the confirmation ([the
+installation](library.md#the-installation)).
 
 ## Safety
 

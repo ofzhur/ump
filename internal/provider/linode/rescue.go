@@ -56,6 +56,10 @@ func (p *Provider) DisableRescue(ctx context.Context, m provider.Machine) error 
 	return nil
 }
 
+// RescueNeedsIdentity implements provider.IdentityRescue: the rescue
+// system is set up through the Lish console, with UMP's private key.
+func (p *Provider) RescueNeedsIdentity(m provider.Machine) bool { return true }
+
 // EnableRescue implements provider.Rescue: Finnix with the instance's
 // disks, root reachable over SSH with opts.Keys. It reboots the instance
 // and returns once sshd runs there.
