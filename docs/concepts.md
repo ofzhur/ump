@@ -41,8 +41,8 @@ accounts of the same type are fine. Each provider type declares its
 **capabilities** (inventory, describe, rename, rdns, power, rescue,
 hardware), and a command that needs one the provider lacks says so
 instead of failing half-way. See [provider accounts](providers.md). The
-providers are a Go library for other programs as well: see [the
-provider library](library.md).
+providers are a Go library for other programs as well: see [the Go
+library](library.md).
 
 ## The rescue system
 
@@ -91,7 +91,9 @@ replaces (a published network it only adds where it is missing), what
 you create under names of your own is kept, and every file is checked
 when edited. **Keys** are the public keys a user's references resolve
 to: UMP's own, your `~/.ssh` files, the agent, or keys kept under names
-in `~/.config/ump/keys.yaml`. See
+in `~/.config/ump/keys.yaml`. Programs read, check and resolve profiles
+with ump's [library](library.md#profiles), which also lists the
+profiles a storage publishes. See
 [profiles](profiles.md), [disk layouts](disk-layouts.md),
 [firewalls](firewalls.md), [private networks](networks.md),
 [users](users.md), [keys](keys.md).

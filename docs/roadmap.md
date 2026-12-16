@@ -92,6 +92,10 @@ As of November 2026, ump does what the [README](../README.md) and the
   removal of keys registered for a rescue at Hetzner Robot and Cloud,
   Hetzner Robot's reverse DNS entries read again after ten minutes, and
   the CLI's check of reverse DNS names ([provider library](library.md)).
+  The profiles as a library too (`pkg/profile`): reading, checking and
+  resolving them into the installer's specification, and the profiles
+  a storage publishes, with an index of them on the storage
+  ([published profiles](library.md#published-profiles)).
 
 ## Next
 

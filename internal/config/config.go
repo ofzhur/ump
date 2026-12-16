@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ofzhur/ump/internal/profile"
 )
 
 const (
@@ -94,8 +96,9 @@ func ProfilesDir() string {
 	return filepath.Join(UserConfigDir(), "profiles")
 }
 
-// DefaultStorage is where this project publishes its images and scripts.
-const DefaultStorage = "https://ump.zhurko.de/dl"
+// DefaultStorage is where this project publishes its images, scripts and
+// profiles (the library has it as profile.DefaultStorage).
+const DefaultStorage = profile.DefaultStorage
 
 // DefaultProfile is the profile taken when nothing else is set.
 const DefaultProfile = "ubuntu-26.04"

@@ -72,6 +72,40 @@ the configuration file), else the **default profile**: `ubuntu-26.04`
 until you change it with `ump config os default NAME`; `ump config os
 list` marks it with `*`.
 
+### The index on the storage
+
+With the profiles, `images/upload.sh profiles` (and `make upload`)
+publishes an index of them, `profiles/index.json`: each published
+profile with its OS, the OS's family (`image`, `nixos`, `freebsd`), the
+architectures UMP builds the OS for and the profile's description, and
+the files of named entries. The index is uploaded as it is in the
+repository, so a storage of your own may hold the OS for fewer
+architectures; `os/<os>/<arch>/manifest.json` is what a storage has.
+
+```json
+{
+  "profiles": [
+    {
+      "name": "ubuntu-26.04",
+      "os": "ubuntu-26.04",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Ubuntu 26.04 on every disk as one linear volume group; ..."
+    }
+  ],
+  "sets": ["layouts.yaml", "firewalls.yaml", "networks.yaml", "users.yaml", "userdata.yaml"]
+}
+```
+
+The index is [`profiles/index.json`](../profiles/index.json) of the
+repository, uploaded after the files it names. ump is built with the
+same file: its names are the published profiles ump knows, those that
+`ump config os update` fetches and `ump config os list` calls
+published. ump itself does not read the storage's index. Programs read
+it through the [library](library.md#published-profiles); for a storage
+that has no index, such as one published by an older `upload.sh`, they
+get the list built into ump instead.
+
 ## The default profile
 
 [`ubuntu-26.04.yaml`](../profiles/ubuntu-26.04.yaml) is what you get

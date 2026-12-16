@@ -76,7 +76,7 @@ Several accounts per provider are fine. [ISPs](docs/isps.md) says
 what each does in detail, [provider accounts](docs/providers.md) how to
 set them up. The providers are a Go library too, for programs that list
 and control servers without the CLI, with the hardware the Hetzner APIs
-state ([provider library](docs/library.md)). Machines without a
+state, and so are the profiles ([Go library](docs/library.md)). Machines without a
 provider, your own or on an ISP's private network, boot UMP's rescue
 system over the network from `ump pxe serve`, the PXE server of their
 site, to which the site's DHCP server points them ([PXE
@@ -225,8 +225,8 @@ own](images/rescue/README.md#your-own-storage).
 | [Next steps](docs/next-steps.md) | after the first installations (draft): an infrastructure repository, security profiles, advanced configurations, and professional help |
 | [Troubleshooting](docs/troubleshooting.md) | when the rescue system does not answer or the installed system does not boot: getting a server back, finding out without a console, a case study, contributing fixes |
 | [Installer](install/README.md) | what runs in the rescue system: disks, md and LVM, the system, users, userdata, firewall, the boot loader |
-| [Published profiles](profiles/README.md) | the directory the published profiles, layouts, firewalls, networks, users and userdata come from |
-| [Provider library](docs/library.md) | ump's providers as a Go library (`pkg/provider`) for other programs: building a provider from settings, listing, capabilities by type assertion, hardware facts and their units, errors, stability |
+| [Published profiles](profiles/README.md) | the directory the published profiles, layouts, firewalls, networks, users and userdata come from, with their index |
+| [Go library](docs/library.md) | ump's providers (`pkg/provider`) and profiles (`pkg/profile`) as a Go library for other programs: building a provider from settings, listing, capabilities by type assertion, hardware facts and their units, reading and resolving profiles, the published profiles of a storage, errors, stability |
 | [Roadmap](docs/roadmap.md) | what is there, what comes next, open questions |
 | [Skill](docs/skill.md) | operating a fleet and its Ansible repository with an AI agent: the skill for today's commands in [skills/ump](skills/ump/SKILL.md), and the design outline of what it grows into |
 

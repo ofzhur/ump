@@ -1,0 +1,75 @@
+{
+  "profiles": [
+    {
+      "name": "ubuntu-26.04",
+      "os": "ubuntu-26.04",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Ubuntu 26.04 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "ubuntu-24.04",
+      "os": "ubuntu-24.04",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Ubuntu 24.04 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "ubuntu-22.04",
+      "os": "ubuntu-22.04",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Ubuntu 22.04 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "debian-13",
+      "os": "debian-13",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Debian 13 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "debian-12",
+      "os": "debian-12",
+      "family": "image",
+      "archs": ["amd64", "arm64"],
+      "description": "Debian 12 on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "nixos-25.11",
+      "os": "nixos-25.11",
+      "family": "nixos",
+      "archs": ["amd64", "arm64"],
+      "description": "NixOS 25.11 (stable channel) on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "archlinux",
+      "os": "archlinux",
+      "family": "image",
+      "archs": ["amd64"],
+      "description": "Arch Linux (rolling, current packages from the mirrors) on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "cachyos",
+      "os": "cachyos",
+      "family": "image",
+      "archs": ["amd64"],
+      "description": "Experimental, not for production unless you know what you are doing. CachyOS (Arch Linux with x86-64-v3 packages and its server kernel, rolling) on every disk as one linear volume group; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "freebsd-15.1",
+      "os": "freebsd-15.1",
+      "family": "freebsd",
+      "archs": ["amd64", "arm64"],
+      "description": "FreeBSD 15.1 on every disk as one ZFS pool; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "freebsd-14.5",
+      "os": "freebsd-14.5",
+      "family": "freebsd",
+      "archs": ["amd64", "arm64"],
+      "description": "FreeBSD 14.5 on every disk as one ZFS pool; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    }
+  ],
+  "sets": ["layouts.yaml", "firewalls.yaml", "networks.yaml", "users.yaml", "userdata.yaml"]
+}

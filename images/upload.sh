@@ -32,6 +32,8 @@
 #   install/install.sh, install/nixos/ump.nix, install/motd.sh, install/bashrc.sh
 #   install/freebsd/install.sh             the installer for FreeBSD
 #   profiles/ubuntu-26.04.yaml, ... , profiles/layouts.yaml, profiles/firewalls.yaml, profiles/networks.yaml, profiles/users.yaml, profiles/userdata.yaml
+#   profiles/index.json                    the published profiles and the named files (profiles/index.json
+#                                          of the repository; uploaded after the files it names)
 #   os/index.json                          the image names (for the profile wizard)
 #   os/<os>/<arch>/manifest.json, rootfs.tar.zst, ...
 #   os/freebsd-<release>/<arch>/manifest.json, base.txz, kernel.txz, packages.tar, ...
@@ -341,8 +343,13 @@ for w in "${what[@]}"; do
 		built=1
 		;;
 	profiles)
+		# the index lists the profiles and the named files: it goes up last,
+		# so a reader never sees it name a file that is not there yet
+		index="$HERE/../profiles/index.json"
+		[ -f "$index" ] || { echo "upload.sh: no profiles/index.json, the index of the published profiles" >&2; exit 2; }
 		echo "==> uploading the profiles to $TARGET"
 		for f in "$HERE"/../profiles/*.yaml; do put "$f" "profiles/$(basename "$f")"; done
+		put "$index" profiles/index.json
 		built=1
 		;;
 	*) echo "upload.sh: unknown item $w (rescue, os, index, bin, pkg, scripts, profiles)" >&2; exit 2 ;;

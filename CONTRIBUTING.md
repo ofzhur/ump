@@ -47,7 +47,8 @@ server.
 
 - Providers: [adding a provider type](docs/providers.md#adding-a-provider-type).
 - Operating systems: the [base images](images/base/README.md) and the
-  [installer](install/README.md).
+  [installer](install/README.md); a published profile for the system
+  goes into [`profiles/index.json`](profiles/README.md) too.
 
 ## License
 
