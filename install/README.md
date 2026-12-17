@@ -164,7 +164,7 @@ nothing is uploaded when it changes.
 ## Usage
 
 ```
-install.sh --spec FILE [--record DIR] [--dry-run] [--force]
+install.sh --spec FILE [--record DIR] [--checked] [--dry-run] [--force]
 install.sh --spec FILE --keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]...
            (--dry-run | --plan FILE | --confirm HASH) [--record DIR]
 install.sh --storage URL --hostname NAME [--os ubuntu-26.04] [--disks /dev/sda,/dev/sdb]
@@ -211,6 +211,43 @@ again. An installer from before this one could end with 2 after it wrote:
 whoever reads the status of one that may be older (below) takes a 2
 after the line `==> wiping the disks` for a failure.
 
+### Checked disks
+
+A program that looked at the disks of the machine before passes
+`--checked`, and says in the specification which disks it saw. The
+installer then writes to those disks alone, and only while they are the
+ones that were seen. Three fields belong to it:
+
+```json
+{"disks": ["/dev/nvme0n1"],
+ "erase": ["/dev/sda"],
+ "expect": {"boot_id": "6b1c0a3e-5d0c-4b7e-9d53-2a8f0f1f6c11",
+            "disks": [{"path": "/dev/nvme0n1", "size": 512110190592, "serial": "S4GENA0M100001"},
+                      {"path": "/dev/sda", "size": 4000787030016, "serial": "V1G0AAAA", "wwid": "naa.5000cca0000000c1"}]},
+ "table_guids": {"/dev/nvme0n1": "0f9c1d52-3a57-4c0e-8a0b-7d3f6f0c2b91"}}
+```
+
+| Field | What it means |
+|---|---|
+| `expect` | the id of the boot in which the disks were looked at (`/proc/sys/kernel/random/boot_id`: the kernel may give the disks other names in the next one), and what each disk of `disks` and `erase` is: its size in bytes, and its serial number and WWID where it has them |
+| `erase` | disks that are wiped and not used: no part of the layout goes there |
+| `table_guids` | the GUID that the new partition table of a disk gets, so that a later look knows the disk again |
+
+The installer compares when it makes the plan, and again right before
+`==> writing begins`. Where something is different, it ends with status
+2, and says what: `the machine is not the one that was checked: /dev/sda
+has the serial number v1g0bbbb now, not v1g0aaaa`. The disks are whole
+paths (`/dev/sda`), all of them are named, and `expect` has each of them.
+Without `--checked` a specification with one of the three fields is
+refused, and so is `--checked` with `--keep-data`. An installer that does
+not know `--checked` refuses the argument, with status 2 as well. The
+specification that the new system keeps (`/etc/ump/spec.json`) is without
+the three fields.
+
+`ump server reinstall` does not use it yet. ump's library does, where a
+program installs with a [decision about the
+disks](../docs/library.md#installing-with-a-decision).
+
 ### What an installer can do
 
 [`capabilities.json`](capabilities.json) lies beside `install.sh` on the
@@ -218,18 +255,22 @@ storage and says what that installer can do, for a program that has to
 know before it runs it:
 
 ```json
-{"format": 1, "features": ["exact-disks", "writing-begins"]}
+{"format": 1, "features": ["exact-disks", "writing-begins", "checked"]}
 ```
 
 | Feature | What it means |
 |---|---|
 | `exact-disks` | a target that is a whole device path (`/dev/sda`) is compared as text and means that disk alone, not `/dev/sdaa` too; and only the chosen disks are touched |
 | `writing-begins` | the line `==> writing begins` comes right before the first write, and the exit status is 2 before it and 1 after it, whatever failed |
+| `checked` | it knows `--checked` with `expect`, `erase` and `table_guids` ([checked disks](#checked-disks)) |
 
 The header of `install.sh` names the same words (`# Features:`). A
 storage without the file has an older installer, which promises none of
-this. The file goes up after `install.sh`, so it never promises what the
-script beside it cannot do yet.
+this. A program that installs with a decision about the disks needs all
+three: publish `install.sh` and `capabilities.json` of this version on
+your storage first (`images/upload.sh scripts`). The file goes up after
+`install.sh`, so it never promises what the script beside it cannot do
+yet.
 
 [`images/test-install-guards.sh`](../images/test-install-guards.sh)
 (`make install-guards-test`, part of `make check`) checks what a layout
@@ -237,14 +278,19 @@ installation does to which disk without a machine: the plan, the
 refusal or the commands that would write, for the disks of
 [`images/testdata/install-guards`](../images/testdata/install-guards),
 the status of every end before and after the first write, the files it
-asks for before it, and the plans of the published layouts.
+asks for before it, what `--checked` refuses, and the plans of the
+published layouts.
 [`images/test-disks.sh`](../images/test-disks.sh) (`make disks-test`)
 runs the installer in the rescue system in QEMU, on new disk files: an
 array named `md0` that is kept, a disk with two paths, LVM on RAID
 installed over itself, a file system without a mountpoint, an image the
 storage does not have, a volume group on a used and an unused disk, a
-copy of a used disk, a dead disk. Each disk that is left alone, and
-every disk after a refusal, must be byte for byte what it was.
+copy of a used disk, a dead disk. Three cases install with a decision
+about the disks, which ump's library makes and checks there (they need
+Go): beside a volume group on the other disks, with the names of two
+disks swapped after the decision, and with a volume that was added after
+it, which is refused. Each disk that is left alone, and every disk after
+a refusal, must be byte for byte what it was.
 
 ## Keeping the data
 

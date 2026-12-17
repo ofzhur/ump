@@ -66,6 +66,13 @@ const (
 	sysImage   = "UMP's rescue system"
 )
 
+// ErrOldSystem is matched, beside ErrWaited, by the error of Verify when
+// the installation is done and the server answers with the host key of the
+// system it ran before: an old system on a disk that was left alone may
+// start before the new one. Somebody chooses the disk that the server
+// starts from, at its provider or in its firmware.
+var ErrOldSystem = errors.New("the server started the system it ran before")
+
 // EnterProviderRescue brings the server into the provider's rescue
 // system: it arms the rescue system with the installation's keys (Keys
 // and the Signers' public halves), resets the server through the
@@ -79,7 +86,9 @@ const (
 // after the record before the reset does not reset again, and one that
 // resumes after the record before the arm and finds the rescue system
 // armed does not arm it again (the arm may have rebooted the server):
-// it fails, and Checkpoint.Restart arms afresh. Next: LoadImage.
+// it fails, and Checkpoint.Restart arms afresh. With a decision about the
+// disks, the storage is asked first whether its installer is new enough
+// (CheckStorage). Next: LoadImage.
 func EnterProviderRescue(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepEnterProviderRescue
 	if err := in.begin(cp, step); err != nil {
@@ -87,6 +96,11 @@ func EnterProviderRescue(ctx context.Context, in *Installation, cp *Checkpoint) 
 	}
 	if cp.Way != WayProvider {
 		return fmt.Errorf("%w: the way is %q, not %s", ErrCheckpoint, cp.Way, WayProvider)
+	}
+	if in.Disks != nil && !cp.Started && cp.Phase == "" {
+		if err := in.CheckStorage(ctx); err != nil {
+			return err
+		}
 	}
 	return in.RescueEntry().enter(ctx, cp, StepLoadImage)
 }
@@ -147,7 +161,9 @@ func (in *Installation) reach(ctx context.Context, addr string, port int, user, 
 // line of UMP's rescue system, and the checkpoint keeps its SHA-256
 // (Checkpoint.ImageWord): WaitImage knows the system by it. A machine
 // with too little memory for the image is refused by the script before
-// the jump (ErrNoMemory). Next: WaitImage.
+// the jump (ErrNoMemory). On the direct way and with a decision about the
+// disks, the storage is asked first whether its installer is new enough
+// (CheckStorage). Next: WaitImage.
 func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepLoadImage
 	if err := in.begin(cp, step); err != nil {
@@ -159,6 +175,11 @@ func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	}
 	if current == "" {
 		return fmt.Errorf("%w: it has no host key of the system on %s to load the image from", ErrCheckpoint, cp.Address)
+	}
+	if in.Disks != nil && cp.Way == WayDirect && !cp.Started {
+		if err := in.CheckStorage(ctx); err != nil {
+			return err
+		}
 	}
 	port := in.loadPort(cp)
 	var c *Client
@@ -269,13 +290,14 @@ func (in *Installation) canJump(ctx context.Context, c *Client, cp *Checkpoint) 
 // installation's: its key is not taken, and the wait goes on. One that
 // shows no word has the key ImageHostKey accepts, else the first that
 // answers, which is believed with a warning in Progress, or refused with
-// RequireProvedImage (ErrNoHostKey). With RescueVersion, a rescue system
-// of another version is refused. When the wait runs out and the server
-// still shows the key of the system LoadImage loaded from (asked for a
-// key of that key's type, since a system with keys of several types
-// shows the one asked for first), the jump did not take: the checkpoint
-// goes back to StepLoadImage, so that a resume loads the image again.
-// Next: RunInstaller.
+// RequireProvedImage or a decision about the disks (ErrNoHostKey). With
+// RescueVersion, a rescue system of another version is refused. When the
+// wait runs out and the server still shows the key of the system LoadImage
+// loaded from (asked for a key of that key's type, since a system with keys
+// of several types shows the one asked for first), the jump did not take:
+// the checkpoint goes back to StepLoadImage, so that a resume loads the
+// image again.
+// Next: RunInstaller; with a decision about the disks, CheckDisks.
 func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepWaitImage
 	if err := in.begin(cp, step); err != nil {
@@ -309,8 +331,8 @@ func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 				err = fmt.Errorf("the system on %s was not loaded by this installation (it shows another word); its host key was not taken", cp.Address)
 			case in.RescueVersion != "" && version != in.RescueVersion:
 				return fmt.Errorf("UMP's rescue system on %s is version %s, not %s", cp.Address, version, in.RescueVersion)
-			case proof == imageSilent && in.ImageHostKey == nil && in.RequireProvedImage:
-				return fmt.Errorf("%w: the system on %s shows no word it was loaded with (%s), and RequireProvedImage believes no first host key; nothing was sent there: start the installation over", ErrNoHostKey, cp.Address, cp.unproved())
+			case proof == imageSilent && in.ImageHostKey == nil && in.provedOnly():
+				return fmt.Errorf("%w: the system on %s shows no word it was loaded with (%s), and %s believes no first host key; nothing was sent there: start the installation over", ErrNoHostKey, cp.Address, cp.unproved(), holds("RequireProvedImage", in.RequireProvedImage))
 			default:
 				cp.ImageVersion, cp.HostKeys.Image, cp.HostKeys.ImageProved, cp.User = version, hostKeyLine(key), proof == imageProved, "root"
 				why := ""
@@ -320,6 +342,9 @@ func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 				in.say(step, "UMP's rescue system on %s is up after %s (ump-rescue %s); its host key %s is pinned%s.", cp.Address, time.Since(start).Round(time.Second), version, ssh.FingerprintSHA256(key), why)
 				if proof == imageSilent && in.ImageHostKey == nil {
 					in.say(step, "warning: UMP's rescue system on %s shows no word it was loaded with; %s: the first host key is believed.", cp.Address, cp.unproved())
+				}
+				if in.Disks != nil {
+					return in.next(ctx, cp, StepCheckDisks)
 				}
 				return in.next(ctx, cp, StepRunInstaller)
 			}
@@ -480,7 +505,9 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 // key that lets the administrator in is taken. Its facts replace
 // Recorded.Facts. When the wait runs out and UMP's rescue system still
 // answers, the reboot did not take: the checkpoint goes back to
-// StepReboot, so that a resume reboots again. Next: done.
+// StepReboot, so that a resume reboots again. Where the system that the
+// server ran before answers then, the error matches ErrOldSystem. Next:
+// done.
 func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepVerify
 	if err := in.begin(cp, step); err != nil {
@@ -526,6 +553,9 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 				// the reboot did not take: a resume reboots again
 				cp.Step, cp.Started = StepReboot, false
 				return errors.Join(fmt.Errorf("%w: %s did not let %s in with the installation's keys within %s, and UMP's rescue system still answers there: the reboot did not take; the checkpoint is back at %s, which reboots it again: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), StepReboot, err), in.record(ctx, cp))
+			}
+			if errors.As(err, &gs) && gs.system == sysRunning || in.stillShows(ctx, cp.Address, in.runningPort(), cp.HostKeys.Running) {
+				return &worded{"the new system is installed, but " + m.Name + " started the system it ran before: an old system on a disk that stays may start first", []error{ErrOldSystem, ErrWaited}}
 			}
 			if errors.Is(err, errOtherHostKey) && cp.Recorded != nil && slices.Contains(cp.Recorded.HostKeys, cp.HostKeys.System) {
 				return fmt.Errorf("%w: %s did not let %s in within %s: the server shows a host key the installer did not record: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), err)

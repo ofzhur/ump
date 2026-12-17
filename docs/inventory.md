@@ -169,8 +169,11 @@ ump says so before it erases anything:
 Warning: manual/rack-07 (rack-07, 192.0.2.7) has no provider rescue system behind it (provider type manual).
 ump reaches it over SSH alone; if the installation fails or the new system does not boot, the machine is
 yours to recover (a console, the provider's own rescue system).
-Install ubuntu-26.04 (...) on manual/rack-07 (rack-07, 192.0.2.7) as rack-07? Every disk of the server is
-erased. There is no rescue system to fall back on: a failed installation is yours to recover. [y/N]:
+Checking root access to 192.0.2.7 over SSH ... yes (Debian GNU/Linux 13 (trixie)).
+Looking at the disks of rack-07 (up to 17s; nothing is written) ... done after 1s.
+rack-07 has only its system: Debian 13 only, 2.1 GB used. Erase all of it? Install ubuntu-26.04 (...) on
+manual/rack-07 (rack-07, 192.0.2.7) as rack-07? Every disk of the server is erased. There is no rescue
+system to fall back on: a failed installation is yours to recover. [y/N]:
 ```
 
 Power control, renaming and reverse DNS are not available for them.

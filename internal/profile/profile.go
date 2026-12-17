@@ -921,6 +921,33 @@ type Spec struct {
 	Firewall Firewall    `json:"firewall"`
 	Network  NetworkSpec `json:"network"`
 	Profile  ProfileInfo `json:"profile"`
+
+	// Erase, Expect and TableGUIDs are for an installer that runs with
+	// --checked, which then writes only to the disks that were looked at.
+	// Only pkg/install fills them in (Installation.Disks), and replaces
+	// what is there. Erase are disks that are wiped and not used by the
+	// layout, TableGUIDs the GUIDs of the new partition tables by the
+	// disks' paths.
+	Erase      []string          `json:"erase,omitempty"`
+	Expect     *ExpectSpec       `json:"expect,omitempty"`
+	TableGUIDs map[string]string `json:"table_guids,omitempty"`
+}
+
+// ExpectSpec is what an installer with --checked compares the machine with
+// right before it writes: the boot in which the disks were looked at, and
+// every disk of Spec.Disks and Spec.Erase.
+type ExpectSpec struct {
+	BootID string         `json:"boot_id"`
+	Disks  []ExpectedDisk `json:"disks"`
+}
+
+// ExpectedDisk is the disk that has to be at a path: its size in bytes, and
+// its serial number and WWID, empty where it has none.
+type ExpectedDisk struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Serial string `json:"serial"`
+	WWID   string `json:"wwid"`
 }
 
 // NetworkSpec is Network with the default filled in, and what the

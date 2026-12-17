@@ -8,13 +8,15 @@
 # and partition, in their order; or the refusal, with its exit status (2:
 # nothing was written). Whatever the case, no command may name a disk that
 # is left alone, or what is on it, and none that writes may come before the
-# line "==> writing begins". Then five guards of their own: how a run ends
+# line "==> writing begins". Then six guards of their own: how a run ends
 # (guard_ends), a new array that holds an old volume group
 # (guard_new_array), an image that cannot be fetched (guard_image), what is
-# asked for before the wipe, for every family of systems (guard_files), and
-# the plans of the published layouts, which are those of ump v0.11.0
-# (guard_published; recorded from its installer, and changed only where a
-# layout is; the reasons of the refusals are this installer's).
+# asked for before the wipe, for every family of systems (guard_files),
+# where the size, the serial number and the WWID of a disk are read for
+# --checked (guard_identities), and the plans of the published layouts,
+# which are those of ump v0.11.0 (guard_published; recorded from its
+# installer, and changed only where a layout is; the reasons of the
+# refusals are this installer's).
 #
 # A case is a shell file, case, that says what the installer reads on a
 # real machine:
@@ -37,6 +39,12 @@
 #   efi, arch, unpacked_mb   where they differ from 1, amd64, 800
 #   install=1          go on: release, wipe and partition the disks and make
 #                      the layout
+#   checked=1          --checked, with an expect that is true for the machine:
+#                      wanted is for the new system, erased is wiped and not
+#                      used, guids (JSON) the GUIDs of the partition tables
+#   change             (a jq filter) what is different in the specification
+#   later              (shell) what happens to the machine after the plan: it
+#                      has to end the run before the first write
 #
 # Usage: test-install-guards.sh [CASE...]   (default: every case and guard)
 # Needs bash 4 or later and jq. VERBOSE=1 names every case; UPDATE=1 writes
@@ -148,6 +156,10 @@ blockdev() { case "$1" in --getsize64) if [ "$(field "$2" 3)" = dead ]; then ech
 blkid() { case "$*" in "-o value -s UUID_SUB "*) field "$5" 10 ;; *) called "blkid $*" ;; esac; }
 is_block() { [ -n "$(field "$1" 1)" ] || [ "$wrote" = 1 ]; }
 disk_fact_wwid() { field "$1" 11; }
+disk_fact_boot() { echo "$boot"; }
+disk_fact_size() { field "$1" 3; }
+disk_fact_serials() { local s; s="$(field "$1" 7)"; [ -z "$s" ] || id_text "$s"; }
+disk_fact_wwids() { local w; w="$(field "$1" 11)"; [ -z "$w" ] || echo "$w"; }
 # what was stopped, removed or unmounted is gone
 disk_fact_running() { local p t; while IFS='|' read -r p t _; do case "$t" in raid*) ran "mdadm --stop $p" || echo "$p" ;; esac; done < "$NODES"; }
 disk_fact_md() { disk_fact_running; }
@@ -184,12 +196,23 @@ machine() { # machine: its defaults
 	: > "$NODES"; : > "$CALLS"
 	arrays=""; groups=""; copies=""; mounts=""; swaps=""; wanted=""; efi=1; arch=amd64; unpacked_mb=800; install=0
 	keep=0; fb=0; record=""; family=image; os=debian-13; wrote=0; TARGET=/mnt/target
+	checked=0; erased=""; guids='{}'; change=.; later=""; boot=3b241101-e2bb-4255-8caf-4136c566a962
+}
+# expected: the disks that are written to, as a survey finds them
+expected() {
+	local d
+	for d in $wanted $erased; do
+		jq -n -c --arg path "$d" --arg size "$(field "$d" 3)" --arg serial "$(field "$d" 7)" --arg wwid "$(field "$d" 11)" '{path: $path, size: (if $size == "" then 1 else $size | tonumber end), serial: ($serial | ascii_downcase), wwid: $wwid}'
+	done | jq -s -c .
 }
 # specification LAYOUT_JSON: the case's; then $DISKS and $PLAN make the plan
 # (evaluated where it is used: what they declare belongs to the function
 # that runs them)
 specification() {
 	spec="$(jq -n -c --argjson layout "$1" --arg wanted "$wanted" '{os: "debian-13", layout: $layout, disks: ($wanted | split(" ") | map(select(. != ""))), userdata: []}')"
+	[ "$checked" = 0 ] || spec="$(jq -c --arg erased "$erased" --argjson guids "$guids" --arg boot "$boot" --argjson on "$(expected)" '. + {
+		erase: ($erased | split(" ") | map(select(. != ""))), table_guids: $guids, expect: {boot_id: $boot, disks: $on}}' <<< "$spec")"
+	spec="$(jq -c "$change" <<< "$spec")"
 	layout_name="$(jq -r .layout.name <<< "$spec")"
 	if jq -e '[.layout.parts[] | select(.type == "zfs")] | length > 0' >/dev/null <<< "$spec"; then fb=1; fi
 }
@@ -207,6 +230,13 @@ run_case() {
 	[ ! -s "$CALLS" ] || { echo "the checks called what could change a disk:"; cat "$CALLS"; return 1; }
 	[ "$install" = 1 ] || return 0
 	log() { echo "==> $*" >> "$CALLS"; }
+	if [ -n "$later" ]; then
+		eval "$later"
+		if ( wipe_disks ); then echo "the disks were wiped all the same"; return 1; else echo "(exit status $?)"; fi
+		cat "$CALLS"
+		! grep -qE '^==> (writing begins|wiping the disks)|^    (wipefs|sgdisk|dd|mdadm|mkfs|pvcreate) ' "$CALLS" || { echo "something was written"; return 1; }
+		return 0
+	fi
 	wipe_disks
 	make_layout
 	cat "$CALLS"
@@ -221,7 +251,7 @@ run_case() {
 	done < "$CALLS"
 	[ "$writes" = 1 ] || { echo "the line that says that writing begins came $writes times"; return 1; }
 	for x in "${all_disks[@]}"; do
-		case " ${disks[*]} " in *" $x "*) continue ;; esac
+		case " ${disks[*]} ${erase[*]} " in *" $x "*) continue ;; esac
 		for left in $(lsblk -nr -o PATH "$x"); do
 			! grep -wF -- "$left" "$CALLS" || { echo "a command names $left, which is left alone"; return 1; }
 			! grep -wF -- "${left##*/}" "$CALLS" || { echo "a command names ${left##*/}, which is left alone"; return 1; }
@@ -400,6 +430,35 @@ guard_files() {
 	set +e; (set -e; fb_fact_fetch "$storage/rescue/freebsd-15.1/amd64/manifest.json") 2>&1; echo "status $?"; set -e
 }
 
+# guard_identities: where --checked reads what a disk is, on the files that
+# the kernel and udev have of an NVMe, a SATA and a virtual disk, and how it
+# writes it: as the survey does (pkg/disks)
+guard_identities() {
+	local f d sys="$WORK/identities"
+	for f in disk_fact_size disk_fact_lines disk_fact_udev disk_fact_serials disk_fact_wwids; do
+		eval "$(fn "$f" | sed "s|/sys/block|$sys/block|g; s|/run/udev/data|$sys/udev|g")"
+	done
+	command mkdir -p "$sys/block/nvme0n1/device" "$sys/block/sda/device" "$sys/block/vda" "$sys/block/vdb" "$sys/udev"
+	echo 1000215216 > "$sys/block/nvme0n1/size"; echo 259:0 > "$sys/block/nvme0n1/dev"
+	printf 'S4GENA0M100001      \n' > "$sys/block/nvme0n1/device/serial"
+	echo 00253881-0120-5b1e-0025-388b01234567 > "$sys/block/nvme0n1/nguid"
+	echo '00 25 38 8b 01 23 45 67' > "$sys/block/nvme0n1/eui"
+	echo 6e2f1a0c-8a51-4c37-9d1b-0f5a7c3e2b11 > "$sys/block/nvme0n1/uuid"
+	echo eui.002538810120 5b1e0025388b01234567 | tr -d ' ' > "$sys/block/nvme0n1/wwid"
+	echo 7814037168 > "$sys/block/sda/size"; echo 8:0 > "$sys/block/sda/dev"
+	echo naa.5000C500A1B2C3D4 > "$sys/block/sda/device/wwid"
+	printf '\000\200\000\024            ZC1A2B3C' > "$sys/block/sda/device/vpd_pg80"
+	printf 'S:disk/by-id/x\nE:ID_SCSI_SERIAL=ZC1A2B3C\nE:ID_SERIAL_SHORT=5000c500a1b2c3d4\nE:ID_WWN=0x5000c500a1b2c3d4\nE:ID_WWN_WITH_EXTENSION=0x5000c500a1b2c3d4\n' > "$sys/udev/b8:0"
+	echo 41943040 > "$sys/block/vda/size"; echo 254:0 > "$sys/block/vda/dev"
+	printf 'a "name" | with \303\244 and $(reboot), and longer than any serial number is' > "$sys/block/vda/serial"
+	echo 41943040 > "$sys/block/vdb/size"
+	for d in nvme0n1 sda vda vdb sdz; do
+		echo "$d: $(disk_fact_size "/dev/$d") bytes"
+		disk_fact_serials "/dev/$d" | sed 's/^/  serial number /'
+		disk_fact_wwids "/dev/$d" | sed 's/^/  WWID /'
+	done
+}
+
 # guard_published: every published layout on machines with one disk, with
 # two and with three, NVMe, SATA and both: the partitions, arrays and
 # volumes. A layout that a machine cannot have is refused, as it was, and
@@ -478,7 +537,7 @@ for CASE in "$CASES"/*/; do
 	wanted_case "$(basename "$CASE")" || continue
 	run "$(basename "$CASE")" "$CASE/expected" run_case
 done
-for g in guard_ends guard_new_array guard_image guard_files guard_published; do
+for g in guard_ends guard_new_array guard_image guard_files guard_identities guard_published; do
 	if wanted_case "$g"; then run "$g" "$CASES/$g" "$g"; fi
 done
 wait

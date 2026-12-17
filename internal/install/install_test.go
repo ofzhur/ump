@@ -134,7 +134,7 @@ func TestCapabilities(t *testing.T) {
 	if err := dec.Decode(&file); err != nil {
 		t.Fatal(err)
 	}
-	if file.Format != 1 || !slices.Equal(file.Features, []string{"exact-disks", "writing-begins"}) {
+	if file.Format != 1 || !slices.Equal(file.Features, []string{"exact-disks", "writing-begins", "checked"}) {
 		t.Errorf("install/capabilities.json: %+v", file)
 	}
 	var header []string

@@ -229,6 +229,9 @@ type Thing struct {
 	Written int64 `json:"written"`
 	// Role is system, boot, swap, data, closed, carrier or empty.
 	Role string `json:"role"`
+	// Inactive says that it is a volume or an array that is not active:
+	// its identity is known, and nothing could look into it.
+	Inactive bool `json:"inactive,omitempty"`
 	// Needs are the keys of what it needs elsewhere: the journal or the
 	// LUKS header on another device, the volume with its key file.
 	Needs []string `json:"needs,omitempty"`

@@ -1,0 +1,3 @@
+install.sh: the machine is not the one that was checked: it has started again since
+install.sh: nothing was written to the disks
+(exit status 2)

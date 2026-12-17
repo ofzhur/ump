@@ -1,0 +1,9 @@
+# disks without a serial number and WWID, as some virtual machines have:
+# the size and the boot are compared all the same
+disk vda 21474836480 tran=virtio
+disk vdb 21474836480 tran=virtio
+wanted=/dev/vda; checked=1; install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

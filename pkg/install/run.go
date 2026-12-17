@@ -31,6 +31,15 @@ import (
 // specification names (every disk, when it names none). Its "==> "
 // lines go to Progress.
 //
+// With a decision about the disks (Installation.Disks) it erases only the
+// disks that CheckDisks found (Checkpoint.Disks; ErrCheckpoint without
+// them), and the installer compares them once more right before it writes
+// (--checked): a disk that is another one now, or is gone, ends it with
+// status 2 (ErrRefused). Before another run of the installer, where an
+// earlier one may have written, or another decision is given, the step
+// looks at the disks as CheckDisks does, and fails as it does
+// (DisksChanged).
+//
 // Where UMP's rescue system has the runner (ump-install-run), the
 // installer runs detached from the SSH session: the checkpoint records
 // the run (Checkpoint.Run) before its start, and the step follows its
@@ -78,17 +87,22 @@ func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	if err != nil {
 		return err
 	}
-	data, err := spec.JSON()
-	if err != nil {
-		return err
+	// a run that is done needs its disks no more
+	recordOnly := cp.recordOnly()
+	if !recordOnly && (in.Disks == nil) != (cp.Disks == nil) {
+		if in.Disks == nil {
+			// without the decision the installer would erase every disk
+			return fmt.Errorf("%w: it has the disks of a decision, and the Installation has none (Disks)", ErrCheckpoint)
+		}
+		return fmt.Errorf("%w: it is at step %s without the disks of the decision, which %s finds", ErrCheckpoint, step, StepCheckDisks)
 	}
 	c, err := in.dialPinned(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image)
 	if err != nil {
 		return fmt.Errorf("UMP's rescue system on %s does not let the installation in: %w", cp.Address, err)
 	}
-	r := &runner{in: in, cp: cp, c: c, spec: spec, data: data}
+	r := &runner{in: in, cp: cp, c: c, spec: spec}
 	defer r.drop()
-	if cp.Started && cp.Run != nil && cp.Run.RecordUnread {
+	if recordOnly {
 		in.say(step, "The installer's run %s on %s is done; its record of the new system is read again.", cp.Run.ID, cp.Address)
 		return r.recorded(ctx)
 	}
@@ -97,8 +111,8 @@ func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		return err
 	}
 	if !st.Runner {
-		if in.DetachedOnly {
-			return fmt.Errorf("%w: UMP's rescue system %s on %s has no runner for the installer (ump-install-run), as images published before it have none, and DetachedOnly runs the installer detached only; nothing was written: pin RescueVersion to an image that has it (it is %s)", ErrNotCovered, cp.ImageVersion, cp.Address, nonEmpty(in.RescueVersion, "empty, the current one"))
+		if in.detachedOnly() {
+			return fmt.Errorf("%w: UMP's rescue system %s on %s has no runner for the installer (ump-install-run), as images published before it have none, and %s runs the installer detached only; nothing was written: pin RescueVersion to an image that has it (it is %s)", ErrNotCovered, cp.ImageVersion, cp.Address, holds("DetachedOnly", in.DetachedOnly), nonEmpty(in.RescueVersion, "empty, the current one"))
 		}
 		return r.attached(ctx)
 	}
@@ -113,10 +127,38 @@ type runner struct {
 	cp   *Checkpoint
 	c    *Client
 	spec *profile.Spec
+	// data is what the installer gets: the specification as JSON
+	// (specify)
 	data []byte
 	// offset is how far the log was read, lineEnd the end of its last
 	// whole line read, and from where this call began to read it
 	offset, lineEnd, from int64
+}
+
+// specify makes what the installer gets: the specification, with the
+// checkpoint's disks where there is a decision about them. It is called
+// right before the record of a start.
+func (r *runner) specify() error {
+	if r.cp.Disks != nil {
+		r.cp.Disks.fill(r.spec)
+	}
+	var err error
+	r.data, err = r.spec.JSON()
+	return err
+}
+
+// lookAgain looks at the disks again before the installer runs, and
+// records what it found, where CheckDisks's answer is no longer enough: an
+// installer ran since (ran), or the decision is another one.
+func (r *runner) lookAgain(ctx context.Context, ran bool) error {
+	in, cp := r.in, r.cp
+	if in.Disks == nil || !ran && cp.Disks.Decision == in.Disks.Hash() {
+		return nil
+	}
+	if err := in.checkDisks(ctx, r.c, cp, StepRunInstaller); err != nil {
+		return err
+	}
+	return in.record(ctx, cp)
 }
 
 // drop closes the connection.
@@ -182,6 +224,9 @@ func (r *runner) attached(ctx context.Context) error {
 		}
 	}
 	if err := in.checkProved(cp, r.c); err != nil {
+		return err
+	}
+	if err := r.specify(); err != nil {
 		return err
 	}
 	in.say(step, "UMP's rescue system on %s has no runner for the installer (ump-rescue %s): it runs attached to this connection, and a connection lost meanwhile cannot be reattached.", cp.Address, nonEmpty(cp.ImageVersion, "?"))
@@ -274,10 +319,22 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 		// written, which is recorded before the start, for a program that
 		// ends before it reads the new run's end
 		if st.ID == "" {
+			if err := r.lookAgain(ctx, false); err != nil {
+				return err
+			}
+			if err := r.specify(); err != nil {
+				return err
+			}
 			in.say(step, "The start of the installer's run %s never reached %s; it is started now.", run.ID, cp.Address)
 			return r.start(ctx)
 		}
 		cp.Wrote = true
+		if err := r.lookAgain(ctx, true); err != nil {
+			return err
+		}
+		if err := r.specify(); err != nil {
+			return err
+		}
 		if err := in.record(ctx, cp); err != nil {
 			return err
 		}
@@ -293,6 +350,13 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 		}
 	}
 	if err := in.checkProved(cp, r.c); err != nil {
+		return err
+	}
+	// (a run of somebody else's may have written as well)
+	if err := r.lookAgain(ctx, run != nil || st.ID != ""); err != nil {
+		return err
+	}
+	if err := r.specify(); err != nil {
 		return err
 	}
 	cp.Run = &InstallerRun{ID: newRunID(), Detached: true}
@@ -325,7 +389,11 @@ func (r *runner) start(ctx context.Context) error {
 	// a new run's log is read from its start
 	run.Offset = 0
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, nil))
+	var args []string
+	if cp.Disks != nil {
+		args = []string{"--checked"}
+	}
+	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, args))
 	cancel()
 	if err != nil {
 		// the start may have gone out: calling again asks the runner
@@ -467,7 +535,7 @@ func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, er
 		return func() error { return r.ended(ctx, st.Status, lw) }, nil
 	}
 	return func() error {
-		run.Ended, run.Offset, r.cp.Wrote = true, r.offset, true
+		run.Ended, run.Offset, r.cp.Wrote, r.cp.Disks = true, r.offset, true, nil
 		in.say(StepRunInstaller, "%s is installed on %s.", r.spec.OS, in.Machine.Name)
 		return r.recorded(ctx)
 	}, nil

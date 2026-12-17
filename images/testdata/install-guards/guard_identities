@@ -1,0 +1,16 @@
+nvme0n1: 512110190592 bytes
+  serial number s4gena0m100001
+  WWID eui.0025388101205b1e0025388b01234567
+  WWID eui.0025388101205b1e0025388b01234567
+  WWID eui.0025388b01234567
+  WWID uuid.6e2f1a0c8a514c379d1b0f5a7c3e2b11
+sda: 4000787030016 bytes
+  serial number zc1a2b3c
+  serial number zc1a2b3c
+  serial number 5000c500a1b2c3d4
+  WWID naa.5000c500a1b2c3d4
+  WWID naa.5000c500a1b2c3d4
+vda: 21474836480 bytes
+  serial number a"name"|withand$(reboot),andlongerthanan
+vdb: 21474836480 bytes
+sdz:  bytes

@@ -1,0 +1,3 @@
+install.sh: --checked: a disk is named twice
+install.sh: nothing was written to the disks
+(exit status 2)

@@ -1,0 +1,3 @@
+install.sh: /dev/sdc is not a block device
+install.sh: nothing was written to the disks
+(exit status 2)

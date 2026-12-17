@@ -1,0 +1,3 @@
+install.sh: expect, erase and table_guids of the specification belong to --checked
+install.sh: nothing was written to the disks
+(exit status 2)

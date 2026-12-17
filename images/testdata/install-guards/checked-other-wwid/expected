@@ -1,0 +1,3 @@
+install.sh: the machine is not the one that was checked: /dev/sda has the WWID naa.5000c500a1b2c3d1 now, not naa.5000c500a1b2c3d2
+install.sh: nothing was written to the disks
+(exit status 2)

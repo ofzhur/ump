@@ -28,7 +28,7 @@ func (cp *Checkpoint) MayHaveWritten() bool {
 		return true
 	}
 	switch cp.Step {
-	case StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepInRescue:
+	case StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepCheckDisks, StepInRescue:
 		return false
 	case StepRunInstaller:
 		return cp.Started

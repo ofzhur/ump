@@ -164,10 +164,12 @@ installation](library.md#the-installation)).
 ## Safety
 
 Installing erases every disk of a server. ump makes that hard to do by
-accident: `--dry-run` shows the plan without touching a disk; a
-reinstall, a reboot, a stop and a rescue ask for confirmation on a
-terminal and require `--yes` without one; ump never prompts when stdin
-is not a terminal but fails with exit code 3 and says what was needed;
+accident: `--dry-run` shows the plan without touching a disk; the
+question of `ump server reinstall` says what is on the disks, where the
+running system lets ump look; a reinstall, a reboot, a stop and a rescue
+ask for confirmation on a terminal and require `--yes` without one; ump
+never prompts when stdin is not a terminal but fails with exit code 3 and
+says what was needed;
 the installer refuses to run outside the UMP rescue system; a layout
 that does not fit the machine's disks, or an image the storage does not
 have, stops the installation before anything is written to a disk, and

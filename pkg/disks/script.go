@@ -8,6 +8,11 @@
 // a Survey: the disks, what lies on them, whether that is the system alone
 // or data, and what could not be told.
 //
+// A Decision says what may be lost and what must stay. Survey.Decide makes
+// one, Decision.Check compares it with another look, and Decision.Targets
+// finds its disks there. All of it is computed, without a clock or a
+// network.
+//
 // There is no SSH in it. A caller runs Command on the server with Script on
 // its standard input, reads at most MaxOutput bytes of its standard output
 // and gives them to Parse. pkg/install.Survey does that on a connection of

@@ -82,6 +82,11 @@ type (
 	UplinkSpec = iprof.UplinkSpec
 	// UplinkAddress is how an uplink gets an address of one family.
 	UplinkAddress = iprof.UplinkAddress
+	// ExpectSpec and ExpectedDisk are what the installer compares the
+	// machine with before it writes (Spec.Expect); pkg/install fills them
+	// in.
+	ExpectSpec   = iprof.ExpectSpec
+	ExpectedDisk = iprof.ExpectedDisk
 )
 
 // NoPrivateNetwork is what a profile says for no private network.

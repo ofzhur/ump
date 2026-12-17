@@ -539,7 +539,7 @@ func TestReinstallFreeBSDWithoutRescue(t *testing.T) {
 	e.directRoot = true
 	const sharper = "There is no rescue system to fall back on: a failed installation is yours to recover. FreeBSD cannot be left again from here: the next reinstall of this server is the provider's. [y/N]:"
 	_, errOut, code := e.run("n\n", true, "server", "reinstall", "web-01", "--profile", "freebsd-15.1", "--no-provision")
-	if code != 3 || !strings.Contains(errOut, "as web-01? Every disk of the server is erased. "+sharper) || len(e.remoteCalls) != 0 {
+	if code != 3 || !strings.Contains(errOut, "as web-01? Every disk of the server is erased. "+sharper) || len(e.remoteCalls) != 2 || len(e.disks.lines) != 1 {
 		t.Errorf("the question: code %d, remote calls %d\n%s", code, len(e.remoteCalls), errOut)
 	}
 	// another system has the sentence of today alone

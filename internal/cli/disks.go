@@ -114,18 +114,7 @@ func (a *app) serverDisks(cmd *cobra.Command, ref string, o disksOptions) error 
 	ctx, addr := cmd.Context(), primaryAddress(m)
 	user, probe, ok, notAdmin := "", hostProbe{}, false, ""
 	if addr != "" {
-		fmt.Fprintf(a.stderr, "Checking root access to %s over SSH ...", addr)
-		user, probe, ok, notAdmin = a.probeAdmin(ctx, l.p.logins, addr, l.identities(), false)
-		switch {
-		case ok && !probe.root:
-			fmt.Fprintf(a.stderr, " yes (%s, as %s with sudo).\n", nonEmpty(probe.os, "unknown system"), user)
-		case ok:
-			fmt.Fprintf(a.stderr, " yes (%s).\n", nonEmpty(probe.os, "unknown system"))
-		case notAdmin != "":
-			fmt.Fprintf(a.stderr, " no (%s gets in, but is not root and has no sudo).\n", notAdmin)
-		default:
-			fmt.Fprintf(a.stderr, " no (tried %s).\n", strings.Join(l.p.logins, ", "))
-		}
+		user, probe, ok, notAdmin = l.access(ctx, addr)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -177,6 +166,25 @@ func (l *diskLook) identities() []string {
 	return append([]string{l.p.keyPath}, sshkey.DefaultIdentityFiles()...)
 }
 
+// access tries the logins of the running system in turn, as probeAdmin
+// does, and says how it went.
+func (l *diskLook) access(ctx context.Context, addr string) (user string, probe hostProbe, ok bool, notAdmin string) {
+	a := l.a
+	fmt.Fprintf(a.stderr, "Checking root access to %s over SSH ...", addr)
+	user, probe, ok, notAdmin = a.probeAdmin(ctx, l.p.logins, addr, l.identities(), false)
+	switch {
+	case ok && !probe.root:
+		fmt.Fprintf(a.stderr, " yes (%s, as %s with sudo).\n", nonEmpty(probe.os, "unknown system"), user)
+	case ok:
+		fmt.Fprintf(a.stderr, " yes (%s).\n", nonEmpty(probe.os, "unknown system"))
+	case notAdmin != "":
+		fmt.Fprintf(a.stderr, " no (%s gets in, but is not root and has no sudo).\n", notAdmin)
+	default:
+		fmt.Fprintf(a.stderr, " no (tried %s).\n", strings.Join(l.p.logins, ", "))
+	}
+	return user, probe, ok, notAdmin
+}
+
 // otherWay says how to see the disks where the running system shows ump
 // nothing or little of them.
 func (l *diskLook) otherWay() string {
@@ -210,11 +218,16 @@ func (c *cappedOutput) Write(p []byte) (int, error) {
 
 // look runs the script at addr as user and reads its answer.
 func (l *diskLook) look(user, addr string, identities []string, identitiesOnly bool) (*disks.Survey, error) {
+	return l.lookFor(l.options.Time()+disksGrace, user, addr, identities, identitiesOnly)
+}
+
+// lookFor is look, and wait is how long ump waits for the end.
+func (l *diskLook) lookFor(wait time.Duration, user, addr string, identities []string, identitiesOnly bool) (*disks.Survey, error) {
 	a, o := l.a, l.options
 	fmt.Fprintf(a.stderr, "Looking at the disks of %s (up to %s; nothing is written) ...", l.m.Name, fmtWait(o.Time()))
 	start := time.Now()
 	whole := l.cmd.Context()
-	ctx, cancel := context.WithTimeout(whole, o.Time()+disksGrace)
+	ctx, cancel := context.WithTimeout(whole, wait)
 	defer cancel()
 	marker := disks.NewMarker()
 	argv := withSSHOptions(a.sshTo(user, addr, identities, identitiesOnly, true, []string{disks.Command}), batchOptions(10*time.Second)...)
@@ -227,7 +240,7 @@ func (l *diskLook) look(user, addr string, identities []string, identitiesOnly b
 	case out.over:
 		err = fmt.Errorf("the look at the disks of %s wrote more than %d bytes; nothing of it is used", l.m.Name, disks.MaxOutput)
 	case ctx.Err() != nil:
-		err = fmt.Errorf("the look at the disks of %s did not end within %s", l.m.Name, fmtWait(o.Time()+disksGrace))
+		err = fmt.Errorf("the look at the disks of %s did not end within %s", l.m.Name, fmtWait(wait))
 	case err != nil:
 	case code == 255:
 		err = withExit(exitUnreachable, fmt.Errorf("the connection to %s ended during the look at its disks: %s", addr, nonEmpty(sshSaid(said.b.String()), "exit status 255")))
@@ -468,12 +481,17 @@ func (l *diskLook) print(s *disks.Survey) error {
 // what is odd.
 var cannotTell = []string{disks.NoteLimit, disks.NoteLocked, disks.NoteBytes, disks.NoteUnread, disks.NoteClosed, disks.NoteTool, disks.NoteUnlisted, disks.NoteUsed}
 
+// diskSentence says what is on the disks of the server name.
+func diskSentence(name string, s *disks.Survey) string {
+	lead := map[string]string{disks.HasData: " has data: ", disks.CannotTell: " may have data: ", disks.OldSystem: " has only its system: "}[s.Word()]
+	return name + nonEmpty(lead, ": ") + s.Sentence() + "."
+}
+
 // printDisks writes a survey for people: the sentence, the disks, the
 // things on them that hold something, the folders with data on a
 // system's root, and what could not be told.
 func printDisks(w io.Writer, name string, s *disks.Survey) error {
-	lead := map[string]string{disks.HasData: " has data: ", disks.CannotTell: " may have data: ", disks.OldSystem: " has only its system: "}[s.Word()]
-	text := name + nonEmpty(lead, ": ") + s.Sentence() + "."
+	text := diskSentence(name, s)
 	if s.From == disks.FromRunning && s.Uptime > 0 {
 		text += " Up " + span(s.Uptime) + "."
 	}

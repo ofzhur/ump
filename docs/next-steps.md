@@ -37,7 +37,8 @@ Two rules keep the layers apart:
   data on separate volumes or backed up, configuration in the
   repository. `ump server disks NAME` shows what is on a machine's
   disks before you reinstall it, and writes nothing
-  ([disks](cli.md#what-is-on-the-disks-ump-server-disks)).
+  ([disks](cli.md#what-is-on-the-disks-ump-server-disks)); where the
+  running system lets ump in, the question of the reinstall says it too.
 
 ## An infrastructure repository
 

@@ -1,0 +1,152 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package install
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// ErrStorage is matched when this program could not ask the storage
+// whether its installer is new enough (CheckStorage): it does not answer,
+// or with an error of its own. Asking again may help. Nothing was changed.
+var ErrStorage = errors.New("the storage does not answer")
+
+// installerFeatures are what the installer in the storage must be able to
+// do for an installation with a decision about the disks.
+var installerFeatures = []string{"exact-disks", "writing-begins", "checked"}
+
+const (
+	// storageTimeout is how long CheckStorage waits for the storage, and
+	// maxCapabilities how much it reads of the file.
+	storageTimeout  = 10 * time.Second
+	maxCapabilities = 64 << 10
+)
+
+// worded is an error with a text of its own that matches others.
+type worded struct {
+	text string
+	as   []error
+}
+
+func (e *worded) Error() string   { return e.text }
+func (e *worded) Unwrap() []error { return e.as }
+
+// unanswered is the error of a storage that did not answer at address. An
+// address that it redirected to is not in the text, since the query of one
+// may be a signature that opens the file. Whoever answers there chooses
+// parts of the text, such as the names in a certificate: it is one line
+// without control characters.
+func unanswered(address string, err error) error {
+	for ue := (*url.Error)(nil); errors.As(err, &ue) && ue.Err != nil; {
+		err = ue.Err
+	}
+	why := err.Error()
+	if strings.Contains(why, "parse Location header") {
+		why = "it redirects to an address that cannot be read"
+	}
+	as := []error{ErrStorage}
+	for _, end := range []error{context.DeadlineExceeded, context.Canceled} {
+		if errors.Is(err, end) {
+			as = append(as, end)
+		}
+	}
+	return &worded{ErrStorage.Error() + ": " + address + ": " + clip(strings.Map(shown, why), maxShown), as}
+}
+
+// shown is a character of a text from outside, and a blank for those that
+// would change how the rest of it is shown: control characters, the marks
+// of direction and other invisible ones, and the ends of lines.
+func shown(c rune) rune {
+	if unicode.IsControl(c) || unicode.Is(unicode.Cf, c) || c == '\u2028' || c == '\u2029' {
+		return ' '
+	}
+	return c
+}
+
+// CheckStorage asks the storage whether its installer can do what an
+// installation with a decision about the disks needs
+// (<Storage>/install/capabilities.json). A program calls it before it
+// restarts anything: an installer that is too old is ErrNotCovered, a
+// storage that does not answer ErrStorage. EnterProviderRescue, and
+// LoadImage on the direct way, call it by themselves before their first
+// side effect when Disks is set. It asks from this program, not from the
+// server.
+func (in *Installation) CheckStorage(ctx context.Context) error {
+	base, err := storageURL(in.Storage)
+	if err != nil {
+		return err
+	}
+	address := base + "/install/capabilities.json"
+	old := func(why string, args ...any) error {
+		return &worded{"the installer in the storage is too old for this: publish ump v0.11.1 or newer (" + address + " " + fmt.Sprintf(why, args...) + ")", []error{ErrNotCovered}}
+	}
+	whole := ctx
+	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return errors.New("install: the storage URL cannot be read")
+	}
+	client := in.StorageClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if whole.Err() != nil {
+			return whole.Err()
+		}
+		return unanswered(address, err)
+	}
+	defer resp.Body.Close()
+	switch code := resp.StatusCode; {
+	case code == http.StatusOK:
+	case code == http.StatusNotFound, code == http.StatusGone, code == http.StatusForbidden:
+		// (403: what a bucket answers for a file it does not have, when it
+		// may not be listed)
+		return old("is not there")
+	default:
+		return fmt.Errorf("%w: %s: HTTP %d", ErrStorage, address, code)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCapabilities+1))
+	switch {
+	case err != nil && whole.Err() != nil:
+		return whole.Err()
+	case err != nil:
+		return unanswered(address, err)
+	case len(data) > maxCapabilities:
+		return old("is larger than %d KiB", maxCapabilities>>10)
+	}
+	var file struct {
+		Format   int      `json:"format"`
+		Features []string `json:"features"`
+	}
+	if json.Unmarshal(data, &file) != nil || file.Format < 1 {
+		return old("says nothing that can be read")
+	}
+	if file.Format != 1 {
+		return fmt.Errorf("%w: %s has format %d, and this version reads format 1", ErrNotCovered, address, file.Format)
+	}
+	var lacks []string
+	for _, f := range installerFeatures {
+		if !slices.Contains(file.Features, f) {
+			lacks = append(lacks, f)
+		}
+	}
+	if lacks != nil {
+		return old("lacks %s", strings.Join(lacks, ", "))
+	}
+	return nil
+}

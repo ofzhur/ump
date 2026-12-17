@@ -8,7 +8,9 @@
 // provider's rescue system, UMP's rescue system (with the installer's
 // runner) and the system the installer puts on its disks, each with its
 // own host keys and keys it lets in; its provider's rescue system
-// answers pkg/install's wipe of the disks as Options.Wipe says. Provider
+// answers pkg/install's wipe of the disks as Options.Wipe says. Each of them
+// answers a look at the disks (pkg/install's Survey), which SetDisks
+// describes and an installation changes. Provider
 // wraps a Machine as its provider. Neither needs a testing.T: Start,
 // then Close.
 //
@@ -45,6 +47,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	iinst "github.com/ofzhur/ump/internal/install"
+	"github.com/ofzhur/ump/pkg/disks"
+	"github.com/ofzhur/ump/pkg/profile"
 	"github.com/ofzhur/ump/pkg/provider"
 )
 
@@ -131,6 +135,14 @@ type Options struct {
 	// RunTime is how long a detached run of the installer takes; 300
 	// milliseconds when zero.
 	RunTime time.Duration
+	// OldInstaller: the installer is one that does not know --checked, as
+	// those published before it, whatever the storage says of it: it
+	// refuses the argument (exit status 2).
+	OldInstaller bool
+	// OldSystemStarts: the machine starts the system it ran before also
+	// when another one is installed: the firmware starts from a disk that
+	// was left alone.
+	OldSystemStarts bool
 	// NoRecordKeys: the installer's record holds no host keys.
 	NoRecordKeys bool
 	// ResetDoesNotTake: a reset leaves the system that runs as it is.
@@ -241,10 +253,13 @@ type Machine struct {
 	keys         map[string]hostKeys
 	users        map[string]map[string][]string
 	armed        bool
-	disks        string // old, new, broken
-	conns        map[net.Conn]bool
-	cutUntil     time.Time
-	closed       bool
+	disks        string // old, new, broken, wiped
+	// survey is what is on the disks (SetDisks), boot the ID of this boot
+	survey   *disks.Survey
+	boot     string
+	conns    map[net.Conn]bool
+	cutUntil time.Time
+	closed   bool
 	// UMP's rescue system: its installer, the run, the record (in RAM)
 	installer bool
 	run       *runState
@@ -292,6 +307,11 @@ func Start(opts Options) (*Machine, error) {
 			ln.Close()
 			return nil, err
 		}
+	}
+	m.boot = newUUID()
+	if err := m.SetDisks(DefaultSurvey()); err != nil {
+		ln.Close()
+		return nil, err
 	}
 	if opts.Off {
 		m.system = SystemOff
@@ -634,7 +654,7 @@ func (m *Machine) bootLocked() {
 	switch {
 	case m.armed:
 		next, m.armed = SystemRescue, false
-	case m.disks == "old":
+	case m.disks == "old", m.disks == "new" && m.opts.OldSystemStarts:
 		next = SystemRunning
 	case m.disks == "new":
 		next = SystemInstalled
@@ -652,6 +672,7 @@ func (m *Machine) goDownLocked(next string) {
 		m.bootDials = 2
 	}
 	m.bootStart = time.Now()
+	m.boot = newUUID()
 }
 
 // forgetLocked forgets what UMP's rescue system holds in RAM.
@@ -845,8 +866,8 @@ func (m *Machine) exec(c *Command) result {
 	hook := m.opts.Exec
 	m.mu.Unlock()
 	var script []byte
-	if c.Line == iinst.WipeCommand {
-		// a script on stdin: read whole, for the hook and for the wipe
+	if c.Line == iinst.WipeCommand || c.Line == disks.Command {
+		// a script on stdin: read whole, for the hook and for the answer
 		script, _ = io.ReadAll(io.LimitReader(c.Stdin, 1<<20))
 		c.Stdin = bytes.NewReader(script)
 	}
@@ -857,6 +878,8 @@ func (m *Machine) exec(c *Command) result {
 	}
 	cmd, image := c.Line, c.System == SystemImage
 	switch {
+	case cmd == disks.Command:
+		return m.lookAt(c)
 	case cmd == iinst.WipeCommand && c.System == SystemRescue && bytes.HasPrefix(script, []byte(iinst.WipeHead+"\n")):
 		return m.wipe(c)
 	case cmd == iinst.RescueProbe, cmd == iinst.DirectProbe:
@@ -1075,6 +1098,10 @@ type installSpec struct {
 		Sudo bool     `json:"sudo"`
 		Keys []string `json:"keys"`
 	} `json:"users"`
+	Disks      []string            `json:"disks"`
+	Erase      []string            `json:"erase"`
+	Expect     *profile.ExpectSpec `json:"expect"`
+	TableGUIDs map[string]string   `json:"table_guids"`
 }
 
 // admin is the specification's administrator: the first user with sudo,
@@ -1093,6 +1120,9 @@ func (s installSpec) admin() string {
 func (m *Machine) installLocked(spec installSpec) error {
 	hk, err := newHostKeys()
 	if err != nil {
+		return err
+	}
+	if err := m.writeLocked(spec, true); err != nil {
 		return err
 	}
 	m.disks = "new"
@@ -1133,7 +1163,18 @@ var (
 	linesDone    = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
 	linesFailed  = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "install.sh: mkfs.ext4 /dev/vg0/root failed"}
 	linesRefused = []string{"==> reading the specification", "install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1)", "install.sh: nothing was written to the disks"}
+	// linesOld is what an installer says that does not know --checked
+	linesOld = []string{"install.sh: unknown argument --checked"}
 )
+
+// failLocked leaves the disks as an installer that failed after it began to
+// write: nothing starts from them.
+func (m *Machine) failLocked(spec installSpec) {
+	m.disks = "broken"
+	if err := m.writeLocked(spec, false); err != nil {
+		m.problems = append(m.problems, err.Error())
+	}
+}
 
 // installAttached runs the installer attached to the session, as UMP's
 // rescue system without the runner does: the specification on stdin.
@@ -1154,6 +1195,11 @@ func (m *Machine) installAttached(c *Command) result {
 		return result{status: 2}
 	}
 	m.mu.Lock()
+	if why := m.refusedLocked(spec, false); why != "" {
+		m.mu.Unlock()
+		writeLines(c, []string{why, linesRefused[2]})
+		return result{status: 2}
+	}
 	m.sideLocked("install")
 	m.attached = true
 	m.unlock()
@@ -1166,13 +1212,13 @@ func (m *Machine) installAttached(c *Command) result {
 	case Fail:
 		writeLines(c, linesFailed)
 		m.mu.Lock()
-		m.disks = "broken"
+		m.failLocked(spec)
 		m.mu.Unlock()
 		return result{status: 1}
 	case LoseConnection:
 		writeLines(c, linesDone[:4])
 		m.mu.Lock()
-		m.disks = "broken"
+		m.failLocked(spec)
 		m.mu.Unlock()
 		return result{drop: true}
 	}
@@ -1234,7 +1280,15 @@ func (m *Machine) start(c *Command) result {
 	}
 	var spec installSpec
 	json.Unmarshal(m.spec, &spec)
-	mode := m.opts.Install
+	mode, lines := m.opts.Install, linesRefused
+	if mode != Refuse {
+		checked := slices.Contains(f[3:], "--checked")
+		if checked && m.opts.OldInstaller {
+			mode, lines = Refuse, linesOld
+		} else if why := m.refusedLocked(spec, checked); why != "" {
+			mode, lines = Refuse, []string{linesRefused[0], why, linesRefused[2]}
+		}
+	}
 	if mode != Refuse {
 		m.sideLocked("install")
 	}
@@ -1244,17 +1298,18 @@ func (m *Machine) start(c *Command) result {
 	if runTime <= 0 {
 		runTime = 300 * time.Millisecond
 	}
-	go m.play(r, m.runs, mode, spec, runTime)
+	go m.play(r, m.runs, mode, lines, spec, runTime)
 	fmt.Fprintf(c.Stdout, "started %s\n", id)
 	return result{}
 }
 
-// play plays a detached run: its lines over runTime, then its end.
-func (m *Machine) play(r *runState, gen int, mode Outcome, spec installSpec, runTime time.Duration) {
+// play plays a detached run: its lines over runTime, then its end; refused
+// are the lines of one that refuses.
+func (m *Machine) play(r *runState, gen int, mode Outcome, refused []string, spec installSpec, runTime time.Duration) {
 	lines, status := linesDone, 0
 	switch mode {
 	case Refuse:
-		lines, status = linesRefused, 2
+		lines, status = refused, 2
 	case Fail:
 		lines, status = linesFailed, 1
 	}
@@ -1290,7 +1345,7 @@ func (m *Machine) play(r *runState, gen int, mode Outcome, spec installSpec, run
 	switch mode {
 	case Refuse:
 	case Fail:
-		m.disks = "broken"
+		m.failLocked(spec)
 	default:
 		if err := m.installLocked(spec); err != nil {
 			r.log = append(r.log, "install.sh: "+err.Error()+"\n"...)
@@ -1337,6 +1392,15 @@ func (m *Machine) wipe(c *Command) result {
 	m.mu.Lock()
 	m.sideLocked("wipe")
 	m.disks = "wiped"
+	var failed []string
+	for _, d := range disks {
+		if d.Signatures == iinst.SignaturesFailed {
+			failed = append(failed, d.Path)
+		}
+	}
+	if err := m.wipedLocked(failed); err != nil {
+		m.problems = append(m.problems, err.Error())
+	}
 	m.unlock()
 	fmt.Fprintln(c.Stdout, iinst.WipeCountLine(len(disks)))
 	for i, d := range disks {
