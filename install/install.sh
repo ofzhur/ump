@@ -24,7 +24,7 @@
 #                   (install/freebsd/install.sh on the storage) makes the
 #                   layout, a ZFS one, and installs there
 #
-# Usage: install.sh --spec FILE [--record DIR] [--dry-run] [--force]
+# Usage: install.sh --spec FILE [--record DIR] [--checked] [--dry-run] [--force]
 #        install.sh --spec FILE --keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]...
 #                   (--dry-run | --plan FILE | --confirm HASH) [--record DIR]
 #        install.sh --storage URL --hostname NAME [--os ubuntu-26.04] [--disks /dev/sda,/dev/sdb]
@@ -41,6 +41,14 @@
 #   --record DIR     copy /etc/ump/install and the SSH host keys (public) of
 #                    the new system into DIR at the end (with --keep-data
 #                    also the plan, keep-data.json)
+#   --checked        write only to the machine that was looked at: the
+#                    specification names every disk and says in expect what each
+#                    must be (the size, serial number and WWID under each path)
+#                    and the boot in which that was seen. A disk or a boot that
+#                    differs ends the run before anything is written. Only with
+#                    it the specification may have erase (disks that are wiped
+#                    and not used) and table_guids (the GUIDs of the new
+#                    partition tables)
 #   --keep-data      replace the old system and keep its data: the old root is
 #                    found (the file system whose /etc/fstab mounts it at /),
 #                    it and a separate /boot are formatted, every other volume
@@ -88,7 +96,7 @@
 #
 # What this installer can do, for a program that reads the storage: the
 # same words are in capabilities.json beside it (see README.md).
-# Features: exact-disks writing-begins
+# Features: exact-disks writing-begins checked
 set -Eeuo pipefail
 # the new system's files as a root shell over SSH makes them, whatever
 # umask the caller has (a PXE machine's runner has 077: /etc/ump would
@@ -148,6 +156,7 @@ timezone="UTC"
 force=0
 dry=0
 record=""
+checked=0
 keep=0
 keep_root_arg=""
 keep_root=0
@@ -168,6 +177,7 @@ while [ $# -gt 0 ]; do
 	--timezone) timezone="$2"; shift 2 ;;
 	--force) force=1; shift ;;
 	--dry-run) dry=1; shift ;;
+	--checked) checked=1; shift ;;
 	--keep-data) keep=1; shift ;;
 	--root) keep_root_arg="$2"; shift 2 ;;
 	--keep-root) keep_root=1; shift ;;
@@ -252,6 +262,7 @@ if jq -e '.keep_data != null and .keep_data != false' >/dev/null <<< "$spec"; th
 	[ -n "$confirm" ] || confirm="$(s .keep_data.confirm)"
 fi
 if [ "$keep" = 1 ]; then
+	[ "$checked" = 0 ] || { echo "install.sh: --checked belongs to a layout: keep-data writes what --confirm confirms" >&2; exit 2; }
 	layout_name="keep-data"
 	[ -z "$(jq -r '.disks // [] | .[]' <<< "$spec")" ] || { echo "install.sh: keep-data takes no disks: it finds the old system and wipes none" >&2; exit 2; }
 	# (a plan file from before is no plan of this run)
@@ -2229,7 +2240,7 @@ fb_image_disks() {
 fb_left() {
 	local d
 	for d in "${all_disks[@]}"; do
-		case " ${disks[*]} " in *" $d "*) ;; *) echo "$d" ;; esac
+		case " ${disks[*]} ${erase[*]:-} " in *" $d "*) ;; *) echo "$d" ;; esac
 	done
 }
 
@@ -2466,6 +2477,65 @@ disk_fact_wwid() {
 	[ -n "$n" ] || return 0
 	{ cat "/sys/block/$n/wwid" 2>/dev/null || cat "/sys/block/$n/device/wwid" 2>/dev/null || true; } | head -n 1 | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
 }
+# disk_fact_boot: the id of this boot
+disk_fact_boot() { cat /proc/sys/kernel/random/boot_id 2>/dev/null || true; }
+# disk_fact_size DISK: its size in bytes as the kernel has it; nothing
+# where the disk is gone
+disk_fact_size() {
+	local n
+	n="$(cat "/sys/block/${1#/dev/}/size" 2>/dev/null)" || return 0
+	echo $((n * 512))
+}
+# disk_fact_lines PREFIX FILE...: what the kernel's files hold, one line
+# each with the prefix before it (not every file ends with a new line)
+disk_fact_lines() {
+	local p="$1" f
+	shift
+	for f in "$@"; do [ ! -r "$f" ] || printf '%s%s\n' "$p" "$(tr -d '\000\n' < "$f" 2>/dev/null || true)"; done
+}
+# disk_fact_udev DISK KEY...: what udev knows of a disk under these keys,
+# one per line
+disk_fact_udev() {
+	local at k
+	at="$(cat "/sys/block/${1#/dev/}/dev" 2>/dev/null)" || return 0
+	shift
+	for k in "$@"; do sed -n "s/^E:$k=//p" "/run/udev/data/b$at" 2>/dev/null || true; done
+}
+# disk_fact_serials DISK: its serial numbers, one per line, from every
+# place that install/survey.sh reads them from: the drive itself (NVMe,
+# and SCSI's page 0x80, whose first four bytes are no part of it), the
+# kernel, udev
+disk_fact_serials() {
+	local d="/sys/block/${1#/dev/}"
+	{
+		case "$1" in
+		/dev/nvme*) disk_fact_lines "" "$d/device/serial" ;;
+		*)
+			if [ -r "$d/device/vpd_pg80" ]; then { tail -c +5 "$d/device/vpd_pg80" 2>/dev/null || true; } | tr -d '\000\n'; echo; fi
+			disk_fact_lines "" "$d/serial"
+			;;
+		esac
+		disk_fact_udev "$1" ID_SCSI_SERIAL ID_SERIAL_SHORT
+	} | while IFS= read -r d; do id_text "$d"; done | sed '/^$/d'
+}
+# disk_fact_wwids DISK: its names that are unique in the world, one per
+# line, from every place that install/survey.sh reads them from, as the
+# kernel writes them: naa.5000c500a1b2c3d4, eui.0025388b01234567 (an NGUID
+# too) or uuid.…, in small letters and without what separates the digits
+disk_fact_wwids() {
+	local d="/sys/block/${1#/dev/}"
+	{
+		disk_fact_lines "" "$d/wwid" "$d/device/wwid"
+		disk_fact_udev "$1" ID_WWN_WITH_EXTENSION
+		disk_fact_lines eui. "$d/nguid" "$d/eui"
+		disk_fact_lines uuid. "$d/uuid"
+	} | tr 'A-F' 'a-f' | tr -d ' :-' | sed 's/^0x/naa./; /^$/d'
+}
+# id_text TEXT: a serial number as two readings of it are compared: small
+# letters, no blanks, nothing that is not ASCII, the first 40 characters
+# (a survey cuts one that is much longer, and reads what is no text in its
+# own way)
+id_text() { printf '%s\n' "$1" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C tr -cd '!-~\n' | cut -c 1-40; }
 # disk_fact_running: the arrays the kernel runs, one per line, inactive
 # ones too
 disk_fact_running() { awk '/^md/ {print "/dev/" $1}' /proc/mdstat 2>/dev/null || true; }
@@ -2545,6 +2615,61 @@ disk_fact_btrfs() {
 # the kernel has them (an inactive array has no size, and lsblk leaves it
 # out without -a)
 disks_under() { { lsblk -asnr -o PATH,TYPE "$1" 2>/dev/null || true; } | awk '$2 == "disk" {print $1}' | sort -u; }
+
+# --checked: what the specification says about the disks is true for the
+# machine that a program has looked at, and for the boot in which it did:
+# a kernel gives a disk another name in the next one. The fields: expect
+# {boot_id, disks: [{path, size, serial, wwid}]}, with every disk that is
+# written to; erase [path], disks that are wiped and not used; table_guids
+# {path: GUID}, by which a later look tells what this run has written
+
+# checked_fields: says what is wrong with them, nothing when they are right
+checked_fields() {
+	jq -r '
+		# (jq takes $ for the end of a line too)
+		def disk: type == "string" and startswith("/dev/") and (.[5:] | length > 0 and (test("[^A-Za-z0-9]") | not));
+		def word: type == "string" and length <= 256 and (explode | all(. >= 32 and . != 127));
+		def guid: type == "string" and length == 36 and (split("-") | map(length) == [8, 4, 4, 4, 12]) and (test("[^0-9A-Fa-f-]") | not);
+		(.disks // []) as $disks | (.erase // []) as $erase
+		| if (.expect | type) != "object" then "the specification has no expect: it says what the disks are"
+		elif (.expect.boot_id | guid | not) then "expect.boot_id is not the id of a boot"
+		elif ($disks | type) != "array" or ($disks | length) == 0 then "the specification names no disks"
+		elif ($erase | type) != "array" then "erase is a list of disks"
+		elif (($disks + $erase) | map(select(disk | not)) | length) > 0 then "the disks are whole paths, /dev/sda: not \(($disks + $erase) | map(select(disk | not)) | .[0] | tojson)"
+		elif (($disks + $erase) | (unique | length) != length) then "a disk is named twice"
+		elif (.expect.disks | type) != "array" or any(.expect.disks[]; type != "object") then "expect.disks is a list of {path, size, serial, wwid}"
+		elif (.expect.disks | map(.path | tojson) | sort) != ($disks + $erase | map(tojson) | sort) then "expect.disks names other disks than disks and erase do"
+		elif any(.expect.disks[]; (.size | type) != "number" or .size <= 0 or .size != (.size | floor)) then "a disk of expect has no size in bytes"
+		elif any(.expect.disks[]; (.serial // "" | word | not) or (.wwid // "" | word | not)) then "a serial number or WWID of expect is no text"
+		elif (.table_guids // {} | type) != "object" or any(.table_guids // {} | .[]; guid | not) then "table_guids gives disks GUIDs"
+		elif (.table_guids // {} | keys) - $disks != [] then "table_guids names \((.table_guids | keys) - $disks | .[0] | tojson), which disks does not"
+		elif (.table_guids // {} | map(ascii_downcase) | (unique | length) != length) then "table_guids gives two disks one GUID"
+		else empty end' <<< "$spec"
+}
+# check_expected: the machine is the one that was looked at: the boot, and
+# under every path the disk that was there. A serial number and a WWID
+# that a disk has are what some place says: each has several
+check_expected() {
+	local path size serial wwid have now
+	[ "$checked" = 1 ] || return 0
+	have="$(disk_fact_boot)"
+	[ "$have" = "$(jq -r .expect.boot_id <<< "$expect")" ] || die "the machine is not the one that was checked: it has started again since"
+	while IFS=$'\037' read -r path size serial wwid; do
+		have="$(disk_fact_size "$path")"
+		[ -n "$have" ] || die "the machine is not the one that was checked: $path is not there now"
+		[ "$have" = "$size" ] || die "the machine is not the one that was checked: $path has $have bytes now, not $size"
+		have="$(disk_fact_serials "$path")"; now="$(head -n 1 <<< "$have")"
+		[ -z "$serial" ] || grep -qxF -- "$(id_text "$serial")" <<< "$have" \
+			|| die "the machine is not the one that was checked: $path has $([ -n "$now" ] && echo "the serial number $now" || echo "no serial number") now, not $(id_text "$serial")"
+		have="$(disk_fact_wwids "$path")"; now="$(head -n 1 <<< "$have")"
+		[ -z "$wwid" ] || grep -qxF -- "${wwid,,}" <<< "$have" \
+			|| die "the machine is not the one that was checked: $path has $([ -n "$now" ] && echo "the WWID $now" || echo "no WWID") now, not $wwid"
+	done < <(jq -r '.expect.disks[] | [.path, (.size | tostring), .serial // "", .wwid // ""] | join("\u001f")' <<< "$expect")
+}
+
+# table_guid DISK: the GUID that its new partition table gets; nothing
+# where none was given
+table_guid() { jq -r --arg d "$1" '.table_guids[$d] // empty' <<< "$expect"; }
 
 # chosen DISK: the installation erases it. (The specification may call a
 # disk by another name than the kernel's, /dev/disk/by-id/...: chosen_disks
@@ -2627,7 +2752,7 @@ check_chosen() {
 	local -a all=()
 	local -A given=() wwid=() serial=() size=() kind=()
 	chosen_disks=""
-	for d in "${disks[@]}"; do
+	for d in "${disks[@]}" "${erase[@]}"; do
 		while read -r path type fs; do
 			[ "$type" != mpath ] || die "$d is a path of the multipath device $path: the installer does not install on multipath disks"
 			case "$type:$fs" in
@@ -2833,6 +2958,17 @@ while IFS= read -r line; do
 	[ "$tran" = usb ] && continue
 	all_disks+=("$path")
 done < <(lsblk -dnr -o PATH,TYPE,RO,TRAN | sort)
+# --checked: the three fields are this run's alone, and good for this
+# boot: the specification that the new system keeps is without them
+expect="{}"
+if [ "$checked" = 1 ]; then
+	bad="$(checked_fields)" || bad="its fields cannot be read"
+	[ -z "$bad" ] || die "--checked: $bad"
+	expect="$(jq -c '{expect, erase: (.erase // []), table_guids: (.table_guids // {})}' <<< "$spec")"
+	spec="$(jq -c 'del(.expect, .erase, .table_guids)' <<< "$spec")"
+elif jq -e '[.expect, .erase, .table_guids] | any(. != null)' >/dev/null <<< "$spec"; then
+	die "expect, erase and table_guids of the specification belong to --checked"
+fi
 disks=()
 wanted="$(jq -r '.disks // [] | .[]' <<< "$spec")"
 if [ -n "$wanted" ]; then
@@ -2847,6 +2983,13 @@ else
 	for d in "${all_disks[@]}"; do case "$d" in /dev/nvme*) ;; *) disks+=("$d") ;; esac; done
 fi
 [ ${#disks[@]} -gt 0 ] || die "no disk found"
+# erase: the disks that are wiped and that the layout does not see
+erase=()
+for d in $(jq -r '.erase // [] | .[]' <<< "$expect"); do
+	is_block "$d" || die "$d is not a block device"
+	[ "$(lsblk -dnr -o TYPE "$d")" = disk ] || die "$d is not a whole disk"
+	erase+=("$d")
+done
 # "first" in layouts: the first disk of at least 4 GiB, so that a small
 # helper disk (a Linode's swap disk, a provider's configuration disk)
 # never takes the boot partitions, whatever name the kernel gave it this
@@ -3005,6 +3148,7 @@ done
 jq -e '[.layout.parts[] | select(.mountpoint == "/")] | length == 1' >/dev/null <<< "$spec" || die "the layout must mount exactly one part at /"
 if [ "$fb" = 1 ]; then fb_check_machine; else check_sizes; fi
 check_left
+check_expected
 return 0
 }
 has_bios=0; has_efi=0; root_dev=""
@@ -3118,6 +3262,7 @@ for x in "${disks[@]}"; do
 	done
 	log "  $x: ${line:-erased, not used}"
 done
+for x in "${erase[@]}"; do log "  $x: erased, not used"; done
 for x in "${all_disks[@]}"; do
 	! chosen "$x" || continue
 	size="$(disk_bytes "$x" 2>/dev/null)" || size=""
@@ -3343,6 +3488,9 @@ for _ in 1 2 3 4 5; do
 	[ -n "$removed" ] || break
 done
 
+# (the disks are as they were when the plan was made, right before the
+# first write once more)
+check_expected
 writing_begins
 log "wiping the disks"
 # the arrays first, while they run: what one holds (a volume group) would
@@ -3358,13 +3506,13 @@ for _ in 1 2 3 4; do
 	done
 	[ -n "$running" ] || break
 done
-for x in "${disks[@]}"; do
+for x in "${disks[@]}" "${erase[@]}"; do
 	for p in $(lsblk -nr -o PATH "$x" | tail -n +2); do wipefs -af "$p" >/dev/null 2>&1 || true; done
 	sgdisk --zap-all "$x" >/dev/null 2>&1 || true
 	wipefs -af "$x" >/dev/null
 	dd if=/dev/zero of="$x" bs=1M count=2 conv=notrunc status=none 2>/dev/null || true
 done
-partprobe "${disks[@]}" >/dev/null 2>&1 || true
+partprobe "${disks[@]}" "${erase[@]}" >/dev/null 2>&1 || true
 udevadm settle
 pvscan --cache >/dev/null 2>&1 || true
 # FreeBSD: its installer partitions, in its own rescue system
@@ -3390,6 +3538,8 @@ for x in "${disks[@]}"; do
 		done
 	done
 	[ ${#args[@]} -gt 0 ] || continue
+	# (a GUID that was given: by it a later look knows the table for this run's)
+	guid="$(table_guid "$x")"; [ -z "$guid" ] || args=("--disk-guid=$guid" "${args[@]}")
 	sgdisk "${args[@]}" "$x" >/dev/null || die "partitioning $x failed"
 done
 partprobe "${disks[@]}" >/dev/null 2>&1 || true
@@ -3475,7 +3625,8 @@ if [ "$family" = freebsd ]; then
 		# the image's backup partition table is where the image ended: it
 		# moves to the end of the disk; and the disk and its partitions get
 		# GUIDs of their own, the image being on several disks
-		sgdisk -e -G "$x" >/dev/null 2>&1 || die "the partition table of the boot image on $x could not be fitted to the disk"
+		guid="$(table_guid "$x")"
+		sgdisk -e -G ${guid:+"--disk-guid=$guid"} "$x" >/dev/null 2>&1 || die "the partition table of the boot image on $x could not be fitted to the disk"
 		partprobe "$x" >/dev/null 2>&1 || true
 		udevadm settle
 		p=""

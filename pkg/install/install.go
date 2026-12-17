@@ -21,7 +21,11 @@
 //
 // The library asks no questions: a program asks for the confirmation
 // before Run (Start changes nothing), because the installation erases
-// every disk of the server. The server fetches the rescue image, the
+// every disk of the server. With a decision about the disks
+// (Installation.Disks, of package disks) it writes to the disks of the
+// decision only, and only while nothing would be lost but what the
+// decision lists: CheckDisks looks at the disks again right before the
+// installer runs. The server fetches the rescue image, the
 // installer and the OS image from the storage itself, so it must reach
 // the storage.
 //
@@ -41,6 +45,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -54,6 +59,7 @@ import (
 	iinst "github.com/ofzhur/ump/internal/install"
 	iprof "github.com/ofzhur/ump/internal/profile"
 	iprov "github.com/ofzhur/ump/internal/provider"
+	"github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/profile"
 	"github.com/ofzhur/ump/pkg/provider"
 )
@@ -72,12 +78,45 @@ type Installation struct {
 	// the machine's part filled in: Hostname, and Disks and
 	// Network.Uplink where the caller knows them. The installation
 	// sends a copy with Storage set to the Installation's Storage and
-	// the private networks set to Private.
+	// the private networks set to Private, and with Erase, Expect and
+	// TableGUIDs as CheckDisks found them (empty without Disks).
 	Spec *profile.Spec
+	// Disks is the decision about the server's disks: what may be lost
+	// there (disks.Survey.Decide, or disks.Blind). With it,
+	//
+	//   - the disks for the system are the decision's, and Spec.Disks is
+	//     empty;
+	//   - CheckDisks runs before RunInstaller: it looks at the disks in
+	//     UMP's rescue system, and unless everything that would be lost is
+	//     listed in the decision, the installation ends there with
+	//     DisksChanged (ErrChanged), and nothing is written;
+	//   - the installer compares the disks once more right before it writes
+	//     (its argument --checked). The storage must hold an installer that
+	//     can: CheckStorage;
+	//   - DetachedOnly and RequireProvedImage hold.
+	//
+	// Nil: RunInstaller erases the disks that Spec names, or every disk,
+	// whatever is on them.
+	Disks *disks.Decision
+	// Half is what an earlier installation with the same decision wrote
+	// to (Checkpoint.Written), where it may have written
+	// (Checkpoint.MayHaveWritten): what it left on those disks may be
+	// lost too. An installation that goes on with its own checkpoint needs
+	// none. An attempt with Half that wrote nothing leaves it as it is: the
+	// next one needs the same Half.
+	Half *disks.Written
+	// Surveyed, when set, receives each look at the disks in UMP's rescue
+	// system (CheckDisks), before its outcome is recorded: also the one
+	// that ends the installation.
+	Surveyed func(*disks.Survey)
 	// Storage is the base URL the server fetches the installer and the
 	// OS image from; profile.DefaultStorage when empty. It takes no user
 	// or password.
 	Storage string
+	// StorageClient asks the storage from this program (CheckStorage, with
+	// Disks only); nil is http.DefaultClient. The server fetches by
+	// itself.
+	StorageClient *http.Client
 	// RescueImage is the base URL of UMP's rescue image, which holds
 	// kexec-into-rescue.sh; Storage + "/rescue" when empty.
 	RescueImage string
@@ -230,7 +269,10 @@ var (
 	// stock installation is the only way in, a network boot (PXE), a
 	// rescue system set up with a private key file (Linode's, through
 	// the Lish console), and an image of UMP's rescue system without the
-	// installer's runner where DetachedOnly is set.
+	// installer's runner where DetachedOnly is set. With a decision about
+	// the disks (Installation.Disks) also one whose way this version does
+	// not know, and an installer in the storage that is too old for it
+	// (CheckStorage).
 	ErrNotCovered = errors.New("not covered by this version of the installation library")
 	// ErrWaited is matched by the error of a step whose wait ran out:
 	// what it waited for did not come.
@@ -250,8 +292,11 @@ var (
 	// exit status 2 after it said that it writes, or after a run that
 	// wrote (Checkpoint.Wrote), matches ErrFailed. It is matched too
 	// when the wipe refused the disks before it changed anything (Wipe);
-	// the server stays in the provider's rescue system. Its text names no
-	// program: the error says which one refused.
+	// the server stays in the provider's rescue system. And it is matched
+	// when the disks are not as they were decided about (ErrChanged): that
+	// call wrote nothing, but an earlier run may have:
+	// Checkpoint.MayHaveWritten says so. Its text names no program: the
+	// error says which one refused.
 	ErrRefused = errors.New("refused on the server")
 	// ErrFailed is matched when a script on the server failed: the entry
 	// script (also when it could not fetch UMP's rescue image), or a step
@@ -356,6 +401,9 @@ func (in *Installation) Check() error {
 	if !in.opensAdmin(admin) {
 		return fmt.Errorf("install: the administrator %s of the specification has none of the installation's keys (Signers), so the new system could not be checked", admin)
 	}
+	if err := in.checkDecision(); err != nil {
+		return err
+	}
 	if _, err := in.spec(); err != nil {
 		return err
 	}
@@ -439,7 +487,9 @@ func (in *Installation) opensAdmin(admin string) bool {
 }
 
 // spec is the specification the installer gets: a copy with the
-// storage and the private networks.
+// storage and the private networks. What belongs to a decision about the
+// disks is not the caller's to set: RunInstaller fills it in
+// (CheckedDisks.fill).
 func (in *Installation) spec() (*profile.Spec, error) {
 	storage, err := storageURL(in.Storage)
 	if err != nil {
@@ -447,6 +497,7 @@ func (in *Installation) spec() (*profile.Spec, error) {
 	}
 	s := *in.Spec
 	s.Storage = storage
+	s.Erase, s.Expect, s.TableGUIDs = nil, nil, nil
 	s.Network.Private, s.Network.PrivateNetworks = nil, nil
 	if len(in.Private) > 0 {
 		s.Network.PrivateNetworks = append([]profile.PrivateSpec(nil), in.Private...)
@@ -844,7 +895,8 @@ func Start(in *Installation) (Checkpoint, error) {
 	if _, _, err := in.RescueEntry().providerWay(); err != nil {
 		return Checkpoint{}, err
 	}
-	return Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepEnterProviderRescue, Way: WayProvider, Address: in.address(), User: "root"}, nil
+	cp := Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepEnterProviderRescue, Way: WayProvider, Address: in.address(), User: "root"}
+	return cp, cp.decided(in.Disks != nil)
 }
 
 // FromRunningSystem checks the installation (Check) and returns the
@@ -869,7 +921,8 @@ func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Ch
 	if user == "" {
 		user = "root"
 	}
-	return Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepLoadImage, Way: WayDirect, Address: in.address(), User: user, HostKeys: HostKeys{Running: hostKeyLine(hostKey)}}, nil
+	cp := Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepLoadImage, Way: WayDirect, Address: in.address(), User: user, HostKeys: HostKeys{Running: hostKeyLine(hostKey)}}
+	return cp, cp.decided(in.Disks != nil)
 }
 
 // Run runs the installation's steps from the checkpoint's to the end,
@@ -885,6 +938,8 @@ func Run(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			run = LoadImage
 		case StepWaitImage:
 			run = WaitImage
+		case StepCheckDisks:
+			run = CheckDisks
 		case StepRunInstaller:
 			run = RunInstaller
 		case StepBootFromDisks:
@@ -917,12 +972,15 @@ func (in *Installation) begin(cp *Checkpoint, step Step) error {
 	if cp.Address == "" {
 		return fmt.Errorf("%w: it has no address", ErrCheckpoint)
 	}
-	return in.Check()
+	if err := in.Check(); err != nil {
+		return err
+	}
+	return cp.decided(in.Disks != nil)
 }
 
 // next moves the checkpoint to the next step and records it.
 func (in *Installation) next(ctx context.Context, cp *Checkpoint, step Step) error {
-	cp.Step, cp.Started, cp.Phase = step, false, ""
+	cp.to(step)
 	return in.record(ctx, cp)
 }
 

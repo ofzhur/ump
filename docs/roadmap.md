@@ -22,7 +22,12 @@ As of December 2026, ump does what the [README](../README.md) and the
 - **What is on the disks:** `ump server disks` looks at a server's disks
   from the running system or the rescue system and says whether data is
   on them, without writing; the same for other programs (`pkg/disks`)
-  ([disks](cli.md#what-is-on-the-disks-ump-server-disks)).
+  ([disks](cli.md#what-is-on-the-disks-ump-server-disks)). `ump server
+  reinstall` says it in its question. Programs can keep what a person
+  decided may be lost, and the installation compares it with the disks
+  right before the first write
+  ([decisions](library.md#a-decision-about-the-disks)); `ump server
+  reinstall` does not ask for such a decision yet.
 - **Network boot:** machines without a provider, your own or on an
   ISP's private network, in `pxe.yaml` (`ump config pxe`), booted into
   UMP's rescue system over the network by `ump pxe serve`, the PXE

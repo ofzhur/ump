@@ -87,7 +87,24 @@ func (s *Survey) Word() string {
 		}
 		return HasData
 	}
-	return s.wordOf(s.lookup(), func(d *Disk) bool { return !d.hidden() })
+	x := s.lookup()
+	return s.withAstray(x, s.wordOf(x, func(d *Disk) bool { return !d.hidden() }))
+}
+
+// withAstray is the word where what lies on no disk that is known counts as
+// well.
+func (s *Survey) withAstray(x *lookup, word string) string {
+	for i := range s.Things {
+		t := &s.Things[i]
+		switch {
+		case word == HasData || t.Role == RoleEmpty || !x.astray(t):
+		case t.Role == RoleData:
+			word = HasData
+		case t.Role == RoleClosed || word == Blank:
+			word = CannotTell
+		}
+	}
+	return word
 }
 
 // wordOf is the word for the disks that count.
@@ -349,9 +366,10 @@ func (s *Survey) closedTexts(x *lookup, skip map[string]bool) ([]string, int) {
 }
 
 // counts says whether a thing lies on a disk that counts for the server's
-// word.
+// word, or on none that is known.
 func (x *lookup) counts(key string) bool {
-	return slices.ContainsFunc(x.disks(key), func(k string) bool { return !x.disk[k].hidden() })
+	on := x.disks(key)
+	return len(on) == 0 || slices.ContainsFunc(on, func(k string) bool { return !x.disk[k].hidden() })
 }
 
 // Sentence says in at most 256 characters what is there: the systems, then
@@ -534,6 +552,8 @@ func (s *Survey) used(x *lookup) (int64, bool) {
 		}
 		seen[t.fsKey()] = true
 		switch {
+		case t.Used >= 0 && x.astray(t):
+			// what lies in a file is in the sum with the file
 		case t.Used >= 0 && sum <= math.MaxInt64-t.Used:
 			sum += t.Used
 		case t.Role != RoleBoot || t.unsure():

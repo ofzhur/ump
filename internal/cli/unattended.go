@@ -252,7 +252,11 @@ func (a *app) reinstallUnattended(cmd *cobra.Command, cfg *config.Config, p *ins
 	case !tail.noProvision:
 		question += " Then ump provision runs " + tail.run.String() + "."
 	}
-	if err := a.confirm(cmd, o.yes, question); err != nil {
+	words, err := a.diskWords(cmd, p, o)
+	if err != nil {
+		return err
+	}
+	if err := a.confirm(cmd, o.yes, words+question); err != nil {
 		return err
 	}
 	unlock, err := a.lockServer(ctx, m, "reinstall")

@@ -469,6 +469,12 @@ func hostile() map[string]string {
 		"data sets of one pool": "[devices]\n" + zfsDevices + "[signatures]\n" + zfsSignatures + "[mounts]\n" +
 			repeat(4*maxDevices, func(i int) string { return fmt.Sprintf("mount 0:1 zfs / /%d l/%d -\n", i, i) }) +
 			"[sets]\n" + repeat(1024, func(i int) string { return "pool l u 1 1 1 ONLINE\n" }) + repeat(maxDevices, func(i int) string { return "btrfs u 600 1 1\n" }),
+		// the same nothing is known of each disk, and all volumes are on all
+		"disks that cannot be told apart": "[devices]\n" + repeat(maxDisks, func(i int) string { return fmt.Sprintf("dev sd%d size=2048\n", i) }) +
+			repeat(250, func(i int) string {
+				return fmt.Sprintf("dev dm-%d size=1 virtual=1 dm=g-v%d dmuuid=LVM-g%d slaves=%s\n", i, i, i, names(maxDisks, "sd%d"))
+			}) + "[signatures]\n" + repeat(maxDisks, func(i int) string { return fmt.Sprintf("sig sd%d type=LVM2_member uuid=p%d\n", i, i) }) +
+			repeat(250, func(i int) string { return fmt.Sprintf("sig dm-%d type=ext4 uuid=u%d\n", i, i) }),
 		"arrays of everything": "[devices]\n" + raidDevices + repeat(10, func(i int) string {
 			return fmt.Sprintf("dev md%d size=1 virtual=1 md=raid1 slaves=%s\n", i, names(500, "sda%d"))
 		}) + "[signatures]\n" + raidSignatures + "[sets]\n" + repeat(maxDevices, func(i int) string { return fmt.Sprintf("member sda1 uuid=%x name=n\n", i) }),
@@ -511,6 +517,34 @@ func TestBigOutput(t *testing.T) {
 			}
 			if d := time.Since(start); d > time.Minute {
 				t.Errorf("it took %v", d)
+			}
+
+			// nor do decisions about such a server
+			start = time.Now()
+			wishes := []Wish{{Way: WayErase}, {Way: WayDisks}, {Way: WayDisks}}
+			for i, k := range s.Disks {
+				wishes[1].Disks = append(wishes[1].Disks, DiskWish{k.Key, UseErase})
+				wishes[2].Disks = append(wishes[2].Disks, DiskWish{k.Key, []string{UseErase, UseLeave}[i%2]})
+			}
+			made := 0
+			for _, w := range wishes {
+				if len(w.Disks) > 0 {
+					w.Disks[0].Use = UseSystem
+				}
+				d, _ := s.Decide(w)
+				if d == nil {
+					continue
+				}
+				made++
+				half := &Written{Disks: d.Write, Tables: []string{"t"}}
+				d.Check(s, nil)
+				d.Check(s, half)
+				d.Targets(s, half)
+				d.After(s)
+			}
+			t.Logf("%d decisions took %v", made, time.Since(start))
+			if d := time.Since(start); d > time.Minute {
+				t.Errorf("decisions took %v", d)
 			}
 		})
 	}

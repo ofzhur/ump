@@ -20,7 +20,8 @@ CLI, such as an inventory service or a Kubernetes controller:
   installation](#the-installation));
 - `github.com/ofzhur/ump/pkg/disks` says what is on a server's disks, as
   `ump server disks` does, without writing to them ([what is on the
-  disks](#what-is-on-the-disks)).
+  disks](#what-is-on-the-disks)), and keeps what a person decided may be
+  lost there ([a decision about the disks](#a-decision-about-the-disks)).
 
 The first two are the code the CLI runs, not a copy: their names are
 aliases of ump's own, so a provider or a profile check fixed for the CLI
@@ -71,9 +72,10 @@ import (
   profile from a storage ([profiles](#profiles)).
 - **The installation** (`pkg/install`): the steps from the provider's
   rescue system to the new system answering (`EnterProviderRescue`,
-  `LoadImage`, `WaitImage`, `RunInstaller`, `BootFromDisks`, `Reboot`,
-  `Verify`), a `Checkpoint` to record and resume from, the progress, and
-  the SSH transport they use (`Dial`) ([the
+  `LoadImage`, `WaitImage`, `CheckDisks` (with a decision about the
+  disks), `RunInstaller`, `BootFromDisks`, `Reboot`, `Verify`), a
+  `Checkpoint` to record and resume from, the progress, and the SSH
+  transport they use (`Dial`) ([the
   installation](#the-installation)); the provider's rescue system
   without an installation (`StartRescue`, `EnterRescue`, `RescueTarget`,
   `LeaveRescue`: [on its own](#the-providers-rescue-system-on-its-own));
@@ -83,9 +85,14 @@ import (
   program](#testing-a-program)).
 - **What is on the disks** (`pkg/disks`): the script that looks
   (`Command`, `Script`), `Parse`, which reads its answer into a
-  `Survey`, and what a survey says: `Word`, `Sentence`, `Shape`, `Hash`
-  and `SameDisk`. `install.Survey` runs it on a connection of `Dial`
-  ([what is on the disks](#what-is-on-the-disks)).
+  `Survey`, and what a survey says: `Word`, `Sentence`, `DiskSentence`,
+  `Shape`, `Hash` and `SameDisk`. `install.Survey` runs it on a
+  connection of `Dial` ([what is on the disks](#what-is-on-the-disks)).
+- **A decision about the disks** (`pkg/disks`): `Decide` makes one of a
+  survey, `Check` compares it with another look, and an installation
+  with it (`Installation.Disks`) writes only while nothing would be lost
+  but what it lists ([a decision about the
+  disks](#a-decision-about-the-disks)).
 
 What the CLI does around the providers, the profiles and the
 installation is not in the library: the configuration file and its
@@ -658,8 +665,9 @@ err = install.Run(ctx, in, &cp)
 
 ### What the program does
 
-- **It asks.** The library asks no questions: the installation erases
-  every disk of the server, so a program asks for the confirmation (and
+- **It asks.** The library asks no questions: without a
+  [decision](#a-decision-about-the-disks) the installation erases every
+  disk of the server, so a program asks for the confirmation (and
   shows `Warnings`, what the provider says stands in the way, such as
   Hetzner Robot's firewall) before `Run`. `Start` changes nothing and
   refuses what this version does not cover, so a program calls it
@@ -779,6 +787,7 @@ stops at the first that fails, the checkpoint saying where.
 | `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; a reset that may have gone out is not sent again |
 | `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
 | `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) and its word, and pins its host key | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
+| `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision; writes nothing | looks again |
 | `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; it is started again, with `wrote` set before, where the server has an ended run of another ID instead and no call read this one's log; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
 | `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
 | `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute) | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
@@ -837,9 +846,11 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
            "registered_keys":["c1:e4:08:..."],"was_up":true}}
 ```
 
-- `format` is `CheckpointFormat`, and `server` the machine's `Ref`: a
-  step refuses the checkpoint of another server or another step
-  (`ErrCheckpoint`).
+- `format` is `CheckpointFormat` (1), or `CheckpointFormatDisks` (2) for
+  an installation with a [decision about the
+  disks](#installing-with-a-decision) until its installer is done. The
+  JSON is the same. `server` is the machine's `Ref`: a step refuses the
+  checkpoint of another server or another step (`ErrCheckpoint`).
 - `step` is the step to run next (`done` at the end; `in-rescue` for an
   entry into the [provider's rescue
   system](#the-providers-rescue-system-on-its-own)), and `started` says
@@ -877,6 +888,12 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   were: a program asks that before it starts the old system again. What
   is not known counts as written. A checkpoint without `wrote` (an older
   version's) is read by its step.
+- `disks` is what `CheckDisks` found: the `decision`'s hash, the
+  `boot_id` of UMP's rescue system, and the `targets`, 64 at most, each
+  with its `path`, `use` (`system` or `erase`), `size`, and where it has
+  them `serial`, `serial_kind` and `wwid`, and with the GUID that its new
+  partition table gets (`table`). It is dropped once the installer ended
+  with 0.
 - `recorded` is the installer's record of the new system: its
   `host_keys` (one per type) and the `facts` of `/etc/ump/install`,
   which `Verify`'s `system.facts` replace. A key in `recorded` is one
@@ -890,16 +907,20 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   `model` and `serial` (as `lsblk` tells them), `signatures` (`removed`
   or `failed`) and `discard` (`done`, `unsupported`, `missing` or
   `failed`).
-- The format stays 1. A checkpoint without `wipe`, `image_word` or
+- A checkpoint of format 1 without `wipe`, `disks`, `image_word` or
   `image_proved` reads as before: at `wait-image`, one without
   `image_word` has no word to compare, as if the system showed none. An
-  older version of the library ignores the fields it does not know.
+  older version of the library ignores the fields it does not know. It
+  does not know decisions about the disks either, and its installer would
+  erase every disk: it refuses format 2 (`ErrCheckpoint`).
 - A checkpoint marshals to `MaxCheckpointSize` (12 KiB) at most, so a
   program's own fields fit beside it in its record. The library keeps
   host keys of 1 KiB at most, and the facts to 4 KiB: whole facts are
   dropped, the last key first, and values are cut at 512 bytes. A wipe
   of many disks keeps their models and serial numbers while they fit:
-  past that, they are dropped, the last disk's first.
+  past that, they are dropped, the last disk's first. Of the disks of a
+  decision the WWIDs are dropped in the same way, where a disk has a
+  serial number.
 
 A step that resumes does not repeat a side effect that must not run
 twice when it cannot tell whether it happened: a reset that may have
@@ -922,6 +943,75 @@ end of `wait-image` the server is asked once more for a key of the type
 of that system's pinned key, so that a system with keys of several
 types is recognised also when the key pinned for it is not the one it
 shows first.
+
+### Installing with a decision
+
+Without more, the installation erases the disks that `Spec.Disks` names,
+or every disk, whatever is on them. With a [decision about the
+disks](#a-decision-about-the-disks) it erases the disks of the decision
+alone, and only while nothing would be lost but what the decision lists:
+
+```go
+in.Disks = d                       // *disks.Decision; Spec.Disks stays empty
+in.Surveyed = func(s *disks.Survey) { /* keep it, also when it passes */ }
+err := in.CheckStorage(ctx)        // before anything is restarted
+cp, err := install.Start(in)
+err = install.Run(ctx, in, &cp)
+var changed *install.DisksChanged
+if errors.As(err, &changed) {
+	// nothing was written by this call: show changed.Differences, and ask again
+	// with changed.Survey
+}
+```
+
+- **The storage needs an installer that can do this.** `CheckStorage`
+  asks it from the program, not from the server
+  (`<Storage>/install/capabilities.json`, 10 seconds and 64 KiB at
+  most, with `StorageClient` where that is set). An installer that is
+  too old, or a storage without the file, is `ErrNotCovered` (`the
+  installer in the storage is too old for this: publish ump v0.11.1 or
+  newer (...)`), a storage that does not answer `ErrStorage`: ask again.
+  `EnterProviderRescue`, and `LoadImage` on the direct way, ask too,
+  before their first side effect.
+- **`check-disks` looks again**, in UMP's rescue system, right before the
+  installer runs, and compares (`Check`, `Targets`). With a difference the
+  installation ends with `*DisksChanged`: it has the `Differences` and the
+  `Survey`, and matches `ErrRefused` and `ErrChanged`. That call wrote
+  nothing, but an earlier run may have: `Checkpoint.MayHaveWritten` says
+  so. The server stays in UMP's rescue system.
+- **The installer compares once more**, right before its first write: each
+  disk's size, serial number and WWID, and the boot
+  ([`--checked`](../install/README.md#checked-disks)). Where something is
+  different, it ends with status 2 (`ErrRefused`).
+- **`RunInstaller` looks again before another run**: when an installer
+  ran since `check-disks`, or when `Disks` is another decision than the
+  one that was checked. It fails as `CheckDisks` does, and
+  `MayHaveWritten` is true then where an earlier run wrote.
+- `Surveyed` gets each look in UMP's rescue system, before its outcome is
+  recorded. `DetachedOnly` and `RequireProvedImage` hold with a decision,
+  whatever they are set to. Ways of a decision that this version does not
+  know are `ErrNotCovered`.
+- **Trying again after a failure.** An installation that goes on with its
+  own checkpoint knows what it wrote to. One with a new checkpoint is told
+  by `Half`: the program keeps `Checkpoint.Written()` of the record from
+  before the installer started, and passes it on when `MayHaveWritten` is
+  true. An attempt that stopped before it wrote changes nothing about
+  that: the program keeps the `Half` that it passed to it for the next
+  one, until an installation with this decision is done. `MayHaveWritten`
+  speaks of its own checkpoint only: with a `Half` the disks were written
+  already. What the failed attempt left on those disks may then be lost
+  too, while their partition tables have the GUIDs that it gave them, or
+  are not there. The disks of an installer that stopped before it wrote
+  anything are no such disks.
+- **An old system on a disk that stays may start first.** When `Verify`
+  waits in vain, and the server shows the host key of the system that it
+  ran before, the error matches `ErrOldSystem` beside `ErrWaited`.
+
+Until the installer is done, the checkpoint has format 2
+(`CheckpointFormatDisks`). An older version of the library refuses it at
+every step (`ErrCheckpoint`) and writes nothing, and so does this version
+where the `Installation` has no `Disks`. `Checkpoint.Validate` and
+`ParseCheckpoint` read the formats 1 and 2.
 
 ### Host keys on the way
 
@@ -1346,7 +1436,16 @@ of a disk without signature and table; it is empty when one of them
 could not be read.
 
 Volumes of the provider, USB disks and read-only disks do not change the
-word of the server. They have a word of their own and a note.
+word of the server. They have a word of their own and a note, and
+`DiskSentence` says what one of them holds: `sdb, a volume of the
+provider (537 GB), holds ext4 "customers", 412 GB used`. A decision
+leaves them alone unless it names them; an installation without a
+decision and without `Spec.Disks` erases every disk but USB and read-only
+ones, so a program that asks before it shows these sentences too.
+
+What lies on no known disk, such as an encrypted container in a file or a
+volume group on a loop device, counts for the word: data in it is
+`HasData`, a closed one `CannotTell`.
 
 `Sentence` says it for people in at most 256 characters, with the names
 of the server in double quotes. `Shape` is the same for servers that
@@ -1386,6 +1485,90 @@ use `SameDisk` to find a disk again.
   `Place` says where it is: the partition's GUID, and the disk with the
   first sector. With the same contents at another place it has moved;
   with other contents at the same place it is another thing.
+
+### A decision about the disks
+
+A `Decision` says what may be lost on a server's disks and what must
+stay. A person makes it once, looking at a survey, and a program keeps it
+as JSON. Right before something is written, it is compared with a new
+look. All of it is computed: no clock, no network, no SSH.
+
+```go
+d, plan := s.Decide(disks.Wish{Way: disks.WayDisks, Disks: []disks.DiskWish{
+	{Key: nvme0, Use: disks.UseSystem},
+	{Key: nvme1, Use: disks.UseSystem},
+	{Key: sda, Use: disks.UseLeave},
+}})
+// d is nil where plan.Problems has something; plan.Gone, plan.Stays and
+// plan.Warnings are for the person who decides
+differences := d.Check(later, nil) // none: nothing is lost but what d lists
+```
+
+- **`Wish`** is what a form sends. The way `erase` takes every disk but
+  volumes of the provider, USB disks and read-only ones; `Volumes` names
+  the volumes that are erased too. The way `disks` has a use for each
+  disk of the survey: `system`, `erase` (erased, and not used) or
+  `leave`. A disk without one is a problem, and nobody means all disks by
+  forgetting one.
+- **`Plan`** says it in words: the disks, what is `Gone`, what `Stays`,
+  the `Warnings` and the `Problems`, each with the field of the wish and
+  the key of the disk. Not possible are: a volume group, an array or
+  another group of which one disk goes and another stays; something that
+  stays and needs something that goes, such as its journal; disks that
+  cannot be told apart and have different uses; a disk that ump does not
+  install on (`Unusable`, read-only or USB); single disks where there is
+  too much to list. An encrypted volume whose key file is erased is the
+  exception: it is listed as gone, with a warning, also when its own disk
+  stays.
+- **What lies on a disk that nobody can tell**, in a file or on a physical
+  volume that was not found, is listed as gone, and its text says that it
+  is lost if its disk is erased. Where a disk stays there is a warning too
+  (`WarnDisk`). `Loses` is true then, and a new one is a difference.
+- **`Decision`** lists the disks that may be written to (`Write`), and
+  the things that go and stay, with all their identities. All of it comes
+  from the survey. It does not depend on the system that is to be
+  installed. `Loses` says whether anything known, or anything that nobody
+  could look into, is lost with it. `Hash` is the same for two decisions
+  that say the same; it protects nothing. `ParseDecision` reads the JSON:
+  64 KiB at most, and a field that it does not know is an error.
+- **`Blind`** is a decision about a server that nobody could look at. Its
+  way is `erase`, and `Allow` says what the server may hold when it is
+  looked at: nothing (`ifBlank`), an old system alone (`ifOldSystem`), or
+  whatever is there (`anything`).
+- **`Check`** compares by identity, never by the names of devices: a
+  disk or a volume that has another name now is the same one. Something
+  new on a disk that goes, other contents at a listed place, a thing that
+  holds much more than it did (more than a quarter and 5 GB, or more than
+  100 GB), one that is mounted now and nobody used, something missing of
+  what stays, a disk that is gone, another machine, and disks that could
+  not be read: each is a `Difference` with a `Code`, a `Text` for people
+  and the `Key`. So are something that stays and needs something that goes
+  or lies partly on a disk that goes (`needs`), disks that cannot be told
+  apart (`not-apart`), a disk that ump does not install on (`unusable`),
+  and a server that holds more than a decision of `Blind` allows
+  (`not-blank`). The codes are the constants `Diff...`. With any of them,
+  write nothing and ask again.
+- **`Targets`** finds the disks of the decision in a look, with their
+  paths in that boot. `Written` is what a failed installation left there:
+  as the last argument of `Check` and `Targets` it covers what is on
+  those disks while their partition tables have the GUIDs that the
+  installation gave them, or are not there. Of disks without a serial
+  number and a WWID, one without a table counts only while there are no
+  more of its size than the installation wrote to. Such a disk is known by
+  its partition table or by what is on it; where that is nothing but
+  unknown bytes, by being the only disk of its size with unknown bytes.
+- **`After`** compares with a look after the installation: what was to
+  stay and is not there, or `unread`, when the look cannot be compared.
+  What lay in something that is closed now, such as a volume in a locked
+  container, is not missing while the container is there. One whose header
+  is on another disk is there while both are.
+
+`Thing.Inactive` says that a volume or an array is not active: nobody
+could look into it. Everything inside a closed container or an inactive
+volume goes with it, whatever it is; the plan says so.
+
+An installation takes the decision as `Installation.Disks`
+([installing with a decision](#installing-with-a-decision)).
 
 ## Testing a program
 
@@ -1444,6 +1627,17 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   `Signatures` is `failed`; 2, a refusal with its `Reason`, which
   changes nothing), or a connection that drops half-way (`Drop`). A
   wipe that ran leaves nothing to boot on the disks.
+- **The disks:** every system answers the look of `install.Survey` from a
+  description in the shape of a `Survey`. `SetDisks` sets it,
+  `DefaultSurvey` is what a machine has that nobody set
+  (`DefaultDisks`, with Ubuntu on the first), and `Disks` says what is
+  there now: the installer and the wipe change it. A test changes the
+  disks between two looks with `SetDisks`, and takes one out with
+  `LoseDisk`. A description that a look could not say again is refused,
+  such as snapshots, caches and things that need others elsewhere.
+  `Options.OldInstaller` is an installer that does not know `--checked`,
+  whatever the storage says; `Options.OldSystemStarts` starts the old
+  system after an installation.
 - **What a test reads:** the side effects in order (`Effects`: arm,
   disarm, reset, power-on, power-off, entry, install, reboot, wipe), the
   specification the installer got (`Spec`), and each system's host keys
@@ -1494,6 +1688,13 @@ use it as well.
   `ErrFailed` (signatures left on the disks it names, another exit
   status, or output it cannot read), `ErrConnectionLost` (call again),
   `ErrCheckpoint`, and `ErrAuth` from its login (nothing changed).
+  With a [decision about the disks](#installing-with-a-decision) there
+  are three more: **`ErrChanged`** (beside `ErrRefused`; `*DisksChanged`
+  says what is different; that call wrote nothing, but an earlier run may
+  have: `Checkpoint.MayHaveWritten` says so), **`ErrStorage`** (the
+  storage did not say whether its installer is new enough) and
+  **`ErrOldSystem`** (beside `ErrWaited`: the server started the system
+  that it ran before).
   They are wrapped; test with `errors.Is`. See [the
   installation](#the-installation) and [wiping disks](#wiping-disks).
 - **`ErrNotInMemory`**, **`ErrInstallerRunning`** and
@@ -1523,6 +1724,21 @@ New after v0.11.0. Nothing that was there changed its name.
 
 The package `pkg/disks`, and `install.Survey` ([what is on the
 disks](#what-is-on-the-disks)).
+
+Installing with a [decision about the
+disks](#installing-with-a-decision), in `pkg/install`:
+`Installation.Disks`, `Half`, `Surveyed`, `StorageClient` and
+`CheckStorage`; the step `check-disks` (`StepCheckDisks`, `CheckDisks`);
+`Checkpoint.Disks` and `Checkpoint.Written`; `CheckpointFormatDisks`, the
+format of such an installation's checkpoints, which v0.11.0 refuses;
+`DisksChanged`, `ErrChanged`, `ErrStorage` and `ErrOldSystem`. In
+`pkg/profile`, `Spec` has `Erase`, `Expect` and `TableGUIDs`, which only
+the installation fills: it replaces what a program puts there. In
+`pkg/install/installtest`: `SetDisks`, `Disks`, `LoseDisk`,
+`DefaultSurvey`, `Options.OldInstaller` and `Options.OldSystemStarts`.
+A program that sets no `Disks` installs as before, with any installer;
+one that does needs a storage whose `install.sh` has the feature
+[`checked`](../install/README.md#what-an-installer-can-do).
 
 In `pkg/install`: `Checkpoint.ImageWord`, `HostKeys.ImageProved` and
 `Installation.RequireProvedImage`, and in `pkg/install/installtest`

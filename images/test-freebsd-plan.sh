@@ -178,7 +178,7 @@ defaults() {
 	efi=1; arch=amd64; memory=64224; layout=zfs; wanted=""; os=freebsd-15.1; family=freebsd; mitigations=false; kernel_extra=""
 	mac=0c:c4:7a:aa:bb:11; ip4=203.0.113.10/26,203.0.113.1; ip6=""
 	words="console=ttyS0,115200n8 console=tty0 ump.hostname=web-01 ump.mac=0c:c4:7a:aa:bb:11 ump.ip=203.0.113.10/26,203.0.113.1 ump.dns=1.1.1.1,8.8.8.8 ump.authorized_keys=c3NoLWVkMjU1MTkK"
-	resolvers="1.1.1.1,8.8.8.8"; hostname=web-01; keys=2; record=""
+	resolvers="1.1.1.1,8.8.8.8"; hostname=web-01; keys=2; record=""; checked=0
 	unpacked_mb=747; rescue=freebsd-15.1; rescue_system=freebsd; rescue_features="boot-config"; rescue_memory_mb=619; rescue_disk_mb=194; rescue_there=1
 }
 

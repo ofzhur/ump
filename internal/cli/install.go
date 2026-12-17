@@ -180,7 +180,9 @@ installer's plan and the playbooks without touching a disk or the
 inventory; --no-reboot leaves the server in the rescue system after the
 installation, recorded but not provisioned (ump provision --hosts
 HOSTNAME after the reboot). Asks for confirmation on a terminal;
-without one, --yes is required.
+without one, --yes is required. Where the running system lets UMP in,
+the question begins with what is on the disks, as ump server disks says
+it: ump looks for 20 seconds at most and writes nothing.
 
 The installer checks before it writes: that the layout fits the disks,
 that nothing a layout erases lies on a disk --disks leaves alone too (a
@@ -879,7 +881,11 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	if err := a.checkArch(ctx, cmd, m, p.spec.OS, p.storage, p.logins, keyPath, o.yes); err != nil {
 		return err
 	}
-	if err := a.confirm(cmd, o.yes, question); err != nil {
+	words, err := a.diskWords(cmd, p, o)
+	if err != nil {
+		return err
+	}
+	if err := a.confirm(cmd, o.yes, words+question); err != nil {
 		return err
 	}
 	// the server is locked for the whole installation and its

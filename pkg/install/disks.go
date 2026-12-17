@@ -1,0 +1,387 @@
+// Copyright 2026 Oleg Zhurko
+// Author: Oleg Zhurko <oleg@zhurko.de>
+// SPDX-License-Identifier: Apache-2.0
+
+package install
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/ofzhur/ump/pkg/disks"
+	"github.com/ofzhur/ump/pkg/profile"
+)
+
+// ErrChanged is matched, beside ErrRefused, by the error of CheckDisks and
+// RunInstaller when the disks are not as they were decided about
+// (DisksChanged): somebody has to decide again. That call wrote nothing,
+// but an earlier run may have: Checkpoint.MayHaveWritten says so.
+var ErrChanged = errors.New("the disks are not as they were decided about")
+
+// DisksChanged is the error of an installation whose decision about the
+// disks (Installation.Disks) does not cover what is on them. It matches
+// ErrRefused and ErrChanged.
+type DisksChanged struct {
+	// Server is the server's name.
+	Server string
+	// Differences are what the decision does not cover, one at least.
+	Differences []disks.Difference
+	// Survey is the look in which they were seen.
+	Survey *disks.Survey
+}
+
+// maxDifferences is how many differences an error names.
+const maxDifferences = 3
+
+func (e *DisksChanged) Error() string {
+	var words []string
+	for _, d := range e.Differences[:min(len(e.Differences), maxDifferences)] {
+		words = append(words, d.Text)
+	}
+	if n := len(e.Differences) - len(words); n > 0 {
+		words = append(words, fmt.Sprintf("and %d more", n))
+	}
+	return "the disks of " + e.Server + " are not as they were decided about: " + strings.Join(words, "; ")
+}
+
+// Is matches ErrRefused and ErrChanged.
+func (e *DisksChanged) Is(target error) bool { return target == ErrRefused || target == ErrChanged }
+
+// CheckedDisks are the disks that CheckDisks found for a decision
+// (Checkpoint.Disks). Their names are good for the boot of UMP's rescue
+// system in which it looked.
+type CheckedDisks struct {
+	// Decision is the decision's hash (disks.Decision.Hash): RunInstaller
+	// with another decision looks at the disks again.
+	Decision string `json:"decision"`
+	BootID   string `json:"boot_id"`
+	// Targets are the disks of the new system in the order in which the
+	// installer takes them, then those that are erased and not used.
+	Targets []CheckedDisk `json:"targets"`
+}
+
+// CheckedDisk is a disk that the installer may write to, with what it
+// compares it with right before it writes.
+type CheckedDisk struct {
+	// Path is /dev/sda; Use is disks.UseSystem or disks.UseErase.
+	Path string `json:"path"`
+	Use  string `json:"use"`
+	// Serial and WWID are empty where the disk has none, and WWID too
+	// where the checkpoint would grow past MaxCheckpointSize otherwise.
+	// SerialKind is the serial number's kind of identity where that does
+	// not follow from the path.
+	Serial     string `json:"serial,omitempty"`
+	SerialKind string `json:"serial_kind,omitempty"`
+	WWID       string `json:"wwid,omitempty"`
+	Size       int64  `json:"size"`
+	// Table is the GUID of the partition table that the installer makes;
+	// empty for a disk that is only erased, which gets none.
+	Table string `json:"table,omitempty"`
+}
+
+// serialKind is the kind of the serial number that a disk with this path
+// has as a rule.
+func serialKind(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/dev/nvme"):
+		return disks.IDSerialNVMe
+	case strings.HasPrefix(path, "/dev/sd"):
+		return disks.IDSerialVPD
+	}
+	return disks.IDSerialUdev
+}
+
+var (
+	// diskPath is the form of the paths that the installer takes with
+	// --checked, guidForm that of a partition table's GUID and of a boot's
+	// id.
+	diskPath = regexp.MustCompile(`^/dev/[A-Za-z0-9]{1,32}$`)
+	guidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+)
+
+// maxCheckedDisks is the most disks of a decision (a survey lists no more).
+const maxCheckedDisks = 64
+
+// validate checks the disks of a checkpoint. An error repeats no serial
+// number.
+func (c *CheckedDisks) validate() error {
+	system, seen := 0, map[string]bool{}
+	text := func(s string) bool { return len(s) <= maxField && !strings.ContainsFunc(s, unicode.IsControl) }
+	for i, d := range c.Targets {
+		switch {
+		case !diskPath.MatchString(d.Path) || seen[d.Path]:
+			return fmt.Errorf("disk %d has no path of its own", i+1)
+		case d.Use != disks.UseSystem && d.Use != disks.UseErase:
+			return fmt.Errorf("disk %s: unknown use %q", d.Path, d.Use)
+		case d.Size <= 0:
+			return fmt.Errorf("disk %s: size %d", d.Path, d.Size)
+		case !text(d.Serial) || !text(d.SerialKind) || !text(d.WWID):
+			return fmt.Errorf("disk %s: its serial number or WWID is no text", d.Path)
+		case (d.Use == disks.UseSystem || d.Table != "") && !guidForm.MatchString(d.Table):
+			return fmt.Errorf("disk %s: no GUID of a partition table", d.Path)
+		}
+		seen[d.Path] = true
+		if d.Use == disks.UseSystem {
+			system++
+		}
+	}
+	switch {
+	case !text(c.Decision):
+		return errors.New("no hash of a decision")
+	case !guidForm.MatchString(c.BootID):
+		return errors.New("no id of a boot")
+	case system == 0:
+		return errors.New("no disk for the system")
+	case len(c.Targets) > maxCheckedDisks:
+		return fmt.Errorf("%d disks, more than %d", len(c.Targets), maxCheckedDisks)
+	}
+	return nil
+}
+
+// Written is what the installation with this checkpoint writes to, for the
+// Half of another one with the same decision: a program keeps it from the
+// record before the installer starts on, and passes it on once
+// MayHaveWritten says that the disks may have been written. It is nil
+// without a decision, before CheckDisks passed, and once the installer is
+// done.
+func (cp *Checkpoint) Written() *disks.Written {
+	if cp.Disks == nil {
+		return nil
+	}
+	w := &disks.Written{Disks: []disks.DiskRef{}, Tables: []string{}}
+	for _, d := range cp.Disks.Targets {
+		kind := d.SerialKind
+		if kind == "" {
+			kind = serialKind(d.Path)
+		}
+		w.Disks = append(w.Disks, disks.Target{Path: d.Path, Serial: d.Serial, SerialKind: kind, WWID: d.WWID, Size: d.Size}.Ref(d.Use))
+		if d.Table != "" {
+			w.Tables = append(w.Tables, d.Table)
+		}
+	}
+	return w
+}
+
+// checkDecision checks what belongs to a decision about the disks.
+func (in *Installation) checkDecision() error {
+	d := in.Disks
+	switch {
+	case d == nil && in.Half != nil:
+		return errors.New("install: Half belongs to a decision about the disks (Disks)")
+	case d == nil:
+		return nil
+	case len(in.Spec.Disks) > 0:
+		return errors.New("install: the specification names disks (Spec.Disks), and so does the decision (Disks): leave those of the specification out")
+	case d.Way != disks.WayErase && d.Way != disks.WayDisks:
+		return fmt.Errorf("%w: a decision of the way %q; this version erases everything (%s), or disk by disk (%s)", ErrNotCovered, clip(d.Way, maxField), disks.WayErase, disks.WayDisks)
+	}
+	if err := d.Validate(); err != nil {
+		return fmt.Errorf("install: %w", err)
+	}
+	return nil
+}
+
+// provedOnly says whether only a proved host key of UMP's rescue system
+// counts (RequireProvedImage), and detachedOnly whether the installer runs
+// detached only (DetachedOnly): both hold with a decision about the disks.
+func (in *Installation) provedOnly() bool   { return in.RequireProvedImage || in.Disks != nil }
+func (in *Installation) detachedOnly() bool { return in.DetachedOnly || in.Disks != nil }
+
+// holds is the name of such a field for an error: it holds because the
+// caller set it, or because of the decision.
+func holds(field string, set bool) string {
+	if set {
+		return field
+	}
+	return field + " (it holds with a decision about the disks)"
+}
+
+// CheckDisks looks at the server's disks in UMP's rescue system, whose host
+// key is pinned, and compares them with the decision
+// (Installation.Disks). It writes nothing and may run again. When nothing
+// would be lost but what the decision lists, the checkpoint keeps which
+// disks the installer may write to (Checkpoint.Disks); else the step fails
+// with DisksChanged, and the server stays in UMP's rescue system.
+// Installation.Surveyed gets the look either way. Next: RunInstaller.
+func CheckDisks(ctx context.Context, in *Installation, cp *Checkpoint) error {
+	const step = StepCheckDisks
+	if err := in.begin(cp, step); err != nil {
+		return err
+	}
+	switch {
+	case in.Disks == nil:
+		return fmt.Errorf("%w: it is at step %s, and the Installation has no decision about the disks (Disks)", ErrCheckpoint, step)
+	case cp.HostKeys.Image == "":
+		return fmt.Errorf("%w: it has no host key of UMP's rescue system", ErrCheckpoint)
+	}
+	c, err := in.dialPinned(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image)
+	if err != nil {
+		return fmt.Errorf("UMP's rescue system on %s does not let the installation in: %w", cp.Address, err)
+	}
+	defer c.Close()
+	if err := in.checkProved(cp, c); err != nil {
+		return err
+	}
+	if err := in.checkDisks(ctx, c, cp, step); err != nil {
+		return err
+	}
+	return in.next(ctx, cp, StepRunInstaller)
+}
+
+// checkDisks is CheckDisks over a connection; it records nothing.
+func (in *Installation) checkDisks(ctx context.Context, c *Client, cp *Checkpoint, step Step) error {
+	name := in.Machine.Name
+	in.say(step, "Looking at the disks of %s: nothing is written.", name)
+	s, err := Survey(ctx, c, disks.Options{Rescue: true})
+	if err != nil {
+		return fmt.Errorf("what is on the disks of %s could not be compared with what was decided: %w", name, err)
+	}
+	if in.Surveyed != nil {
+		in.Surveyed(s)
+	}
+	half := in.half(cp)
+	differences := in.Disks.Check(s, half)
+	var targets *disks.Targets
+	if len(differences) == 0 {
+		targets, differences = in.Disks.Targets(s, half)
+	}
+	if len(differences) > 0 {
+		return &DisksChanged{Server: name, Differences: differences, Survey: s}
+	}
+	if !guidForm.MatchString(s.Boot) {
+		return fmt.Errorf("UMP's rescue system on %s does not say which boot it is", cp.Address)
+	}
+	out := &CheckedDisks{Decision: in.Disks.Hash(), BootID: s.Boot}
+	var system, erased []string
+	tables := earlierTables(s, half)
+	for _, t := range targets.System {
+		d := checkedDisk(t, disks.UseSystem)
+		if d.Table = tables[t.Key]; d.Table == "" {
+			d.Table = newGUID()
+		}
+		out.Targets, system = append(out.Targets, d), append(system, d.Path)
+	}
+	for _, t := range targets.Erase {
+		out.Targets, erased = append(out.Targets, checkedDisk(t, disks.UseErase)), append(erased, t.Path)
+	}
+	cp.Disks = out
+	fitDisks(cp)
+	also := ""
+	if len(erased) > 0 {
+		also = "; erased and not used: " + strings.Join(erased, ", ")
+	}
+	in.say(step, "The disks of %s are as they were decided about: %s goes on %s%s.", name, in.Spec.OS, strings.Join(system, ", "), also)
+	return nil
+}
+
+// checkedDisk is the target as a checkpoint keeps it, without a table.
+func checkedDisk(t disks.Target, use string) CheckedDisk {
+	d := CheckedDisk{Path: t.Path, Use: use, Serial: t.Serial, WWID: t.WWID, Size: t.Size}
+	if t.Serial != "" && t.SerialKind != serialKind(t.Path) {
+		d.SerialKind = t.SerialKind
+	}
+	return d
+}
+
+// earlierTables are the partition tables that an earlier attempt made, by
+// the key of their disk: their GUIDs are given again, so that the disks
+// are known again should this attempt end before it makes new tables.
+func earlierTables(s *disks.Survey, half *disks.Written) map[string]string {
+	tables, given := map[string]string{}, map[string]bool{}
+	if half == nil {
+		return tables
+	}
+	for _, d := range s.Disks {
+		table := strings.ToLower(d.Table)
+		made := slices.ContainsFunc(half.Tables, func(g string) bool { return strings.EqualFold(g, table) })
+		if made && guidForm.MatchString(table) && !given[table] {
+			tables[d.Key], given[table] = table, true
+		}
+	}
+	return tables
+}
+
+// half is what earlier attempts left: what the caller says, and what this
+// checkpoint's own installer wrote, once one may have written: until then
+// its disks are those that it was to write to, and nothing on them is
+// anybody's leftover.
+func (in *Installation) half(cp *Checkpoint) *disks.Written {
+	var own *disks.Written
+	if cp.Wrote {
+		own = cp.Written()
+	}
+	var out disks.Written
+	for _, w := range []*disks.Written{in.Half, own} {
+		if w == nil {
+			continue
+		}
+		// a disk that both name is listed once: of disks without a serial
+		// number only so many are taken for the attempt's as it has of a size
+		rest := slices.Clone(out.Disks)
+		for _, d := range w.Disks {
+			same := func(o disks.DiskRef) bool { return o.Size == d.Size && slices.Equal(o.IDs, d.IDs) }
+			if i := slices.IndexFunc(rest, same); i >= 0 {
+				rest = slices.Delete(rest, i, i+1)
+			} else {
+				out.Disks = append(out.Disks, d)
+			}
+		}
+		out.Tables = append(out.Tables, w.Tables...)
+	}
+	if len(out.Disks) == 0 {
+		return nil
+	}
+	return &out
+}
+
+// roomForRun is what a checkpoint grows by while the installer runs
+// (InstallerRun).
+const roomForRun = 256
+
+// fitDisks keeps the checkpoint within MaxCheckpointSize: the WWIDs of the
+// disks that have a serial number are dropped, the last disk's first, while
+// it is larger.
+func fitDisks(cp *Checkpoint) {
+	targets := cp.Disks.Targets
+	for i := len(targets) - 1; i >= 0; i-- {
+		if data, err := json.Marshal(cp); err == nil && len(data) <= MaxCheckpointSize-roomForRun {
+			return
+		}
+		if targets[i].Serial != "" {
+			targets[i].WWID = ""
+		}
+	}
+}
+
+// newGUID makes a random GUID (version 4) for a partition table.
+func newGUID() string {
+	var b [16]byte
+	rand.Read(b[:]) // it never fails: crypto/rand ends the program instead
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// fill puts the disks into the specification: those for the new system,
+// those to be erased, what each has to be, and the GUIDs of the new
+// tables.
+func (c *CheckedDisks) fill(spec *profile.Spec) {
+	spec.Disks, spec.Erase = nil, nil
+	spec.Expect = &profile.ExpectSpec{BootID: c.BootID, Disks: []profile.ExpectedDisk{}}
+	spec.TableGUIDs = map[string]string{}
+	for _, d := range c.Targets {
+		spec.Expect.Disks = append(spec.Expect.Disks, profile.ExpectedDisk{Path: d.Path, Size: d.Size, Serial: d.Serial, WWID: d.WWID})
+		if d.Use == disks.UseErase {
+			spec.Erase = append(spec.Erase, d.Path)
+			continue
+		}
+		spec.Disks = append(spec.Disks, d.Path)
+		spec.TableGUIDs[d.Path] = d.Table
+	}
+}

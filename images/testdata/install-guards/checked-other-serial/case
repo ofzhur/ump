@@ -1,0 +1,8 @@
+# another disk of the same model has the name
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+wanted=/dev/sda; checked=1; change='.expect.disks[0].serial = "zc1a2b32"'
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

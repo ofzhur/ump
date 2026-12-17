@@ -20,9 +20,18 @@
 #   copied-disk     the same, where d is a copy of c, which is erased
 #   dead-disk       an installation on a, while d is there and cannot be read
 #
+# and with a decision about the disks, which the library makes and checks
+# (pkg/install, TestDecisionInQEMU):
+#
+#   decided         a and b for the system, beside a volume group on c and d
+#   names-swapped   the same for a alone, which has b's name when the
+#                   installation looks
+#   volume-added    a volume was added on b after the decision: refused
+#
 # Usage: test-disks.sh [CASE...]   (default: every case)
 # Needs the rescue image in images/rescue/out/<arch> and the image of OS in
-# images/base/out/OS/<arch>; qemu-system-<arch>, ssh, python3, jq and nc.
+# images/base/out/OS/<arch>; qemu-system-<arch>, ssh, python3, jq and nc, and
+# go for the last three cases.
 # Environment: OS (default debian-13), ARCH (default this machine's),
 # RESCUE, IMAGE (their directories), INSTALL (the installer; an older one
 # shows what each case did before), MEM (MB, default 2560), TIMEOUT (s),
@@ -39,7 +48,9 @@ INSTALL="${INSTALL:-$ROOT/install/install.sh}"
 MEM="${MEM:-2560}"
 TIMEOUT="${TIMEOUT:-900}"
 BOOT="${BOOT:-1}"
-for t in ssh ssh-keygen python3 jq nc; do command -v "$t" >/dev/null || { echo "test-disks.sh: $t is missing" >&2; exit 2; }; done
+need="ssh ssh-keygen python3 jq nc"
+case " $* " in "  " | *" decided "* | *" names-swapped "* | *" volume-added "*) need="$need go" ;; esac
+for t in $need; do command -v "$t" >/dev/null || { echo "test-disks.sh: $t is missing" >&2; exit 2; }; done
 [ -f "$RESCUE/vmlinuz" ] && [ -f "$RESCUE/initrd.zst" ] || { echo "test-disks.sh: no rescue image in $RESCUE" >&2; exit 2; }
 [ -f "$IMAGE/manifest.json" ] && [ -f "$IMAGE/rootfs.tar.zst" ] || { echo "test-disks.sh: no image in $IMAGE" >&2; exit 2; }
 # sums FILE...: the sha256 of each (side by side: they are gigabytes)
@@ -96,7 +107,8 @@ print(*[x.getsockname()[1] for x in s])')
 mkdir -p "$WORK/storage/os/$OS/$ARCH" "$WORK/storage/os/gone/$ARCH" "$WORK/storage/install"
 cp "$IMAGE/manifest.json" "$WORK/storage/os/$OS/$ARCH/"; cp "$IMAGE/manifest.json" "$WORK/storage/os/gone/$ARCH/"
 ln -s "$(cd "$IMAGE" && pwd)/rootfs.tar.zst" "$WORK/storage/os/$OS/$ARCH/rootfs.tar.zst"
-cp "$ROOT/install/motd.sh" "$ROOT/install/bashrc.sh" "$WORK/storage/install/"
+cp "$ROOT/install/motd.sh" "$ROOT/install/bashrc.sh" "$ROOT/install/capabilities.json" "$WORK/storage/install/"
+cp "$INSTALL" "$WORK/storage/install/install.sh"
 python3 -I -m http.server --bind 127.0.0.1 --directory "$WORK/storage" "$HTTP" > "$WORK/http.log" 2>&1 &
 http_pid=$!
 
@@ -116,9 +128,12 @@ new_disks() {
 # in: by the serial number
 DISKS_OF='for l in /dev/sd* /dev/nvme?n1; do [ "$(lsblk -dno TYPE "$l" 2>/dev/null)" = disk ] || continue; s="$(lsblk -dno SERIAL "$l" | tr -d " ")"; case "$s" in UMPTEST[A-D]) printf "%s=%s\n" "$(printf "%s" "${s#UMPTEST}" | tr A-D a-d)" "$l" ;; UMPTESTE) if [ -z "${e1:-}" ]; then e1="$l"; echo "e1=$l"; else echo "e2=$l"; fi ;; esac; done'
 run() { ssh -i "$WORK/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -p "$PORT" "${LOGIN:-root}@127.0.0.1" "$@"; }
-# boot rescue|disk: the machine, up to a shell
+# boot rescue|disk: the machine, up to a shell. With swapped=1 the disks a
+# and b are in each other's place.
+swapped=0
 boot() {
-	local k=() i waited=0
+	local k=() i waited=0 nvme=(-device nvme,drive=da,serial=UMPTESTA -device nvme,drive=db,serial=UMPTESTB)
+	[ "$swapped" = 0 ] || nvme=(-device nvme,drive=db,serial=UMPTESTB -device nvme,drive=da,serial=UMPTESTA)
 	halt
 	if [ "$1" = rescue ]; then
 		LOGIN=root
@@ -129,8 +144,7 @@ boot() {
 	"$qemu" "${machine[@]}" -m "$MEM" -smp 2 -nographic \
 		-drive "if=pflash,format=raw,readonly=on,file=$WORK/code.fd" -drive "if=pflash,format=raw,file=$WORK/vars.fd" ${k[@]+"${k[@]}"} \
 		-netdev "user,id=n0,restrict=on,hostfwd=tcp:127.0.0.1:$PORT-:22,guestfwd=tcp:10.0.2.100:80-cmd:nc 127.0.0.1 $HTTP" -device virtio-net-pci,netdev=n0,mac=$MAC \
-		-drive "file=$WORK/a.img,format=raw,if=none,id=da" -device nvme,drive=da,serial=UMPTESTA \
-		-drive "file=$WORK/b.img,format=raw,if=none,id=db" -device nvme,drive=db,serial=UMPTESTB \
+		-drive "file=$WORK/a.img,format=raw,if=none,id=da" -drive "file=$WORK/b.img,format=raw,if=none,id=db" "${nvme[@]}" \
 		-device virtio-scsi-pci,id=scsi0 \
 		-drive "file=$WORK/c.img,format=raw,if=none,id=dc" -device scsi-hd,drive=dc,bus=scsi0.0,serial=UMPTESTC,wwn=0x5000cca0000000c1 \
 		-drive "file=$WORK/d.img,format=raw,if=none,id=dd" -device scsi-hd,drive=dd,bus=scsi0.0,serial=UMPTESTD,wwn=0x5000cca0000000d1 \
@@ -160,16 +174,41 @@ same() {
 		[ "$(grep " $x.img" <<< "$was")" = "$(grep " $x.img" <<< "$now")" ] || { echo "disk $x is not what it was"; return 1; }
 	done
 }
-# install OS DISKS PARTS: the installer with a specification of these
-# (JSON); its output in $WORK/install.log, its status in rc
-install() {
+# spec OS DISKS PARTS: a specification of these (JSON)
+spec() {
 	jq -n --arg key "$(cat "$WORK/key.pub")" --arg os "$1" --argjson disks "$2" --argjson parts "$3" '
 		{os: $os, hostname: "disks-test", timezone: "UTC", storage: "http://10.0.2.100", kernel: {mitigations: true, ipv6: false, extra: ""},
 		 layout: {name: "test", parts: $parts}, disks: $disks,
 		 users: [{name: "ump", sudo: true, groups: [], shell: "/bin/bash", keys: [$key]}], userdata: [],
-		 firewall: {policy: "accept", allow: []}, network: {rename: true}, profile: {name: "test"}}' | run 'cat > /root/spec.json'
+		 firewall: {policy: "accept", allow: []}, network: {rename: true}, profile: {name: "test"}}'
+}
+# install OS DISKS PARTS: the installer with such a specification; its
+# output in $WORK/install.log, its status in rc
+install() {
+	spec "$@" | run 'cat > /root/spec.json'
 	rc=0
 	run 'bash /root/install.sh --spec /root/spec.json' > "$WORK/install.log" 2>&1 || rc=$?
+	{ echo "=== $name: status $rc"; cat "$WORK/install.log"; } >> "$WORK/all.log"
+}
+# library VAR=VALUE...: what the library does with a decision about the
+# disks (TestDecisionInQEMU)
+library() {
+	(cd "$ROOT" && env "UMP_QEMU_SSH=127.0.0.1:$PORT" "UMP_QEMU_KEY=$WORK/key" "UMP_QEMU_STORAGE=127.0.0.1:$HTTP" "UMP_QEMU_SPEC=$WORK/spec.json" "UMP_QEMU_DECISION=$WORK/decision.json" "$@" \
+		go test ./pkg/install -run '^TestDecisionInQEMU$' -count=1 -v -timeout 40m)
+}
+# decide PARTS DISK...: a decision of these disks (a, b ...) for the system,
+# with everything else left alone, for an installation with this layout
+decide() {
+	local parts="$1" serials="" x; shift
+	for x in "$@"; do serials="$serials UMPTEST$(printf '%s' "$x" | tr a-d A-D)"; done
+	spec "$OS" '[]' "$parts" > "$WORK/spec.json"
+	library "UMP_QEMU_DISKS=$serials" > "$WORK/decide.log" 2>&1 || { cat "$WORK/decide.log"; echo "no decision"; return 1; }
+	{ echo "=== $name: the decision"; cat "$WORK/decide.log"; } >> "$WORK/all.log"
+}
+# install_decided: the installation with that decision, as install
+install_decided() {
+	rc=0
+	library UMP_QEMU_DISKS= > "$WORK/install.log" 2>&1 || rc=$?
 	{ echo "=== $name: status $rc"; cat "$WORK/install.log"; } >> "$WORK/all.log"
 }
 # refused WORDS: the installer said so, with status 2 and without a write
@@ -274,11 +313,63 @@ case_dead_disk() {
 	echo "installed beside it, the other disks byte for byte the same"
 }
 
-ALL="kept-md0 two-paths lvm-on-raid no-mountpoint no-image shared-group group-name copied-disk dead-disk"
+# data_group: a volume group "data" on c and d, with a file in its volume
+data_group() {
+	run "set -e; pvcreate -q -y $c $d >/dev/null; vgcreate -q data $c $d >/dev/null; lvcreate -q -y -n files -l 100%FREE data >/dev/null; mkfs.ext4 -q /dev/data/files
+		mount /dev/data/files /mnt; echo kept > /mnt/file; umount /mnt; vgchange -q -an data >/dev/null"
+}
+group_parts() { printf '[%s, {"type": "slice", "target": [".*"], "size": "rest", "filesystem": "lvm", "vg": "vg0"}, {"type": "lvm", "vg": "vg0", "name": "root", "size": "rest", "filesystem": "ext4", "mountpoint": "/"}]' "$(boot_parts)"; }
+case_decided() {
+	local was x
+	data_group || return 1
+	was="$(disk_sums)"
+	decide "$(group_parts)" a b || return 1
+	same "$was" a b c d e || { echo "(after the look)"; return 1; }
+	install_decided
+	same "$was" c d e || return 1
+	installed || return 1
+	for x in $a $b; do grep -qxF "table $x $(run "blkid -o value -s PTUUID $x")" "$WORK/install.log" || { echo "the new table of $x has not the GUID it was given"; return 1; }; done
+	starts 'set -e; test "$(findmnt -no SOURCE /)" = /dev/mapper/vg0-root; sudo vgchange -q -ay data >/dev/null; sudo mount -o ro,noload /dev/data/files /mnt; grep -qx kept /mnt/file' || return 1
+	echo "installed on a and b, the volume group on the other disks byte for byte the same, and there in the new system"
+}
+case_names_swapped() {
+	local was name_a="$a" i
+	data_group || return 1
+	run "set -e; mkfs.ext4 -q $b; mount $b /mnt; echo kept > /mnt/file; umount /mnt" || return 1
+	was="$(disk_sums)"
+	decide "[$(boot_parts), {\"type\": \"slice\", \"target\": [\"first\"], \"size\": \"rest\", \"filesystem\": \"ext4\", \"mountpoint\": \"/\"}]" a || return 1
+	for i in 1 2 3 4; do
+		[ "$a" = "$name_a" ] || break
+		swapped=$((1 - swapped))
+		boot rescue || return 1
+	done
+	[ "$b" = "$name_a" ] || { echo "the names are not swapped: a is $a, and was $name_a"; return 1; }
+	install_decided
+	same "$was" b c d e || return 1
+	installed || return 1
+	grep -qF "goes on $a." "$WORK/install.log" || { echo "it does not say that the system goes on $a"; return 1; }
+	starts 'test "$(findmnt -no FSTYPE /)" = ext4' || return 1
+	echo "decided for $name_a, installed on $a, which is the same disk; the one that has the name now is byte for byte the same"
+}
+case_volume_added() {
+	local was
+	run "set -e; pvcreate -q -y $b >/dev/null; vgcreate -q old $b >/dev/null; lvcreate -q -y -n one -L 500M old >/dev/null; mkfs.ext4 -q /dev/old/one; vgchange -q -an old >/dev/null" || return 1
+	decide "$(group_parts)" a b || return 1
+	run "set -e; vgchange -q -ay old >/dev/null; lvcreate -q -y -n two -L 500M old >/dev/null; mkfs.ext4 -q /dev/old/two; vgchange -q -an old >/dev/null" || return 1
+	was="$(disk_sums)"
+	install_decided
+	same "$was" a b c d e || return 1
+	[ "$rc" != 0 ] || { echo "it installed"; return 1; }
+	grep -F "the disks of disks-test are not as they were decided about: " "$WORK/install.log" | grep -qF "old/two" || { tail -n 5 "$WORK/install.log"; echo "it does not name the new volume"; return 1; }
+	grep -qF "check-disks failed (written: false)" "$WORK/install.log" || { echo "it does not say that nothing was written"; return 1; }
+	echo "refused before the installer, every disk byte for byte the same"
+}
+
+ALL="kept-md0 two-paths lvm-on-raid no-mountpoint no-image shared-group group-name copied-disk dead-disk decided names-swapped volume-added"
 failed=0; [ $# -gt 0 ] || set -- $ALL
 for name in "$@"; do
 	case " $ALL " in *" $name "*) ;; *) echo "test-disks.sh: no such case: $name ($ALL)" >&2; exit 2 ;; esac
-	rc=0; new_disks
+	rc=0; swapped=0; new_disks
 	if boot rescue > "$WORK/said" 2>&1 && "case_${name//-/_}" > "$WORK/said" 2>&1; then
 		echo "ok      $name: $(tail -n 1 "$WORK/said")"
 	else

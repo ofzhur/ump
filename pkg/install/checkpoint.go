@@ -32,9 +32,13 @@ const (
 	// StepWaitImage waits until UMP's rescue system answers and says its
 	// version.
 	StepWaitImage Step = "wait-image"
+	// StepCheckDisks looks at the disks in UMP's rescue system and
+	// compares them with the decision about them; only with a decision
+	// (Installation.Disks).
+	StepCheckDisks Step = "check-disks"
 	// StepRunInstaller runs the installer in UMP's rescue system with
-	// the specification: the disks are erased and the new system is
-	// written.
+	// the specification: the disks are erased (those of the decision, with
+	// Installation.Disks) and the new system is written.
 	StepRunInstaller Step = "run-installer"
 	// StepBootFromDisks tells the provider to start the server from its
 	// disks: its rescue system is disarmed where it is still armed.
@@ -59,10 +63,15 @@ const (
 const StepWipe Step = "wipe"
 
 // steps are the steps in order, and in-rescue.
-var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone, StepInRescue}
+var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepCheckDisks, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone, StepInRescue}
 
 // Valid reports whether s is one of the steps.
 func (s Step) Valid() bool { return slices.Contains(steps, s) }
+
+// upToInstaller says whether the installer is still to run at s, or runs.
+func (s Step) upToInstaller() bool {
+	return slices.Contains([]Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepCheckDisks, StepRunInstaller}, s)
+}
 
 // Ways into UMP's rescue system (Checkpoint.Way).
 const (
@@ -84,9 +93,17 @@ const (
 	PhaseWait = "wait"
 )
 
-// CheckpointFormat is the format of the checkpoints this version
-// writes; ParseCheckpoint reads this one only.
-const CheckpointFormat = 1
+// The formats of the checkpoints this version writes; ParseCheckpoint
+// reads these only.
+const (
+	CheckpointFormat = 1
+	// CheckpointFormatDisks is the format of an installation with a
+	// decision about the disks (Installation.Disks) until its installer is
+	// done. It is the same JSON: a version that does not know such a
+	// decision refuses the checkpoint by it, since its installer would erase
+	// every disk.
+	CheckpointFormatDisks = 2
+)
 
 // MaxCheckpointSize is the most a checkpoint takes marshalled: 12 KiB,
 // so that a program's own fields fit beside it in its record. A step
@@ -100,9 +117,10 @@ const MaxCheckpointSize = 12 << 10
 // learned that the rest needs. It is plain data, JSON when marshalled:
 // a program records it before each side effect (Installation.Record)
 // and resumes from the record after a restart. It holds no secret: no
-// password, no private key.
+// password, no private key, and of what is on the disks only their own
+// serial numbers (Disks, Wipe).
 type Checkpoint struct {
-	// Format is CheckpointFormat.
+	// Format is CheckpointFormat or CheckpointFormatDisks.
 	Format int `json:"format"`
 	// Server is the server the installation is for (Machine.Ref):
 	// a step refuses a checkpoint of another.
@@ -151,6 +169,11 @@ type Checkpoint struct {
 	// from its disks, which takes a reboot through the provider
 	// (provider.DiskBooter).
 	DiskBoot bool `json:"disk_boot,omitempty"`
+	// Disks are the disks that the installer may write to, once CheckDisks
+	// found that they are as they were decided about (Installation.Disks);
+	// RunInstaller sends no others. They stay after a failure (Written), and
+	// are dropped once the installer is done.
+	Disks *CheckedDisks `json:"disks,omitempty"`
 	// Run is the installer's run, once RunInstaller started one.
 	Run *InstallerRun `json:"run,omitempty"`
 	// Wrote says that the installer wrote to the server's disks, or may
@@ -330,17 +353,19 @@ func ParseCheckpoint(data []byte) (Checkpoint, error) {
 
 // Validate checks a checkpoint: its format, its step, its phase, its
 // way, that its host keys are keys and its word's hash is one, its
-// installer's run, and its wipe
+// checked disks, its installer's run, and its wipe
 // (MaxWipedDisks at most, each disk once, with a path under /dev and
 // outcomes it knows).
 func (cp Checkpoint) Validate() error {
 	switch {
-	case cp.Format != CheckpointFormat:
-		return fmt.Errorf("%w: format %d, this version reads format %d", ErrCheckpoint, cp.Format, CheckpointFormat)
+	case cp.Format != CheckpointFormat && cp.Format != CheckpointFormatDisks:
+		return fmt.Errorf("%w: format %d, this version reads the formats %d and %d", ErrCheckpoint, cp.Format, CheckpointFormat, CheckpointFormatDisks)
 	case cp.Server == "":
 		return fmt.Errorf("%w: it names no server", ErrCheckpoint)
 	case !cp.Step.Valid():
 		return fmt.Errorf("%w: unknown step %q", ErrCheckpoint, cp.Step)
+	case cp.Format == CheckpointFormatDisks && !cp.Step.upToInstaller():
+		return fmt.Errorf("%w: format %d does not go with step %s", ErrCheckpoint, cp.Format, cp.Step)
 	case !slices.Contains([]string{"", PhaseArm, PhaseReset, PhaseWait}, cp.Phase):
 		return fmt.Errorf("%w: unknown phase %q", ErrCheckpoint, cp.Phase)
 	case cp.Phase != "" && cp.Step != StepEnterProviderRescue:
@@ -358,6 +383,11 @@ func (cp Checkpoint) Validate() error {
 		}
 		if _, err := parseHostKey(k); err != nil {
 			return fmt.Errorf("%w: host key %s: %v", ErrCheckpoint, name, err)
+		}
+	}
+	if cp.Disks != nil {
+		if err := cp.Disks.validate(); err != nil {
+			return fmt.Errorf("%w: checked disks: %v", ErrCheckpoint, err)
 		}
 	}
 	if r := cp.Run; r != nil {
@@ -414,6 +444,34 @@ func (cp *Checkpoint) Restart() {
 	}
 	cp.Started = false
 	cp.Phase = ""
+}
+
+// to moves the checkpoint to a step, which did not start.
+func (cp *Checkpoint) to(step Step) {
+	cp.Step, cp.Started, cp.Phase = step, false, ""
+	if !step.upToInstaller() {
+		cp.Format = CheckpointFormat
+	}
+}
+
+// decided keeps the checkpoint of an installation with a decision about the
+// disks from going on without one, up to the installer: it would erase
+// every disk. A run that is done erases nothing more.
+func (cp *Checkpoint) decided(with bool) error {
+	switch {
+	case !cp.Step.upToInstaller():
+	case with:
+		cp.Format = CheckpointFormatDisks
+	case cp.Format == CheckpointFormatDisks && !cp.recordOnly():
+		return fmt.Errorf("%w: it is of an installation with a decision about the disks, and the Installation has none (Disks)", ErrCheckpoint)
+	}
+	return nil
+}
+
+// recordOnly says that the installer is done and only its record is still
+// to be read.
+func (cp *Checkpoint) recordOnly() bool {
+	return cp.Step == StepRunInstaller && cp.Started && cp.Run != nil && cp.Run.RecordUnread
 }
 
 // hostKeyLine renders a host key as a checkpoint keeps it.

@@ -989,7 +989,9 @@ func TestCheckpointJSON(t *testing.T) {
 	// what does not fit
 	for _, c := range []struct{ json, want string }{
 		{`{`, "does not fit"},
-		{`{"format":2,"server":"a/1","step":"verify"}`, "format 2"},
+		{`{"format":3,"server":"a/1","step":"verify"}`, "format 3, this version reads the formats 1 and 2"},
+		{`{"format":0,"server":"a/1","step":"verify"}`, "format 0"},
+		{`{"format":2,"server":"a/1","step":"verify"}`, "format 2 does not go with step verify"},
 		{`{"format":1,"step":"verify"}`, "names no server"},
 		{`{"format":1,"server":"a/1","step":"install"}`, `unknown step "install"`},
 		{`{"format":1,"server":"a/1","step":"verify","phase":"reset"}`, "phase reset belongs to step enter-provider-rescue"},

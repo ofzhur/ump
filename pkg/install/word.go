@@ -46,13 +46,13 @@ func (cp *Checkpoint) unproved() string {
 }
 
 // checkProved refuses to go on over c, the connection to UMP's rescue
-// system with its pinned host key, where RequireProvedImage asks for a
-// proved key and this one is not: the checkpoint's key was believed, by
-// a call without RequireProvedImage. ImageHostKey may accept it. It is
-// asked here too, since the checkpoint does not say whether it was there
-// when the key was pinned.
+// system with its pinned host key, where RequireProvedImage, or a decision
+// about the disks, asks for a proved key and this one is not: the
+// checkpoint's key was believed, by a call without either. ImageHostKey may
+// accept it. It is asked here too, since the checkpoint does not say
+// whether it was there when the key was pinned.
 func (in *Installation) checkProved(cp *Checkpoint, c *Client) error {
-	if !in.RequireProvedImage || cp.HostKeys.ImageProved {
+	if !in.provedOnly() || cp.HostKeys.ImageProved {
 		return nil
 	}
 	if in.ImageHostKey != nil {
@@ -62,5 +62,5 @@ func (in *Installation) checkProved(cp *Checkpoint, c *Client) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("%w: the host key of UMP's rescue system on %s was pinned without a proof, and RequireProvedImage takes none of that kind; nothing of the specification was sent: start the installation over", ErrNoHostKey, cp.Address)
+	return fmt.Errorf("%w: the host key of UMP's rescue system on %s was pinned without a proof, and %s takes none of that kind; nothing of the specification was sent: start the installation over", ErrNoHostKey, cp.Address, holds("RequireProvedImage", in.RequireProvedImage))
 }

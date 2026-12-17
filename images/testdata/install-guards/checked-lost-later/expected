@@ -1,0 +1,9 @@
+==> disks (1): /dev/sda (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/sda: 1: 512M efi at /boot/efi, 2: rest ext4 at /
+==>   /dev/sdb: erased, not used
+install.sh: the machine is not the one that was checked: /dev/sdb is not there now
+(exit status 2)
+    rm -rf /run/ump-keep-data
+==> releasing the disks
+    kill_chrooted 
+    swapoff /dev/sdb

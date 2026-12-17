@@ -1,0 +1,8 @@
+==> disks (1): /dev/sda (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/sda: 1: 512M efi at /boot/efi, 2: rest ext4 at /
+==>   /dev/sdb: left alone (4 TB)
+install.sh: the machine is not the one that was checked: /dev/sda has the serial number zc1a2b32 now, not zc1a2b31
+(exit status 2)
+    rm -rf /run/ump-keep-data
+==> releasing the disks
+    kill_chrooted 

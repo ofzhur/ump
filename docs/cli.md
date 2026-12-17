@@ -578,14 +578,16 @@ true (in `-o json` each disk has its own in `word`):
 | looks empty | `blank` | no signature and no partition table, and samples from the whole disk were all read and are all zero |
 
 Volumes of the provider, USB disks and read-only disks are listed, but
-do not change the word. "At least" before a size says that something
-there could not be measured. A place with `(fstab)` is where a system's
-`/etc/fstab` mounts a file system that is not mounted now. WRITTEN is
-when an ext file system that is not mounted was last written to. For a
-mounted one it only says whether something was written during the look;
-`-` means not known, not never. "Cannot tell" and "Note" lines say what
-is missing or odd: a locked container, an array without one of its
-disks, one disk under two names, bytes beside an empty partition table.
+do not change the word. (An installation without `--disks` erases the
+volumes of the provider too; the question of `reinstall` says so.) "At
+least" before a size says that something there could not be measured. A
+place with `(fstab)` is where a system's `/etc/fstab` mounts a file system
+that is not mounted now. WRITTEN is when an ext file system that is not
+mounted was last written to. For a mounted one it only says whether
+something was written during the look; `-` means not known, not never.
+"Cannot tell" and "Note" lines say what is missing or odd: a locked
+container, an array without one of its disks, one disk under two names,
+bytes beside an empty partition table.
 
 **From the running system** (the default) ump logs in as root or as a
 sudo user, as `rescue` does, and runs a script there that takes a
@@ -693,7 +695,9 @@ fleet with it:
 ```console
 $ ump server reinstall web-01
 host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
-Install ubuntu-26.04 on hetzner-cloud/123 (web-01, 203.0.113.10) as web-01? Every disk of the server is erased. Then ump provision runs 00-base on the fleet. [y/N] y
+Checking root access to 203.0.113.10 over SSH ... yes (Ubuntu 24.04.3 LTS).
+Looking at the disks of web-01 (up to 17s; nothing is written) ... done after 1s.
+web-01 has only its system: Ubuntu 24.04 only, 2.1 GB used. Erase all of it? Install ubuntu-26.04 on hetzner-cloud/123 (web-01, 203.0.113.10) as web-01? Every disk of the server is erased. Then ump provision runs 00-base on the fleet. [y/N] y
 Checking root access to 203.0.113.10 over SSH ... yes (Ubuntu 24.04.3 LTS).
 Loading the UMP rescue image from https://ump.zhurko.de/dl/rescue on web-01, without the provider's rescue system.
 ...
@@ -715,6 +719,31 @@ Provisioning: 00-base on the fleet (4 hosts) ...
 ...
 web-01 is provisioned. Provisioned 4 hosts, 1 changed.
 ```
+
+The question says what would be lost, as [`ump server
+disks`](#what-is-on-the-disks-ump-server-disks) says it: `db-01 has
+data: Debian 13, and a volume group "data" with 3 volumes, at least 752
+GB used. Erase all of it?` For that ump looks at the disks before it
+asks, where the running system lets it in as root or an administrator
+with sudo. The login and the look take 20 seconds at most in all, and
+nothing is written. Where they do not work, or take longer, the question
+is without that sentence: look from the rescue system then (`ump server
+disks REF --rescue`). With `--disks` and `--unattended`, which leave
+disks alone, the question says what is there and does not ask about all
+of it.
+
+A volume of the provider does not change the word of the server, but an
+installation without `--disks` erases it like any other disk that is
+neither USB nor read-only. The question names the first three that hold
+something: `web-01 has only its system: Debian 13 only, 2.1 GB used. sdb,
+a volume of the provider (537 GB), holds ext4 "customers", 412 GB used: it
+is erased too. Erase all of it?` With `--unattended` it names those that
+were among the disks of the machine's last network boot. Choose the disks
+with `--disks`, or detach the volume first.
+
+There is no look with `--yes`, `--dry-run` and `--keep-data`, with
+[`multiinstall`](#install-several-ump-server-multiinstall), on FreeBSD, or
+in UMP's rescue system.
 
 Every disk of the server is erased. The default profile's layout,
 `lvm-linear`, puts the boot partitions on the first disk and makes every
@@ -1092,7 +1121,9 @@ refused when another server of the run keeps it, then the lowest free
 ones, in order); the Ansible layout and
 the playbooks pass, and `--hosts` matches a host of the inventory with
 every new host in it; and no server is locked. Then one table and one question; without a terminal,
-`--yes` is required:
+`--yes` is required. The question does not say what is on the disks, as
+that of `reinstall` does: look at each server with [`ump server disks
+REF`](#what-is-on-the-disks-ump-server-disks) first.
 
 ```console
 $ ump server multiinstall --plan fleet.yaml

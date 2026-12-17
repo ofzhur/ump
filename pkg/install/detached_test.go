@@ -47,6 +47,8 @@ func (r *rig) to(step Step) Checkpoint {
 			run = LoadImage
 		case StepWaitImage:
 			run = WaitImage
+		case StepCheckDisks:
+			run = CheckDisks
 		case StepRunInstaller:
 			run = RunInstaller
 		case StepBootFromDisks:

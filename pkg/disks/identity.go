@@ -280,8 +280,28 @@ func (s *Survey) lookup() *lookup {
 			down(t.Key)
 		}
 	}
+	// a volume whose physical volumes were not found lies somewhere in its
+	// group
+	on := map[string][]string{}
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		if g.Kind != GroupLVM || len(g.Disks) == 0 {
+			continue
+		}
+		for _, k := range g.Members {
+			if len(x.disks(k)) == 0 {
+				on[k] = g.Disks
+			}
+		}
+	}
+	x.on = on
 	return x
 }
+
+// astray says that nobody can tell on which disk a thing lies: it lies in a
+// file (a loop device), or on a physical volume that was not found. What
+// happens to it when a disk is erased is not known then.
+func (x *lookup) astray(t *Thing) bool { return len(x.disks(t.Key)) == 0 }
 
 // disks are the keys of the disks under a thing (or the disk itself).
 func (x *lookup) disks(key string) []string {

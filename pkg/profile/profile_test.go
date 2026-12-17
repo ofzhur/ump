@@ -176,6 +176,8 @@ func TestAliases(t *testing.T) {
 		{"PrivateSpec", profile.PrivateSpec{}, iprof.PrivateSpec{}},
 		{"UplinkSpec", profile.UplinkSpec{}, iprof.UplinkSpec{}},
 		{"UplinkAddress", profile.UplinkAddress{}, iprof.UplinkAddress{}},
+		{"ExpectSpec", profile.ExpectSpec{}, iprof.ExpectSpec{}},
+		{"ExpectedDisk", profile.ExpectedDisk{}, iprof.ExpectedDisk{}},
 		{"Catalogue", profile.Catalogue{}, iprof.Catalogue{}},
 		{"Published", profile.Published{}, iprof.Published{}},
 		{"Storage", profile.Storage{}, iprof.Storage{}},

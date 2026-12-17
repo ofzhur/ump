@@ -1,0 +1,20 @@
+# the system on the NVMe disks, one SATA disk erased and not used, the other
+# left alone with its volume group; the new tables get the GUIDs that were
+# given. The pattern of the layout takes none of the SATA disks
+disk nvme0n1 512110190592 tran=nvme model=SAMSUNG_MZVLB512 serial=S4GENA0M100001 wwid=eui.0025388b01234561
+disk nvme1n1 512110190592 tran=nvme model=SAMSUNG_MZVLB512 serial=S4GENA0M100002 wwid=eui.0025388b01234562
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+dev sda1 part sda fs=LVM2_member
+dev old-data lvm sda1 fs=ext4
+dev sdb1 part sdb fs=LVM2_member
+dev data-pg lvm sdb1 fs=xfs
+groups="aBcDeF-1|old|/dev/sda1
+aBcDeF-2|data|/dev/sdb1"
+mounts="/dev/mapper/data-pg /mnt/pg"
+wanted="/dev/nvme0n1 /dev/nvme1n1"; checked=1; erased=/dev/sda; install=1
+guids='{"/dev/nvme0n1": "5b6a2c0e-3f7d-4a51-9c3e-0d1f2a3b4c5d", "/dev/nvme1n1": "0f1e2d3c-4b5a-4697-8877-665544332211"}'
+layout <<'END'
+	- {type: slice, target: [".*"], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: md, target: [".*"], size: rest, raid: 1, filesystem: ext4, mountpoint: /}
+END

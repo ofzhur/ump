@@ -759,6 +759,7 @@ func (b *builder) findVolumes() {
 		}
 		t := &thing{dev: &device{}, vg: lv.vg, tags: lv.tags, why: NoteClosed}
 		t.Kind, t.Name, t.Size, t.Used, t.Written, t.Holds = KindVolume, b.lvName(lv), max(0, lv.size), -1, -1, HoldsBytes
+		t.Inactive = true
 		if snapshot(lv) {
 			t.Kind = KindSnapshot
 		}
@@ -903,7 +904,7 @@ func (b *builder) findArrays() {
 		}
 		running[uuid] = true
 		t := &thing{dev: &device{}, sig: fields{}, why: NoteClosed}
-		t.Kind, t.Used, t.Written, t.Holds = KindArray, -1, -1, HoldsBytes
+		t.Kind, t.Used, t.Written, t.Holds, t.Inactive = KindArray, -1, -1, HoldsBytes, true
 		t.Contents, t.on = []Identity{{IDArray, uuid}}, members[uuid]
 		name := info[uuid]["name"]
 		if name == "" {
@@ -955,6 +956,12 @@ func (b *builder) findGroups() {
 		inGroup[t.vg] = append(inGroup[t.vg], t)
 	}
 	delete(inGroup, "")
+	// without vgs the physical and the logical volumes tell the groups
+	for vg := range inGroup {
+		if _, known := b.vgs[vg]; !known {
+			b.vgs[vg] = rawVG{id: vg, size: -1, free: -1, name: vg}
+		}
+	}
 	ids := slices.Sorted(maps.Keys(b.vgs))
 	for _, vg := range ids {
 		v := b.vgs[vg]
@@ -1732,6 +1739,18 @@ func (b *builder) related(t, under *thing) bool {
 // maxNotes is the most notes of a survey.
 const maxNotes = 64
 
+// rank is the place of a note where there are more than a survey has: a
+// decision depends on the first ones.
+func (n note) rank() int {
+	switch n.code {
+	case NoteLimit, NoteNotRoot, NoteUnlisted:
+		return 0
+	case NoteUnread:
+		return 1
+	}
+	return 2
+}
+
 // finish gives everything its key and writes the survey.
 func (b *builder) finish(s *Survey) {
 	s.Systems, s.Disks, s.Things, s.Groups, s.Notes = []System{}, []Disk{}, []Thing{}, []Group{}, []Note{}
@@ -1794,6 +1813,7 @@ func (b *builder) finish(s *Survey) {
 		slices.SortFunc(g.Disks, func(a, c string) int { return natural(x.disk[a].Name, x.disk[c].Name) })
 		s.Groups = append(s.Groups, g.Group)
 	}
+	x = s.lookup()
 	for i, d := range b.disks {
 		empty := !slices.ContainsFunc(b.things, func(t *thing) bool { return t.disk == d && t.Role != RoleEmpty })
 		if empty && !d.blank && d.Unusable == "" && s.Root {
@@ -1821,6 +1841,11 @@ func (b *builder) finish(s *Survey) {
 		}
 	}
 	s.Notes = s.Notes[:0]
+	if len(b.notes) > maxNotes {
+		// what the whole look could not tell is not cut off, nor what could
+		// not be read
+		slices.SortStableFunc(b.notes, func(a, c note) int { return a.rank() - c.rank() })
+	}
 	for i, n := range b.notes {
 		if i == maxNotes {
 			s.Notes = append(s.Notes, Note{Code: NoteMore, Text: fmt.Sprintf("and %d more", len(b.notes)-i)})

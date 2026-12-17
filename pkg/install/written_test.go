@@ -29,6 +29,7 @@ func TestMayHaveWritten(t *testing.T) {
 		StepEnterProviderRescue: {false, false},
 		StepLoadImage:           {false, false},
 		StepWaitImage:           {false, false},
+		StepCheckDisks:          {false, false},
 		StepInRescue:            {false, false},
 		StepRunInstaller:        {false, true},
 		StepBootFromDisks:       {true, true},
@@ -56,7 +57,7 @@ func TestMayHaveWritten(t *testing.T) {
 		}
 	}
 	for _, s := range steps {
-		if s != StepInRescue && s != StepEnterProviderRescue && s != StepLoadImage && s != StepWaitImage && s != StepRunInstaller && !(&Checkpoint{Step: s}).MayHaveWritten() {
+		if s != StepInRescue && s != StepEnterProviderRescue && s != StepLoadImage && s != StepWaitImage && s != StepCheckDisks && s != StepRunInstaller && !(&Checkpoint{Step: s}).MayHaveWritten() {
 			t.Errorf("%s: the disks are taken for untouched", s)
 		}
 	}

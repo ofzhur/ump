@@ -1,0 +1,36 @@
+==> disks (2): /dev/nvme0n1 (476G SSD nvme SAMSUNG_MZVLB512), /dev/nvme1n1 (476G SSD nvme SAMSUNG_MZVLB512)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: rest md0 member
+==>   /dev/nvme1n1: 1: 512M efi at /boot/efi, 2: rest md0 member
+==>   /dev/sda: erased, not used
+==>   /dev/sdb: left alone (4 TB)
+==>   md0: raid 1 over /dev/nvme0n1 /dev/nvme1n1 , ext4 at /
+    rm -rf /run/ump-keep-data
+==> releasing the disks
+    kill_chrooted 
+    vgchange -an -S vg_uuid=aBcDeF-1
+==> writing begins
+==> wiping the disks
+    sgdisk --zap-all /dev/nvme0n1
+    wipefs -af /dev/nvme0n1
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=2 conv=notrunc status=none
+    sgdisk --zap-all /dev/nvme1n1
+    wipefs -af /dev/nvme1n1
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=2 conv=notrunc status=none
+    wipefs -af /dev/sda1
+    wipefs -af /dev/mapper/old-data
+    sgdisk --zap-all /dev/sda
+    wipefs -af /dev/sda
+    dd if=/dev/zero of=/dev/sda bs=1M count=2 conv=notrunc status=none
+    partprobe /dev/nvme0n1 /dev/nvme1n1 /dev/sda
+    pvscan --cache
+==> partitioning
+    sgdisk --disk-guid=5b6a2c0e-3f7d-4a51-9c3e-0d1f2a3b4c5d -n 1:0:+512M -t 1:ef00 -c 1:efi -n 2:0:0 -t 2:fd00 -c 2:md /dev/nvme0n1
+    sgdisk --disk-guid=0f1e2d3c-4b5a-4697-8877-665544332211 -n 1:0:+512M -t 1:ef00 -c 1:efi -n 2:0:0 -t 2:fd00 -c 2:md /dev/nvme1n1
+    partprobe /dev/nvme0n1 /dev/nvme1n1
+==> md arrays
+    mdadm --create /dev/md0 --level=1 --raid-devices=2 --metadata=1.2 --force --run /dev/nvme0n1p2 /dev/nvme1n1p2
+    wipefs -af /dev/md0
+==> file systems
+    mkfs.vfat -F 32 /dev/nvme0n1p1
+    mkfs.vfat -F 32 /dev/nvme1n1p1
+    mkfs.ext4 -q -F -O ^orphan_file,^metadata_csum_seed /dev/md0

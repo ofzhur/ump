@@ -189,7 +189,9 @@ systems](keys.md#host-keys-of-rescue-systems)).
 ```console
 $ ump server reinstall web-01 --no-provision
 host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
-Install ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on hetzner-cloud/234567 (web-01, 198.51.100.22) as web-01? Every disk of the server is erased. [y/N]: y
+Checking root access to 198.51.100.22 over SSH ... yes (Debian GNU/Linux 13 (trixie)).
+Looking at the disks of web-01 (up to 17s; nothing is written) ... done after 1s.
+web-01 has only its system: Debian 13 only, 1.4 GB used. Erase all of it? Install ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on hetzner-cloud/234567 (web-01, 198.51.100.22) as web-01? Every disk of the server is erased. [y/N]: y
 ...
 Installing ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on web-01 as web-01 ...
 ==> machine: amd64, BIOS firmware, 2 CPUs, 3915 MB RAM

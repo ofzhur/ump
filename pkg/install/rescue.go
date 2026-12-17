@@ -227,7 +227,7 @@ func LeaveRescue(ctx context.Context, e *RescueEntry, cp *Checkpoint) error {
 		}
 		cp.Rescue.Armed = false
 	}
-	cp.Step, cp.Started, cp.Phase = StepDone, false, ""
+	cp.to(StepDone)
 	return e.record(ctx, cp)
 }
 
@@ -646,7 +646,7 @@ func (e *RescueEntry) record(ctx context.Context, cp *Checkpoint) error {
 
 // next moves the checkpoint to the next step and records it.
 func (e *RescueEntry) next(ctx context.Context, cp *Checkpoint, step Step) error {
-	cp.Step, cp.Started, cp.Phase = step, false, ""
+	cp.to(step)
 	return e.record(ctx, cp)
 }
 

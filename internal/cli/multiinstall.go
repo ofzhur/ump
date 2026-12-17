@@ -87,7 +87,9 @@ keep first, then those given by hand (refused when another server of
 the run keeps it), then the lowest free ones; the Ansible layout, the playbooks, and --hosts against
 the inventory with every new host in it; and no server may be locked. A
 table shows the servers, and one question covers them all (without a
-terminal, --yes is required). Then ump takes every server's lock, as
+terminal, --yes is required). The question does not say what is on the
+disks, as that of reinstall does: look at each server with ump server
+disks first. Then ump takes every server's lock, as
 reinstall takes its one (a lock held elsewhere meanwhile stops the run,
 exit status 3, with the locks taken let go and nothing touched), and
 records the private addresses in one change of the state (another ump

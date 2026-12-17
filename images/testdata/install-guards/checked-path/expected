@@ -1,0 +1,3 @@
+install.sh: --checked: the disks are whole paths, /dev/sda: not "/dev/disk/by-id/ata-x"
+install.sh: nothing was written to the disks
+(exit status 2)
