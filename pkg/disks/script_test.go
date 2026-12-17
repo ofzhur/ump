@@ -174,11 +174,12 @@ func (m *machine) withTimeout() {
 // timeIsOver is withTimeout, and stops the clock: it moves once, by the
 // whole limit, when timeout has ended a program. So the look's time is over
 // then, however fast the rest of it is here, and however slowly the program
-// that hangs was started.
+// that hangs was started. The status for that is 137 with GNU's timeout,
+// which its own KILL ends too, and 124 with that of Ubuntu 26.04 (uutils).
 func (m *machine) timeIsOver(limit time.Duration) {
 	m.t.Helper()
 	m.still = true
-	m.quiet("timeout", fmt.Sprintf("[ \"$*\" != \"1 true\" ] || exit 0\n'%s' \"$@\"\ns=$?\n[ $s != 137 ] || echo %.2f 1 >'%s'\nexit $s",
+	m.quiet("timeout", fmt.Sprintf("[ \"$*\" != \"1 true\" ] || exit 0\n'%s' \"$@\"\ns=$?\ncase $s in 124 | 137) echo %.2f 1 >'%s' ;; esac\nexit $s",
 		m.timeout(), 1000+limit.Seconds(), m.path("proc/uptime")))
 }
 
