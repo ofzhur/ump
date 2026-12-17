@@ -22,9 +22,11 @@ const (
 	// in, whether sudo asks no password and its kernel, a line each.
 	DirectProbe = `id -u; sudo -n true 2>/dev/null && echo sudo || echo -; uname -s`
 	// InstallerRunning ends with 0 when an installer runs on the server,
-	// over SSH or by the runner (both run InstallerPath). The brackets
-	// keep the pattern from matching the command itself.
-	InstallerRunning = `pgrep -f '[/]tmp/ump-install[.]sh' >/dev/null`
+	// over SSH or by the runner (both run InstallerPath), or the one that
+	// a server started from the network runs (images/pxe). The brackets
+	// keep the pattern from matching the command itself. install/survey.sh
+	// asks the same.
+	InstallerRunning = `pgrep -f '[/](tmp/ump-install|run/ump-pxe/install)[.]sh' >/dev/null`
 )
 
 // The installer's run detached from the SSH session, in UMP's rescue

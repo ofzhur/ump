@@ -19,6 +19,10 @@ As of December 2026, ump does what the [README](../README.md) and the
 - **The rescue system:** UMP's own rescue image for amd64 and arm64,
   entered by `kexec` from a running system that lets UMP in as root or
   from the provider's rescue system; `ump server rescue` and `unrescue`.
+- **What is on the disks:** `ump server disks` looks at a server's disks
+  from the running system or the rescue system and says whether data is
+  on them, without writing; the same for other programs (`pkg/disks`)
+  ([disks](cli.md#what-is-on-the-disks-ump-server-disks)).
 - **Network boot:** machines without a provider, your own or on an
   ISP's private network, in `pxe.yaml` (`ump config pxe`), booted into
   UMP's rescue system over the network by `ump pxe serve`, the PXE

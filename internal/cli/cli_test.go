@@ -70,6 +70,9 @@ var fakePower = struct {
 	// rebootErr, when set, is what Reboot returns after it recorded
 	// the reboot (an action the provider accepted, say)
 	rebootErr error
+	// clears makes the boot into the rescue system turn it off as the
+	// boot option, as some providers do
+	clears bool
 }{rescue: map[string]bool{}}
 
 func (f *fakeProvider) PowerState(ctx context.Context, m provider.Machine) (provider.PowerState, error) {
@@ -109,7 +112,7 @@ func (f *fakeProvider) RescueEnabled(ctx context.Context, m provider.Machine) (b
 	if fakeRescueErr != nil {
 		return false, fakeRescueErr
 	}
-	return fakePower.rescue[m.Ref()], nil
+	return fakePower.rescue[m.Ref()] && !(fakePower.clears && slices.Contains(fakePower.actions, "reboot:hard")), nil
 }
 
 // fakePreflight is what the fake providers' Preflight says, and
@@ -420,6 +423,10 @@ type testEnv struct {
 	// fb plays FreeBSD: the installation in two steps and the machines
 	// that run FreeBSD (freebsd_test.go)
 	fb fakeFreeBSD
+	// disks plays the look at the disks (disks_test.go): what the script
+	// answers; onRemote, when set, answers a run first, where ok is true
+	disks    fakeDisks
+	onRemote func(argv []string, stdin string) (stdout, stderr string, code int, ok bool)
 
 	// repo is the infrastructure repository ump provisions from: a
 	// directory with ansible.cfg, inventory/ and playbooks/00-base.yml.
@@ -899,6 +906,9 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 	}
 	inProviderRescue := fakePower.rescue["fake/1"]
 	umpKeyOnly := strings.Contains(strings.Join(argv, " "), "IdentitiesOnly=yes")
+	if stdout, stderr, code, ok := e.remoteDisks(argv, cmd); ok {
+		return stdout, stderr, code
+	}
 	if stdout, stderr, code, ok := e.remoteFreeBSD(argv, cmd, inProviderRescue); ok {
 		return stdout, stderr, code
 	}
@@ -2217,6 +2227,7 @@ func resetFakePower() {
 	fakePower.rescue = map[string]bool{}
 	fakePower.keys = nil
 	fakePower.rebootErr = nil
+	fakePower.clears = false
 }
 
 func TestPowerCommands(t *testing.T) {
@@ -2754,10 +2765,17 @@ func TestRescueWaysAndFailures(t *testing.T) {
 	resetFakePower()
 	e.entryExit = 3
 	_, errOut, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one")
-	if code != 1 || !strings.Contains(errOut, "stopped before the jump; the running system is untouched") || !strings.HasSuffix(errOut, "ump: the rescue image does not fit the memory of 203.0.113.10 (see above); nothing was changed there\n") {
+	if code != 1 || !strings.Contains(errOut, "stopped before the jump; the running system is untouched") || !strings.HasSuffix(errOut, "ump: the rescue image does not fit the memory of 203.0.113.10 (see above)\n") {
 		t.Errorf("too little memory: code %d, %q", code, errOut)
 	}
-	e.entryExit = 0
+	// of the running system it can be said that nothing happened to it
+	resetFakePower()
+	e.directRoot = true
+	_, errOut, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one")
+	if code != 1 || strings.Join(fakePower.actions, ",") != "" || !strings.HasSuffix(errOut, "ump: the rescue image does not fit the memory of 203.0.113.10 (see above); nothing was changed there\n") {
+		t.Errorf("too little memory in the running system: code %d, %q", code, errOut)
+	}
+	e.entryExit, e.directRoot = 0, false
 
 	// the script ends without the jump and without an error
 	resetFakePower()

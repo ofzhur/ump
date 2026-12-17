@@ -36,6 +36,7 @@ ump
 │   │                                                  what changed since the last listing; the cached listing;
 │   │                                                  the Ansible inventory of the servers ump installed
 │   ├── show (v, view) <ref>... [-o text|json|yaml]    everything the provider knows about a server
+│   ├── disks        <ref> [--rescue [--yes]] [--folders] [-o table|json|yaml]   what is on a server's disks, without writing to them
 │   ├── reinstall (install) <ref> [--profile <name|file>] [--layout <name>] [--firewall <name>] [--os <name>] [--hostname <name>] [--private-network <list>|none]... [--private-ip [<network>=]<addr>]... [--user <name>[:<key>,...]]... [--userdata <list>]... [--ssh-key <ref>]... [--set <field>=<value>]... [--ipv6] [--mitigations] [--disks <list>] [--timezone <zone>] [--storage <url>] [--group <list>]... [--hosts <pattern>] [--playbook <list>]... [--no-provision] [--via auto|direct|provider] [--keep-data [--root <device>] [--keep-root] [--format <mountpoint>]...] [--unattended [--no-wait [--armed-for <d>]]] [--dry-run] [--no-reboot] [--yes] [-o json|yaml]
 │   ├── multiinstall (parallel-install) <ref>... | --plan <file> [reinstall's flags of a server] [--parallel <n>] [--hosts <pattern>] [--playbook <list>]... [--no-provision] [--unattended [--no-wait [--armed-for <d>]]] [--dry-run] [--yes] [-o json|yaml]
 │   │                                                  several servers at once, each as reinstall does, then one provisioning run
@@ -530,6 +531,121 @@ system itself runs from RAM, so a reset leaves it; whether that boots
 from disk depends on the provider: Hetzner clears its rescue flag once
 its rescue system has booted, OVHcloud dedicated servers keep rescue as
 their boot option until `unrescue`.
+
+## What is on the disks: `ump server disks`
+
+```
+ump server disks REF [--rescue [--yes]] [--folders] [-o table|json|yaml]
+```
+
+`disks` looks at the disks of a server and says what is on them, before
+you reinstall it for example. Looking writes nothing.
+
+```console
+$ ump server disks db-01
+db-01 has data: Debian 13, and a volume group "data" with 3 volumes, at least 752 GB used. Up 214 days.
+
+DISK      KIND   SIZE        SERIAL           ON IT
+nvme0n1   NVMe   512.11 GB   S4GENA0M100001   Debian 13 (mirror with nvme1n1), 12.4 GB used
+nvme1n1   NVMe   512.11 GB   S4GENA0M100002   Debian 13 (mirror with nvme0n1), 12.4 GB used
+sda       HDD    4 TB        V1G0AAAA         volume group "data"
+sdb       HDD    4 TB        V1G0BBBB         volume group "data"
+
+THING         ON                 KIND   SIZE        USED      MOUNTED               WRITTEN
+nvme0n1p1     nvme0n1            vfat   536.87 MB   6.29 MB   /boot/efi             -
+md0           nvme0n1, nvme1n1   ext4   511 GB      12.4 GB   /                     less than a minute ago
+data/pg       sda, sdb           xfs    1.5 TB      280 GB    /var/lib/postgresql   -
+data/backup   sda, sdb           ext4   3 TB        460 GB    -                     1 day ago
+data/vault    sda                LUKS   200 GB      -         -                     -
+
+Cannot tell: "data/vault" is encrypted and locked.
+```
+
+The first line has one of five words for the server, the first that is
+true (in `-o json` each disk has its own in `word`):
+
+| The line says | Word | Means |
+|---|---|---|
+| not looked at | `not-looked` | the login is not root and has no sudo |
+| has data | `has-data` | a file system, an array or a group that is not the system's own, or a folder with data on the system's root: `/srv`, `/data`, `/var/www`, those of databases and containers under `/var/lib` over 1 MiB, `/home`, `/root` and `/opt` over 64 MiB; or a system that uses more than 10 GiB |
+| may have data | `cannot-tell` | something could not be read or recognised: unknown bytes, a locked container, a volume that is not active, a program the server lacks. Count it as data |
+| has only its system | `old-system` | `/`, `/boot`, the EFI partition, swap and what carries them, and nothing else |
+| looks empty | `blank` | no signature and no partition table, and samples from the whole disk were all read and are all zero |
+
+Volumes of the provider, USB disks and read-only disks are listed, but
+do not change the word. "At least" before a size says that something
+there could not be measured. A place with `(fstab)` is where a system's
+`/etc/fstab` mounts a file system that is not mounted now. WRITTEN is
+when an ext file system that is not mounted was last written to. For a
+mounted one it only says whether something was written during the look;
+`-` means not known, not never. "Cannot tell" and "Note" lines say what
+is missing or odd: a locked container, an array without one of its
+disks, one disk under two names, bytes beside an empty partition table.
+
+**From the running system** (the default) ump logs in as root or as a
+sudo user, as `rescue` does, and runs a script there that takes a
+minute at most. It mounts, starts and opens nothing, and no file stays
+on the server. No contents of files leave the server. What ump reads
+over SSH names the host, its volumes, labels and mount points with their
+sources, the folders above with their sizes, and the containers in
+`/etc/crypttab` with the paths of their key files and headers; those
+paths and the sources are printed in no format. A folder on which
+something else is mounted (NFS, an automount) is not touched. Where a
+file server that does not answer is mounted inside one, the look waits
+up to 15 seconds for that folder and counts it as data; its `du` ends
+when the file server answers. `--folders` adds the names and sizes of
+the folders up to two levels deep on the root, the 64 largest, measured
+for 20 seconds at most. It passes over what is mounted there, and waits
+for such a file server as well, until that time is over. A login that is
+neither root nor has sudo sees little: ump says so, and names
+`--rescue`.
+
+**`--rescue`** looks from the UMP rescue system, which sees more:
+volumes that the running system has not activated, and the file systems
+it has not mounted. The server restarts twice, so ump asks first
+(`--yes` answers). It goes into the rescue system the way [`--keep-data
+--dry-run`](keep-data.md) does. A running Linux is not shut down for it:
+where ump gets in, its file systems are synced and set read-only before
+the jump, otherwise the provider resets it as it runs ([what that
+means](keep-data.md#before)). First stop the services that write to its
+disks. The look takes up to three minutes. Then the server starts its
+own system again: the provider's rescue system is disabled where it is
+still armed, and the server is reset. ump then waits until its SSH
+answers, if it answered before. The look starts arrays and activates
+volumes read-only, mounts file systems read-only without replaying
+their journals, and takes all of it back. It opens no encryption and
+imports no ZFS pool. RAID volumes of LVM stay closed, because
+activating them writes.
+
+When the look fails, the server is restarted all the same. So it is
+when the provider has reset it and the UMP rescue system does not come
+up, whether or not the provider's rescue system did. After a jump from
+the running system ump waits for the rescue system; when that does not
+come up in time, ump restarts nothing, because it may still come, and
+names the command that starts the old system. It does the same after an
+interrupt (Ctrl-C), which leaves the server where it is.
+
+A server that is in the UMP rescue system already is looked at there,
+with or without `--rescue`, and stays there. In the rescue system the
+look takes the server's [lock](state.md#how-the-mirror-works): while
+another ump works on the server it is refused with exit code 3. An
+installation that was started from another computer, by a program with
+the library or over the network is found on the server, and the look is
+refused with exit code 3 too, as it would start the arrays and volumes
+under the installer. It is found only where it runs when the look
+begins: do not start one during a look. Where the provider has no rescue
+system for ump (DigitalOcean, Vultr, servers added by hand), `--rescue`
+stops with exit code 3: `ump server rescue REF --force --no-connect`
+takes the risk of the jump, and `ump server disks REF` then looks from
+there. A server that runs FreeBSD is not looked at from its running
+system.
+
+`-o json` and `yaml` print the whole look, as the library's `Survey` has
+it ([what is on the disks](library.md#what-is-on-the-disks)): every disk
+with its identities, every partition, volume and container, the groups,
+what one needs of another, and the notes. The word for the whole server
+is not in it: it has the word of each disk, and disks of the kinds
+`volume` and `usb` and read-only ones do not count for the server.
 
 ## Install: `ump server reinstall`
 
@@ -1473,6 +1589,7 @@ $ ump server show web-01
 $ ump server rename web-01 prod-web-01
 $ ump server rdns set prod-web-01 prod-web-01.example.net
 $ ump server reboot prod-web-01 --wait
+$ ump server disks prod-web-01             # what is on its disks, without writing to them
 $ ump server rescue prod-web-01            # into a root shell of the rescue system
 $ ump server rescue prod-web-01 --yes -- lsblk
 $ ump server unrescue prod-web-01 --reboot
@@ -1507,7 +1624,7 @@ $ ump config firewall create mail --from default
 | 0 | success |
 | 1 | generic error, including a failed installation (the server stays in the rescue system; with FreeBSD that is the UMP FreeBSD rescue system once the first step staged it, and the message says what the disks hold). With `--keep-data` the message says whether the installer began to write: after it did, the old root is gone or moved aside and the volumes the plan keeps hold their data; nothing was written when the installer could not be fetched, the plan run failed (an installer status other than 0 and 2), the plan file could not be read back, was a refusal, or had no hash or not the hash the installer printed, or the run that installs failed before the installer's line `==> keep-data: writing begins` |
 | 2 | usage or validation error |
-| 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes`; with `--keep-data` also a machine or plan the installer refused or an installer that stopped by itself before its first write (its status 2), and a plan `--yes` does not accept: nothing failed, nothing was written |
+| 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes`; with `--keep-data` also a machine or plan the installer refused or an installer that stopped by itself before its first write (its status 2), and a plan `--yes` does not accept: nothing failed, nothing was written; with `disks --rescue` also a server without a provider's rescue system, and with `disks` in the rescue system one that another ump works on |
 | 4 | provider API error, or an account that could not be listed |
-| 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or the connection to it ended while the installer ran, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write |
+| 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or the connection to it ended while the installer ran, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write; with `disks` no login got in, or the connection ended during the look |
 | 6 | provisioning failed: Ansible did not complete; the hosts that failed or were unreachable are named (after a reinstall, the server is installed and recorded) |

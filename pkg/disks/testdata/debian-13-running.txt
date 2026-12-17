@@ -1,0 +1,210 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	running
+uid	0
+arch	aarch64
+firmware	uefi
+boot	a975120d-e4a4-4b59-acd8-4b87097785ee
+uptime	139
+now	1797471831
+machine	vendor=QEMU	product=QEMU\040Virtual\040Machine
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	dm-0	dev=253:0	size=8192	writes=9	slaves=sdb1	virtual=1	dm=data-pg_rmeta_0	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXL0EDyTEVJpSvcMj4SMwNBArxjBBfdyc2	rotational=1
+dev	dm-1	dev=253:1	size=2097152	writes=4096	slaves=sdb1	virtual=1	dm=data-pg_rimage_0	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXzbyrJvBsCXaG3JXfy5uQU69ofRnZmCuP	rotational=1
+dev	dm-2	dev=253:2	size=8192	writes=9	slaves=sda1	virtual=1	dm=data-pg_rmeta_1	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyX88MdaykQeyaj1F5ceQqx9nlr7J3PopJX	rotational=1
+dev	dm-3	dev=253:3	size=2097152	writes=4096	slaves=sda1	virtual=1	dm=data-pg_rimage_1	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXwupfD7S94yWSqHsO23dmxuV5R0NA4aTd	rotational=1
+dev	dm-4	dev=253:4	size=2097152	writes=8192	slaves=dm-0,dm-1,dm-2,dm-3	virtual=1	dm=data-pg	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXw0rUrbk39wdTnlHx2jMemLVowMkvftSD	rotational=1
+dev	dm-5	dev=253:5	size=2097152	writes=0	slaves=sdb1	virtual=1	dm=data-backup	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXjMkLReodBWjI6cKKPKQpnABNAgFUaGLj	rotational=1
+dev	dm-6	dev=253:6	size=614400	writes=0	slaves=sdb1	virtual=1	dm=data-vault	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyX4C1VrDXr3LEMCvv6crD7qVrqP27PoMei	rotational=1
+dev	dm-7	dev=253:7	size=204800	writes=0	slaves=sdb1	virtual=1	dm=data-rawlv	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXoZC7L5uEuauxvqgVTjc2O3avMxwGnKgT	rotational=1
+dev	md0	dev=9:0	size=14053248	writes=13136	slaves=nvme0n1p2,nvme1n1p1	virtual=1	md=raid1	mdmeta=1.2	mdmissing=0	rotational=0
+dev	nvme0n1	dev=259:5	size=16777216	writes=13360	rotational=0	model=QEMU\040NVMe\040Ctrl	nvme=S4GENA0M100001	nsid=1	wwid=nvme.1b36-533447454e41304d313030303031-51454d55204e564d65204374726c-00000001	udev=S4GENA0M100001
+dev	nvme0n1p1	dev=259:6	size=2097152	writes=0	parent=nvme0n1	part=1	start=2048
+dev	nvme0n1p128	dev=259:8	size=614400	writes=0	parent=nvme0n1	part=128	start=2099200
+dev	nvme0n1p2	dev=259:7	size=14063583	writes=0	parent=nvme0n1	part=2	start=2713600
+dev	nvme1n1	dev=259:1	size=16777216	writes=14066463	rotational=0	model=QEMU\040NVMe\040Ctrl	nvme=S4GENA0M100002	nsid=1	wwid=nvme.1b36-533447454e41304d313030303032-51454d55204e564d65204374726c-00000001	udev=S4GENA0M100002
+dev	nvme1n1p1	dev=259:3	size=16160735	writes=0	parent=nvme1n1	part=1	start=616448
+dev	nvme1n1p128	dev=259:4	size=614400	writes=0	parent=nvme1n1	part=128	start=2048
+dev	sda	dev=8:0	size=8388608	writes=4105	rotational=1	vendor=ATA	model=HGST-HUS726T4	driver=virtio_scsi	wwid=naa.5000cca0000000b2	vpd=V1G0BBBB	udev=5000cca0000000b2	udevwwn=0x5000cca0000000b2	udevscsi=V1G0BBBB
+dev	sda1	dev=8:1	size=8386527	writes=4105	parent=sda	part=1	start=2048
+dev	sdb	dev=8:16	size=8388608	writes=4105	rotational=1	vendor=ATA	model=HGST-HUS726T4	driver=virtio_scsi	wwid=naa.5000cca0000000a1	vpd=V1G0AAAA	udev=5000cca0000000a1	udevwwn=0x5000cca0000000a1	udevscsi=V1G0AAAA
+dev	sdb1	dev=8:17	size=8386527	writes=4105	parent=sdb	part=1	start=2048
+dev	sdc	dev=8:32	size=8388608	writes=0	rotational=0	vendor=ATA	model=SSD	driver=virtio_scsi	wwid=naa.5002538e00000c01	vpd=S3YJNX0K1	udev=5002538e00000c01	udevwwn=0x5002538e00000c01	udevscsi=S3YJNX0K1
+dev	sdc1	dev=8:33	size=4194304	writes=0	parent=sdc	part=1	start=2048
+dev	sdc2	dev=8:34	size=2097152	writes=0	parent=sdc	part=2	start=4196352
+dev	sdd	dev=8:48	size=8388608	writes=0	rotational=1	vendor=HC	model=Volume	driver=virtio_scsi	vpd=12345678	udev=12345678	udevscsi=12345678
+0123456789abcdef0123456789abcdef mounts
+mount	9:0	ext4	/	/	/dev/md0	-
+mount	259:6	ext4	/	/boot	/dev/nvme0n1p1	-
+mount	253:4	xfs	/	/var/lib/postgresql	/dev/mapper/data-pg	-
+mount	0:51	btrfs	/photos	/media/photos	/dev/sdc1	-
+mount	259:8	vfat	/	/boot/efi	/dev/nvme0n1p128	-
+used	/dev/md0	/dev/md0	855700
+used	/dev/nvme0n1p1	/dev/nvme0n1p1	92028
+used	/dev/mapper/data-pg	/dev/mapper/data-pg	256728
+used	/dev/sdc1	/dev/sdc1	26528
+used	/dev/nvme0n1p128	/dev/nvme0n1p128	160
+0123456789abcdef0123456789abcdef signatures
+sig	dm-0	status=2
+sig	dm-1	status=0	label=pgdata	uuid=1b3bcdc1-5454-4449-99c6-4debcc871123	type=xfs
+sig	dm-2	status=2
+sig	dm-3	status=0	label=pgdata	uuid=1b3bcdc1-5454-4449-99c6-4debcc871123	type=xfs
+sig	dm-4	status=0	label=pgdata	uuid=1b3bcdc1-5454-4449-99c6-4debcc871123	type=xfs
+sig	dm-5	status=0	label=backup	uuid=021425e9-626e-4ee2-9b24-8113f06aac71	type=ext4
+sig	dm-6	status=0	uuid=efb08dc6-5317-46c8-94d6-0d086b61214f	type=crypto_LUKS
+sig	dm-7	status=2
+sig	md0	status=0	uuid=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6	type=ext4
+sig	nvme0n1	status=0	tableid=2d490390-af03-44ca-ad91-8f8f91ffb7d5	table=gpt
+sig	nvme0n1p1	status=0	uuid=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e	type=ext4	scheme=gpt	partname=ext4	part=c95d50c1-927e-45cf-8fcb-b2e3c647cb0e	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	nvme0n1p128	status=0	uuid=B972-A59A	type=vfat	scheme=gpt	partname=efi	part=23413bb9-2790-4c29-aff6-ad651340e614	parttype=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+sig	nvme0n1p2	status=0	uuid=3631d91c-6637-99d2-891d-8860eaed027c	sub=231ed9bc-f7e2-6158-efba-9276894591e2	label=rescue:0	type=linux_raid_member	scheme=gpt	partname=md	part=2698811f-46f3-445d-a8c4-39a6a22ad944	parttype=a19d880f-05fc-4d3b-a006-743f0f84911e
+sig	nvme1n1	status=0	tableid=00017a74-a012-49fb-9ced-8c5c0d8c2d3f	table=gpt
+sig	nvme1n1p1	status=0	uuid=3631d91c-6637-99d2-891d-8860eaed027c	sub=fb397470-e239-9db4-9562-a2f67f115334	label=rescue:0	type=linux_raid_member	scheme=gpt	partname=md	part=627f8a26-93b3-4935-b76a-d319fa9aa16c	parttype=a19d880f-05fc-4d3b-a006-743f0f84911e
+sig	nvme1n1p128	status=0	uuid=B972-EA3C	type=vfat	scheme=gpt	partname=efi	part=4bc089f7-b570-4ebc-ad4b-63fefc5c402b	parttype=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+sig	sda	status=0	tableid=4af7ee9c-f30c-402e-b8a1-655ab09e9daa	table=gpt
+sig	sda1	status=0	uuid=zveGhB-csqT-gzqZ-yMj2-Cdzz-4jw6-EcXIwW	type=LVM2_member	scheme=gpt	part=5e815c19-f4e2-401d-9810-261764a2feb3	parttype=e6d6d379-f507-44c2-a23c-238f2a3df928
+sig	sdb	status=0	tableid=ed8a1040-765b-45ac-8b97-736f74c6b654	table=gpt
+sig	sdb1	status=0	uuid=6yflxh-2YnU-gTuL-Hfwj-Ni9z-FD28-3he0t8	type=LVM2_member	scheme=gpt	part=07c967ee-f5cc-4ee3-9b8e-e642f31f0183	parttype=e6d6d379-f507-44c2-a23c-238f2a3df928
+sig	sdc	status=0	tableid=d0fe7eb2-b355-4f5c-9568-73992e4ea2bd	table=gpt
+sig	sdc1	status=0	label=media	uuid=5122e49c-817b-4abc-83be-fcec67ce9012	sub=6500ec80-a84d-40af-a994-393b3f380c90	type=btrfs	scheme=gpt	part=d1e568b9-bc9e-482b-b77d-176d3d2a1ced	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	sdc2	status=0	label=oldsrv	uuid=5b1ce699-6b45-4d61-9288-5fbf54d2c2de	type=ext4	scheme=gpt	part=6c7dd959-6cc3-4a33-afb2-49f3e0be2fb7	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	sdd	status=2
+0123456789abcdef0123456789abcdef volumes
+pv	zveGhB-csqT-gzqZ-yMj2-Cdzz-4jw6-EcXIwW	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	a--	/dev/sda1
+pv	6yflxh-2YnU-gTuL-Hfwj-Ni9z-FD28-3he0t8	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	a--	/dev/sdb1
+ran	pvs	0
+vg	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	8581545984	3850371072	0	data
+ran	vgs	0
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	jMkLRe-odBW-jI6c-KKPK-QpnA-BNAg-FUaGLj	1073741824	linear			backup		/dev/sdb1(257)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	sL50hn-Lfze-8ySe-p1Hd-iGoA-19yQ-dGkpJQ	4194304	linear			[lvol0_pmspare]		/dev/sdb1(513)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	w0rUrb-k39w-dTnl-Hx2j-MemL-VowM-kvftSD	1073741824	raid1			pg		pg_rimage_0(0),pg_rimage_1(0)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	zbyrJv-BsCX-aG3J-Xfy5-uQU6-9ofR-nZmCuP	1073741824	linear			[pg_rimage_0]		/dev/sdb1(1)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	wupfD7-S94y-WSqH-sO23-dmxu-V5R0-NA4aTd	1073741824	linear			[pg_rimage_1]		/dev/sda1(1)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	L0EDyT-EVJp-SvcM-j4SM-wNBA-rxjB-Bfdyc2	4194304	linear			[pg_rmeta_0]		/dev/sdb1(0)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	88Mday-kQey-aj1F-5ceQ-qx9n-lr7J-3PopJX	4194304	linear			[pg_rmeta_1]		/dev/sda1(0)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	OW8OZy-g5N1-K6qX-uC2a-8CxT-syh4-iFsWOx	1073741824	thin-pool			pool		pool_tdata(0)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	cTKuWS-e8NI-A1V3-xPf6-Htax-oXVJ-9lGCQd	1073741824	linear			[pool_tdata]		/dev/sdb1(514)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	v65FVl-VGnz-zlgw-FupR-n0fZ-3oE7-E68uVP	4194304	linear			[pool_tmeta]		/dev/sda1(257)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	oZC7L5-uEua-uxvq-gVTj-c2O3-avMx-wGnKgT	104857600	linear			rawlv		/dev/sdb1(845)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	4C1VrD-Xr3L-EMCv-v6cr-D7qV-rqP2-7PoMei	314572800	linear			vault		/dev/sdb1(770)
+lv	qym5Br-zkiC-QQor-1NDY-t524-MmT7-xjSSyX	cdcJzi-9Jeb-R3Pq-GjWc-d96O-ZtjF-jjDpbl	2147483648	thin	pool		vm1		
+ran	lvs	0
+0123456789abcdef0123456789abcdef sets
+array	md0	level=raid1	devices=2	uuid=3631d91c:663799d2:891d8860:eaed027c	name=rescue:0
+member	nvme0n1p2	level=raid1	devices=2	name=rescue:0	uuid=3631d91c:663799d2:891d8860:eaed027c
+member	nvme1n1p1	level=raid1	devices=2	name=rescue:0	uuid=3631d91c:663799d2:891d8860:eaed027c
+btrfs	5122e49c-817b-4abc-83be-fcec67ce9012	1	1	21184512
+0123456789abcdef0123456789abcdef unmounted
+super	dm-5	blocks=262144	free=172325	block=4096	meta=53039104	written=Wed\040Dec\04016\04022:49:03\0402026
+super	sdc2	blocks=262144	free=249125	block=4096	meta=53039104	written=Wed\040Dec\04016\04022:49:01\0402026
+0123456789abcdef0123456789abcdef systems
+system	-	name=Debian\040GNU/Linux	version_id=13	id=debian	host=db-01
+fstab	UUID=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6	/	ext4	defaults,errors=remount-ro
+fstab	UUID=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e	/boot	ext4	defaults
+fstab	UUID=B972-A59A	/boot/efi	vfat	umask=0077
+fstab	UUID=1b3bcdc1-5454-4449-99c6-4debcc871123	/var/lib/postgresql	xfs	defaults,nofail,x-systemd.device-timeout=20s
+fstab	UUID=5122e49c-817b-4abc-83be-fcec67ce9012	/media/photos	btrfs	subvol=photos,nofail,x-systemd.device-timeout=20s
+fstab	UUID=5e33b3f2-c05b-423a-9b97-144a5fc2ab3b	/srv/vm1	ext4	defaults,nofail,x-systemd.device-timeout=20s
+0123456789abcdef0123456789abcdef samples
+sample	dm-7	75497472	75497472	5222384	a260e8798394bd65a47a600da6ae345ad4bb7e7b4d166eae0f544c1787b77d54
+sample	sdd	75497472	75497472	0	3db0cafd8b4f62b468524b2b975318814b193dd89edfa89bfd4ee86c2a39a4af
+0123456789abcdef0123456789abcdef folders
+folder	/srv	8
+folder	/data	3076
+folder	/var/mail	4
+folder	/var/opt	4
+folder	/home	28
+folder	/root	16
+folder	/opt	8
+folder	/var/lib/docker	20484
+dir	/usr	787996
+dir	/usr/lib	495356
+dir	/usr/share	163220
+dir	/usr/bin	96192
+dir	/var	61208
+dir	/var/lib	34120
+dir	/usr/sbin	31276
+dir	/var/log	24780
+dir	/etc	3272
+dir	/data	3076
+dir	/var/cache	1912
+dir	/usr/libexec	1760
+dir	/etc/ssl	664
+dir	/etc/ssh	628
+dir	/var/backups	352
+dir	/etc/lvm	184
+dir	/etc/systemd	140
+dir	/etc/apt	128
+dir	/usr/local	100
+dir	/etc/grub.d	96
+dir	/usr/include	80
+dir	/etc/pam.d	80
+dir	/etc/initramfs-tools	72
+dir	/etc/default	64
+dir	/etc/security	60
+dir	/etc/init.d	52
+dir	/etc/tuned	48
+dir	/etc/kernel	32
+dir	/home	28
+dir	/etc/xml	28
+dir	/etc/sv	28
+dir	/etc/logrotate.d	28
+dir	/etc/bash_completion.d	28
+dir	/home/admin	24
+dir	/etc/logcheck	24
+dir	/etc/dpkg	24
+dir	/var/tmp	20
+dir	/etc/udev	20
+dir	/etc/network	20
+dir	/etc/cron.daily	20
+dir	/root	16
+dir	/lost+found	16
+dir	/etc/sysstat	16
+dir	/etc/smartmontools	16
+dir	/etc/skel	16
+dir	/etc/profile.d	16
+dir	/etc/nvme	16
+dir	/etc/cron.d	16
+dir	/etc/ump	12
+dir	/etc/ufw	12
+dir	/etc/sudoers.d	12
+dir	/etc/runit	12
+dir	/etc/perl	12
+dir	/etc/modprobe.d	12
+dir	/etc/ld.so.conf.d	12
+dir	/etc/dhcp	12
+dir	/etc/dbus-1	12
+dir	/etc/apparmor.d	12
+dir	/etc/X11	12
+dir	/srv	8
+dir	/opt	8
+dir	/etc/xdg	8
+dir	/etc/vim	8
+dir	/etc/terminfo	8
+0123456789abcdef0123456789abcdef writes
+writes	dm-0	9
+writes	dm-1	4096
+writes	dm-2	9
+writes	dm-3	4096
+writes	dm-4	8192
+writes	dm-5	0
+writes	dm-6	0
+writes	dm-7	0
+writes	md0	13200
+writes	nvme0n1	13428
+writes	nvme0n1p1	0
+writes	nvme0n1p128	0
+writes	nvme0n1p2	0
+writes	nvme1n1	14066531
+writes	nvme1n1p1	0
+writes	nvme1n1p128	0
+writes	sda	4105
+writes	sda1	4105
+writes	sdb	4105
+writes	sdb1	4105
+writes	sdc	0
+writes	sdc1	0
+writes	sdc2	0
+writes	sdd	0
+0123456789abcdef0123456789abcdef end ok

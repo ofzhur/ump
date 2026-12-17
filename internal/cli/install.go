@@ -1160,13 +1160,18 @@ func (a *app) enterInstall(cmd *cobra.Command, p *installPlan, stock bool) (*ins
 	if err != nil {
 		return nil, err
 	}
-	// the rescue system is reached at its own address (staging) when that
-	// is another than the installed system's
+	return a.entered(p, entry), nil
+}
+
+// entered is how the server of p, brought into the UMP rescue system, is
+// reached: the rescue system at its own address (staging) when that is
+// another than the installed system's.
+func (a *app) entered(p *installPlan, entry *imageEntry) *installEntry {
 	e := &installEntry{imageEntry: entry, system: nonEmpty(entry.system, entry.addr), staging: "ump ssh " + p.ref + " --staging"}
 	if e.system != entry.addr {
 		e.staging = shellJoin(a.sshShown(entry.user, entry.addr, []string{p.keyPath}, true, true, nil))
 	}
-	return e, nil
+	return e
 }
 
 // installerSpec is where the specification is put in the rescue system.

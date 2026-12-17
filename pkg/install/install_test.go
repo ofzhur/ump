@@ -1086,6 +1086,7 @@ func TestImportBoundary(t *testing.T) {
 		"github.com/ofzhur/ump/pkg/provider", "github.com/ofzhur/ump/internal/provider",
 		"github.com/ofzhur/ump/pkg/profile", "github.com/ofzhur/ump/internal/profile",
 		"github.com/ofzhur/ump/profiles",
+		"github.com/ofzhur/ump/pkg/disks", "github.com/ofzhur/ump/install",
 	}
 	for _, d := range deps {
 		switch {

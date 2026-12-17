@@ -1,0 +1,47 @@
+word      has-data
+sentence  Debian 13 with data in /var/lib/docker and /data, and a volume group "data" with 5 volumes, btrfs "media" at "/media/photos" and 1 more, at least 1.6 GB used
+look      running, root true, arm64, uefi, up 139
+system    Debian 13 (debian 13) host db-01 root md0 running true
+disk      nvme0n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100001 serial-udev=s4gena0m100001 nsid=1 table=2d490390-af03-44ca-ad91-8f8f91ffb7d5
+disk      nvme1n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100002 serial-udev=s4gena0m100002 nsid=1 table=00017a74-a012-49fb-9ced-8c5c0d8c2d3f
+disk      sda: has-data, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000b2 serial-vpd=v1g0bbbb serial-udev=v1g0bbbb table=4af7ee9c-f30c-402e-b8a1-655ab09e9daa
+disk      sdb: has-data, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000a1 serial-vpd=v1g0aaaa serial-udev=v1g0aaaa table=ed8a1040-765b-45ac-8b97-736f74c6b654
+disk      sdc: has-data, ssd 4294967296 "SSD" wwid-naa=5002538e00000c01 serial-vpd=s3yjnx0k1 serial-udev=s3yjnx0k1 table=d0fe7eb2-b355-4f5c-9568-73992e4ea2bd
+disk      sdd: blank, volume 4294967296 "Volume" serial-vpd=12345678 samples 3db0cafd
+thing     nvme0n1p1: partition on nvme0n1, boot holds "ext4", 1073741824 used 94236672 at /boot mounted
+            fs=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e | part=c95d50c1-927e-45cf-8fcb-b2e3c647cb0e start=nvme0n1:2048
+thing     nvme0n1p128: partition on nvme0n1, boot holds "vfat", 314572800 used 163840 at /boot/efi mounted
+            fs=b972-a59a | part=23413bb9-2790-4c29-aff6-ad651340e614 start=nvme0n1:2099200
+thing     nvme0n1p2: partition on nvme0n1, carrier holds "linux_raid_member", 7200554496 used -1 label "rescue:0"
+            md=3631d91c663799d2891d8860eaed027c | part=2698811f-46f3-445d-a8c4-39a6a22ad944 start=nvme0n1:2713600
+thing     nvme1n1p128: partition on nvme1n1, boot holds "vfat", 314572800 used -1
+            fs=b972-ea3c | part=4bc089f7-b570-4ebc-ad4b-63fefc5c402b start=nvme1n1:2048
+thing     nvme1n1p1: partition on nvme1n1, carrier holds "linux_raid_member", 8274296320 used -1 label "rescue:0"
+            md=3631d91c663799d2891d8860eaed027c | part=627f8a26-93b3-4935-b76a-d319fa9aa16c start=nvme1n1:616448
+thing     sda1: partition on sda, carrier holds "LVM2_member", 4293901824 used -1
+            pv=zveghb-csqt-gzqz-ymj2-cdzz-4jw6-ecxiww vg=qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx | part=5e815c19-f4e2-401d-9810-261764a2feb3 start=sda:2048
+thing     sdb1: partition on sdb, carrier holds "LVM2_member", 4293901824 used -1
+            pv=6yflxh-2ynu-gtul-hfwj-ni9z-fd28-3he0t8 vg=qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx | part=07c967ee-f5cc-4ee3-9b8e-e642f31f0183 start=sdb:2048
+thing     sdc1: partition on sdc, data holds "btrfs", 2147483648 used 27164672 label "media" at /media/photos mounted
+            fs=5122e49c-817b-4abc-83be-fcec67ce9012 btrfs-dev=6500ec80-a84d-40af-a994-393b3f380c90 | part=d1e568b9-bc9e-482b-b77d-176d3d2a1ced start=sdc:2048
+thing     sdc2: partition on sdc, data holds "ext4", 1073741824 used 286720 label "oldsrv" written 10490
+            fs=5b1ce699-6b45-4d61-9288-5fbf54d2c2de | part=6c7dd959-6cc3-4a33-afb2-49f3e0be2fb7 start=sdc:4196352
+thing     data/pg: volume on sdb1,sda1, data holds "xfs", 1073741824 used 262889472 label "pgdata" at /var/lib/postgresql mounted
+            lv=w0rurb-k39w-dtnl-hx2j-meml-vowm-kvftsd fs=1b3bcdc1-5454-4449-99c6-4debcc871123 | -
+thing     data/backup: volume on sdb1, data holds "ext4", 1073741824 used 314859520 label "backup" written 10488
+            lv=jmklre-odbw-ji6c-kkpk-qpna-bnag-fuaglj fs=021425e9-626e-4ee2-9b24-8113f06aac71 | -
+thing     data/vault: volume on sdb1, closed holds "crypto_LUKS", 314572800 used -1
+            lv=4c1vrd-xr3l-emcv-v6cr-d7qv-rqp2-7pomei luks=efb08dc6-5317-46c8-94d6-0d086b61214f | -
+thing     data/rawlv: volume on sdb1, closed holds "bytes", 104857600 used -1
+            lv=ozc7l5-ueua-uxvq-gvtj-c2o3-avmx-wgnkgt | -
+thing     md0: array on nvme0n1p2,nvme1n1p1, system holds "ext4", 7195262976 used 876236800 at / mounted written 0
+            md=3631d91c663799d2891d8860eaed027c fs=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6 | -
+            data in /var/lib/docker 20975616
+            data in /data 3149824
+thing     data/vm1: volume on sdb1,sda1, closed holds "bytes", 2147483648 used -1
+            lv=cdcjzi-9jeb-r3pq-gjwc-d96o-ztjf-jjdpbl | -
+group     md raid1 md0 3631d91c663799d2891d8860eaed027c, 7195262976 free -1, on nvme0n1,nvme1n1, with md0,nvme0n1p2,nvme1n1p1, missing 0
+group     lvm data qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx, 8581545984 free 3850371072, on sda,sdb, with sda1,sdb1,data/pg,data/backup,data/vault,data/rawlv,data/vm1, missing 0
+note      locked: "data/vault" is encrypted and locked [data/vault]
+note      bytes: "data/rawlv" holds bytes that nothing here knows [data/rawlv]
+note      closed: "data/vm1" is not active [data/vm1]

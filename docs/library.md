@@ -6,9 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # The Go library
 
-ump's provider layer, its profiles and its installation are a Go
-library as well, for programs other than the CLI, such as an inventory
-service or a Kubernetes controller:
+ump's provider layer, its profiles, its installation and its look at a
+server's disks are a Go library as well, for programs other than the
+CLI, such as an inventory service or a Kubernetes controller:
 
 - `github.com/ofzhur/ump/pkg/provider` lists and controls the servers of
   provider accounts (most of this page);
@@ -17,13 +17,17 @@ service or a Kubernetes controller:
   publishes ([profiles](#profiles));
 - `github.com/ofzhur/ump/pkg/install` installs a server as `ump server
   reinstall` does, in steps a program records and resumes ([the
-  installation](#the-installation)).
+  installation](#the-installation));
+- `github.com/ofzhur/ump/pkg/disks` says what is on a server's disks, as
+  `ump server disks` does, without writing to them ([what is on the
+  disks](#what-is-on-the-disks)).
 
 The first two are the code the CLI runs, not a copy: their names are
 aliases of ump's own, so a provider or a profile check fixed for the CLI
-is fixed for the library. The installation shares with the CLI the
-commands it runs on the server and what their outcomes mean; it talks to
-the server over SSH itself, where the CLI runs OpenSSH.
+is fixed for the library. The CLI uses `pkg/disks` itself. The
+installation shares with the CLI the commands it runs on the server and
+what their outcomes mean; it talks to the server over SSH itself, where
+the CLI runs OpenSSH.
 
 ```go
 import (
@@ -77,6 +81,11 @@ import (
   disks](#wiping-disks)); and fakes of a server and its provider for a
   program's tests (`pkg/install/installtest`: [testing a
   program](#testing-a-program)).
+- **What is on the disks** (`pkg/disks`): the script that looks
+  (`Command`, `Script`), `Parse`, which reads its answer into a
+  `Survey`, and what a survey says: `Word`, `Sentence`, `Shape`, `Hash`
+  and `SameDisk`. `install.Survey` runs it on a connection of `Dial`
+  ([what is on the disks](#what-is-on-the-disks)).
 
 What the CLI does around the providers, the profiles and the
 installation is not in the library: the configuration file and its
@@ -1160,6 +1169,147 @@ What a wipe removes, and what it leaves:
   erase (ATA Secure Erase, NVMe Format or Sanitize) clears it, and a
   wipe does not run it.
 
+## What is on the disks
+
+`pkg/disks` looks at the disks of a server and says what is there. A
+look writes nothing, starts no service, opens no encryption and replays
+no journal. On a connection of [`Dial`](#the-ssh-transport):
+
+```go
+s, err := install.Survey(ctx, c, disks.Options{})
+fmt.Println(s.Word(), "-", s.Sentence())
+// has-data - Debian 13, and a volume group "data" with 3 volumes, at least 752 GB used
+```
+
+`install.Survey` returns a wrapped `ErrOutputTooLong` when the server
+answers more than `disks.MaxOutput`, and waits 15 seconds longer than
+the limit of the look.
+
+There is no SSH in `pkg/disks`. A program with a transport of its own
+runs `Command` with the script on its standard input, and gives the
+output to `Parse`:
+
+```go
+marker := disks.NewMarker()                // a new one for each look
+script := disks.Script(marker, options)    // the standard input of disks.Command
+// read at most disks.MaxOutput bytes of the standard output, then
+s, err := disks.Parse(marker, output)
+```
+
+- **`Command`** runs the script with `sh` as root, or through `sudo`
+  where that asks for no password, or else as the user that logged in,
+  who sees little. Nothing is stored on the server.
+- **The script** (`install/survey.sh`) is POSIX shell for dash, busybox
+  and bash 4. It uses the programs that the server has. A missing
+  `blkid` is noted, and so are missing LVM tools where the disks have
+  LVM; without the others sizes stay unknown (-1).
+- **What leaves the server:** no contents of files and no command
+  lines. The script's output names the host, the volumes, labels, mount
+  points and measured folders, the sources in `/etc/fstab` (without what
+  stands before an `@`), and the containers in `/etc/crypttab` with the
+  paths of their key files and headers. Mount options that the script
+  does not know are replaced. The sources and the paths of keys are only
+  in the output, not in the `Survey`: do not log the output.
+- **`Options`:** `Rescue` says that the server runs a rescue system
+  which the program started itself. Only then are arrays started and
+  volumes activated, read-only, and file systems mounted, read-only
+  and without their journal; all of it is taken back, also after a
+  signal. The script refuses where `/` is not in memory
+  (`ErrNotInMemory`), and where ump installs a system at that moment
+  (`ErrInstallerRunning`). Do not start an installation during a look:
+  nothing keeps the two apart then. `Folders` adds the sizes of the 64
+  largest folders on the root, two levels deep, without what lies on
+  other file systems, subvolumes and data sets. `Limit` is the time that
+  the script has: a minute unless given, three in the rescue system
+  (`Options.Time`).
+- **`Parse`** accepts only the output of a whole look with this marker.
+  It cleans every name: valid UTF-8, no control or formatting
+  characters, at most 128 characters, 64 for models and serial
+  numbers and 256 for paths. Its errors name the section and the line,
+  never what it says. A server that does not run Linux is
+  `ErrNotLinux`.
+- **Limits:** at most 64 disks and 512 things. Over that, `Things` is
+  empty, `TooMany` is their number, and `Sentence` says so. A `Survey` as
+  JSON has at most `MaxSurvey` bytes (256 KiB). An output with more
+  records of one kind than any server has is an error.
+
+### The survey
+
+`Disks` are the disks, `Things` what lies on them: partitions, arrays,
+volumes, containers, snapshots and whole disks that hold something, each
+with the keys of what it lies on (`On`). `Groups` are what stays whole
+or goes whole: volume groups, arrays, btrfs over several disks, ZFS
+pools, bcache sets and Ceph OSDs, with what is missing of them.
+`Thing.Needs` names what a thing needs elsewhere: an external journal, a
+detached LUKS header, the volume with its key file, a cache. `Notes` say
+what could not be told, or is odd.
+
+`Thing.Folders` are the folders on a system's root with data in them,
+and with `Options.Folders` the largest others too, such as `/usr`.
+`Folder.Data` tells them apart: only those where it is true count for
+the word. A size of -1 says that the folder could not be measured whole,
+for example because it holds a subvolume; it counts as data then.
+
+**The word** (`Survey.Word`, and `Disk.Word` for one disk) is the first
+of these that is true:
+
+| Word | Means | Before something is written there |
+|---|---|---|
+| `NotLooked` | no look, one without root, or a survey with another `format` | look, or ask a person |
+| `HasData` | a file system, an array or a group that is not the system's; a folder with data on its root (`KnownFolders`); or more than 10 GiB used | ask a person |
+| `CannotTell` | something could not be read or recognised: unknown bytes, a locked container, a closed volume, a missing program, the end of the time | ask a person: it counts as data |
+| `OldSystem` | only a system, what it starts from, swap and what carries them | ask a person |
+| `Blank` | no signature, no partition table, and the first and last 4 MiB and 64 samples of 1 MiB between them were all read and are all zero | nothing |
+
+A disk with a partition table and nothing in it is `CannotTell`. Its
+note says whether there are bytes beside the table, as a deleted
+partition leaves them. An LVM physical volume that no volume group uses
+is `CannotTell` as well. `Disk.Samples` is the checksum of the samples
+of a disk without signature and table; it is empty when one of them
+could not be read.
+
+Volumes of the provider, USB disks and read-only disks do not change the
+word of the server. They have a word of their own and a note.
+
+`Sentence` says it for people in at most 256 characters, with the names
+of the server in double quotes. `Shape` is the same for servers that
+look alike. `Hash` is the same for two looks between which nothing came,
+went or moved, if both are from the same kind of system (`Survey.From`:
+running or rescue) with the same volumes and containers open. Names of
+devices, mounts, used sizes and times are not in it. The running and the
+rescue system can open different volumes, so their hashes differ: to
+compare the two, use `SameDisk` and the identities of the things.
+
+### The same disk, the same thing
+
+The names of devices (`sda`) are good for one boot only. `Survey.Boot`
+identifies it. `Disk.Key` is made of the disk's strongest identity and
+its size, and is the same in other looks. For a disk without any
+identity it is made of the kernel's name and is good for this boot only:
+use `SameDisk` to find a disk again.
+
+- **A disk is known by all its identities** (`Disk.IDs`): serial
+  numbers by where they were read (`serial-nvme`, `serial-vpd`,
+  `serial-udev`), WWIDs by their type (`wwid-naa`, `wwid-eui`,
+  `wwid-nguid`, `wwid-uuid`), the number of its NVMe namespace (`nsid`)
+  and the GUID of its partition table (`table`). Placeholders such as
+  `0123456789` are left out. `s.SameDisk(d, t)` finds the disk of
+  another survey `t` that is `d`: the size is equal, no kind that both
+  have differs, and a serial number or a WWID is equal. Where neither
+  has one, the partition table or the contents have to be the same. It
+  returns false when none fits, and when more than one does: write
+  nothing then. A disk with a new partition table is not the same disk
+  by this rule.
+- **One disk under several names** is told by its WWID, or by its serial
+  number and size: `SeenAs` has the other names, and `Unusable` says why
+  ump does not install on it (`multipath`, `firmware RAID`).
+- **A thing has two identities.** `Contents` says what it is: the UUID
+  of the file system, the LUKS container, the volume or the array; a
+  physical volume of LVM also has the UUID of its volume group (`vg`).
+  `Place` says where it is: the partition's GUID, and the disk with the
+  first sector. With the same contents at another place it has moved;
+  with other contents at the same place it is another thing.
+
 ## Testing a program
 
 `pkg/install/installtest` plays a server and its provider for a
@@ -1263,6 +1413,11 @@ use it as well.
   `ErrCheckpoint`, and `ErrAuth` from its login (nothing changed).
   They are wrapped; test with `errors.Is`. See [the
   installation](#the-installation) and [wiping disks](#wiping-disks).
+- **`ErrNotInMemory`**, **`ErrInstallerRunning`** and
+  **`ErrNotLinux`** (`pkg/disks`) come from `Parse`: the script refused
+  to look from a system that is no rescue system, while ump installs a
+  system there, or where Linux does not run. Test with `errors.Is`. See
+  [what is on the disks](#what-is-on-the-disks).
 - A machine whose `ID` the provider cannot read (not a number where the
   provider numbers its servers) is refused before any request, with a
   plain error.
@@ -1273,8 +1428,12 @@ The library is versioned with ump: the module's release tags are its
 versions, and there is no separate promise for it. ump is not at 1.0
 yet, so a release can change these names, and the profile format with
 them; its release notes say how. Pin a version in `go.mod` and update
-deliberately. What `pkg/provider`, `pkg/profile` and `pkg/install` do
-not export is not part of the library, even where ump's own packages
-have it. A checkpoint carries its `format`: a version that changes it
-says so in its release notes, and reads the formats before it or
-refuses them with `ErrCheckpoint`.
+deliberately. What `pkg/provider`, `pkg/profile`, `pkg/install` and
+`pkg/disks` do not export is not part of the library, even where ump's
+own packages have it. A checkpoint carries its `format`: a version that
+changes it says so in its release notes, and reads the formats before it
+or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
+well: one with another format than this version's `disks.Format` counts
+as not looked at (`Word` is `NotLooked`).
+
+New after v0.11.0: the package `pkg/disks`, and `install.Survey`.

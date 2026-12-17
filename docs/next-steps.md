@@ -35,7 +35,9 @@ Two rules keep the layers apart:
   that drifted or broke is reinstalled and converged again, not nursed.
   This only works when nothing important lives only on the machine:
   data on separate volumes or backed up, configuration in the
-  repository.
+  repository. `ump server disks NAME` shows what is on a machine's
+  disks before you reinstall it, and writes nothing
+  ([disks](cli.md#what-is-on-the-disks-ump-server-disks)).
 
 ## An infrastructure repository
 

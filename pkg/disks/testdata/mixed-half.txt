@@ -1,0 +1,163 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	rescue
+uid	0
+arch	aarch64
+firmware	uefi
+boot	bb840adc-d8c1-4f5e-8ed4-69ef781477d2
+uptime	35
+now	1797471468
+machine	vendor=QEMU	product=QEMU\040Virtual\040Machine
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	dm-0	dev=253:0	size=8192	writes=0	slaves=vda3	virtual=1	dm=fast-pool_tmeta	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0z9s0Y1pD23pfeyJ2yHIABPqOpiCKAR5Lz-tmeta	rotational=1
+dev	dm-1	dev=253:1	size=1638400	writes=0	slaves=vda3	virtual=1	dm=fast-pool_tdata	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0ziaoBzVJ8atFPFdpAyT1T3p8SG3ci1ehG-tdata	rotational=1
+dev	dm-2	dev=253:2	size=1638400	writes=0	slaves=dm-0,dm-1	virtual=1	dm=fast-pool-tpool	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0zChnh5zSjcw6agaoI1t73rPlePWpGck94-tpool	rotational=1
+dev	dm-3	dev=253:3	size=1638400	ro=1	writes=0	slaves=dm-2	virtual=1	dm=fast-pool	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0zChnh5zSjcw6agaoI1t73rPlePWpGck94-pool	rotational=1
+dev	dm-4	dev=253:4	size=819200	writes=0	slaves=dm-2	virtual=1	dm=fast-vm1	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0z0sKJhrTDZqX1Rote8cC3cLW3ctJwLPlj	rotational=1
+dev	dm-5	dev=253:5	size=819200	writes=0	slaves=dm-2	virtual=1	dm=fast-vm2	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0zc6OeWroiIcrzJnzgcFfrdaURz76HnZoy	rotational=1
+dev	dm-6	dev=253:6	size=819200	writes=0	slaves=dm-2	virtual=1	dm=fast-vm3	dmuuid=LVM-ClbKEcsZ77VMnBZorNwS1aRqxd7M7h0zY24k64c3pS2bQiupTrCe3P4bSg2jVfCA	rotational=1
+dev	dm-7	dev=253:7	size=4186112	writes=0	slaves=sdh	virtual=1	dm=ceph--5d0c1b2a-osd--block--7e6f5a4b	dmuuid=LVM-Mxr2aTGfVoyQSlmTevTDsTjc19xnuT7lGViCKFGdGThcmFx0L5cUMcO8BwrtMELA	rotational=1
+dev	dm-8	dev=253:8	size=614400	ro=1	writes=0	slaves=md127	virtual=1	dm=vgmail-mail	dmuuid=LVM-JK27gTNcdt7tw7R4jiHH9Tc0KrwISH0Uob3cOTVmYm3Bo7oE4zCLMVjyh5iVa6qN	rotational=1
+dev	md127	dev=9:127	size=4188160	ro=1	writes=0	slaves=sda	virtual=1	md=raid1	mdmeta=1.2	mdmissing=1	rotational=1
+dev	sda	dev=8:0	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000011	vpd=EX0000AA	udev=5000cca000000011	udevwwn=0x5000cca000000011	udevscsi=EX0000AA
+dev	sdb	dev=8:16	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000013	vpd=EX0000CC	udev=5000cca000000013	udevwwn=0x5000cca000000013	udevscsi=EX0000CC
+dev	sdc	dev=8:32	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000015	vpd=EX0000EE	udev=5000cca000000015	udevwwn=0x5000cca000000015	udevscsi=EX0000EE
+dev	sdc1	dev=8:33	size=1024000	writes=0	parent=sdc	part=1	start=2048
+dev	sdc2	dev=8:34	size=1024000	writes=0	parent=sdc	part=2	start=1026048
+dev	sdc3	dev=8:35	size=409600	writes=0	parent=sdc	part=3	start=2050048
+dev	sdd	dev=8:48	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000016	vpd=EX0000HH	udev=5000cca000000016	udevwwn=0x5000cca000000016	udevscsi=EX0000HH
+dev	sdd1	dev=8:49	size=204800	writes=0	parent=sdd	part=1	start=2048
+dev	sdd2	dev=8:50	size=32768	writes=0	parent=sdd	part=2	start=206848
+dev	sdd3	dev=8:51	size=3954655	writes=0	parent=sdd	part=3	start=239616
+dev	sde	dev=8:64	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000018	vpd=EX0000JJ	udev=5000cca000000018	udevwwn=0x5000cca000000018	udevscsi=EX0000JJ
+dev	sdf	dev=8:80	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000017	vpd=EX0000II	udev=5000cca000000017	udevwwn=0x5000cca000000017	udevscsi=EX0000II
+dev	sdg	dev=8:96	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca000000019	vpd=EX0000KK	udev=5000cca000000019	udevwwn=0x5000cca000000019	udevscsi=EX0000KK
+dev	sdh	dev=8:112	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-HDD-2T	driver=virtio_scsi	wwid=naa.5000cca00000001a	vpd=EX0000LL	udev=5000cca00000001a	udevwwn=0x5000cca00000001a	udevscsi=EX0000LL
+dev	sdi	dev=8:128	size=4194304	writes=0	rotational=1	vendor=EXAMPLE	model=LUN	driver=virtio_scsi	wwid=naa.5000cca0000000c3	vpd=LUN00017	udev=5000cca0000000c3	udevwwn=0x5000cca0000000c3	udevscsi=LUN00017
+dev	sdj	dev=8:144	size=4194304	writes=0	rotational=1	vendor=EXAMPLE	model=LUN	driver=virtio_scsi	wwid=naa.5000cca0000000c3	vpd=LUN00017	udev=5000cca0000000c3	udevwwn=0x5000cca0000000c3	udevscsi=LUN00017
+dev	sdk	dev=8:160	size=4194304	ro=1	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-RO	driver=virtio_scsi	vpd=EX0000RO	udev=EX0000RO	udevscsi=EX0000RO
+dev	sdl	dev=8:176	size=4194304	writes=0	rotational=1	vendor=ATA	model=EXAMPLE-BAD	driver=virtio_scsi	wwid=naa.5000cca0000000ee	vpd=EX0000BAD	udev=5000cca0000000ee	udevwwn=0x5000cca0000000ee	udevscsi=EX0000BAD
+dev	sdm	dev=8:192	size=4194304	writes=0	rotational=1	usb=1	vendor=QEMU	model=QEMU\040HARDDISK	driver=usb-storage	udev=USB00017
+dev	sdm1	dev=8:193	size=4194300	writes=0	parent=sdm	part=1	start=0
+dev	vda	dev=254:0	size=4194304	writes=0	rotational=1	vendor=0x1af4	serial=vol-0017
+dev	vda1	dev=254:1	size=204800	writes=0	parent=vda	part=1	start=2048
+dev	vda2	dev=254:2	size=131072	writes=0	parent=vda	part=2	start=206848
+dev	vda3	dev=254:3	size=3856351	writes=0	parent=vda	part=3	start=337920
+0123456789abcdef0123456789abcdef mounts
+0123456789abcdef0123456789abcdef signatures
+sig	dm-0	status=2
+sig	dm-1	status=2
+sig	dm-2	status=2
+sig	dm-3	status=2
+sig	dm-4	status=0	label=vm1	uuid=6d8541aa-1ce1-48f2-b7c2-795b04228387	type=xfs
+sig	dm-5	status=2
+sig	dm-6	status=2
+sig	dm-7	status=0	type=ceph_bluestore
+sig	dm-8	status=0	label=mail	uuid=245cb61a-d33c-4314-92c9-dd406ec640c9	type=ext4
+sig	md127	status=0	uuid=3tVe8m-RWP1-FhSo-c5dF-Q9K6-NDnh-H6MpZ8	type=LVM2_member
+sig	sda	status=0	uuid=0d548768-2ecb-d893-363f-5be6a2f6f11e	sub=902256b5-3a04-97d8-9d83-ca83dab88b61	label=db-01:data	type=linux_raid_member
+sig	sdb	status=0	label=pool	uuid=dba6d289-642f-4c3f-a02c-2f8cc7224bb7	sub=2f4eb7a5-dc45-4d3b-ad91-173b9056a6e1	type=btrfs
+sig	sdc	status=0	tableid=d6ee0807-430c-4614-964b-15d6233bf48b	table=gpt
+sig	sdc1	status=0	uuid=37182b38-a1f3-4159-be5f-c12a8207c8f6	type=crypto_LUKS	scheme=gpt	part=e0ca7296-0041-4723-93f8-89b1976077a5	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	sdc2	status=0	label=queue	uuid=321aa7be-4fe3-4f82-9dab-ba1586ec5b2e	journal=361fa41b-7a80-436a-bd47-4b8f0a2c9dbe	type=ext4	scheme=gpt	part=29474890-9d5f-43cc-b936-0beee3f4d79e	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	sdc3	status=0	label=swap	uuid=c6d4e7e8-6fe2-45b0-85e9-f14b6abc0461	type=swap	scheme=gpt	part=b3dfc437-423a-4f0c-ba37-b9348c521a24	parttype=0657fd6d-a4ab-43c4-84e5-0933c84b4f4f
+sig	sdd	status=0	tableid=ebd7eb7f-b8f4-418d-942f-5d7d81fd3ea4	table=gpt
+sig	sdd1	status=0	label=SYSTEM	uuid=ABAC-CEFB	type=vfat	scheme=gpt	partname=EFI\134x20system\134x20partition	part=e963fc62-294e-4e85-8f7a-dca741ad0346	parttype=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+sig	sdd2	status=0	scheme=gpt	partname=Microsoft\134x20reserved\134x20partition	part=8e606d6b-d31c-418b-af90-4a560291b949	parttype=e3c9e316-0b5c-4db8-817d-f92df00215ae
+sig	sdd3	status=0	uuid=1A2B3C4D5E6F7788	type=ntfs	scheme=gpt	partname=Basic\134x20data\134x20partition	part=be8e3312-794a-4a73-b05b-b87e2dd455b6	parttype=ebd0a0a2-b9e5-4433-87c0-68b6b72699c7
+sig	sde	status=0	label=tank	uuid=8437205619342087651	sub=987654321098765432	type=zfs_member
+sig	sdf	status=2
+sig	sdg	status=0	uuid=3f1c2d4e-5a6b-4778-8990-a1b2c3d4e5f6	type=bcache
+sig	sdh	status=0	uuid=oPENHk-77rA-nn1S-gQzG-ftvK-Vwun-H9Jadp	type=LVM2_member
+sig	sdi	status=0	label=lun	uuid=b7e7dee6-81e0-4415-973b-d9ed77d64a20	type=xfs
+sig	sdj	status=0	label=lun	uuid=b7e7dee6-81e0-4415-973b-d9ed77d64a20	type=xfs
+sig	sdk	status=2
+sig	sdl	status=2
+sig	sdm	status=0	label=STICK	uuid=AE3A-0602	type=vfat
+sig	sdm1	status=0	label=STICK	uuid=AE3A-0602	type=vfat
+sig	vda	status=0	tableid=3aaa5468-a5d4-4777-a01c-5edd5112e741	table=gpt
+sig	vda1	status=0	label=jmail	uuid=361fa41b-7a80-436a-bd47-4b8f0a2c9dbe	loguuid=361fa41b-7a80-436a-bd47-4b8f0a2c9dbe	type=jbd	scheme=gpt	part=f90b1d58-46ca-438d-baf8-43dfac7fd843	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	vda2	status=0	scheme=gpt	part=6aab9295-2fd6-4ed4-9bc7-c4d25b338931	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	vda3	status=0	uuid=Krgemg-vq3x-TYoo-MtoF-ph7X-LdAL-rSXMu3	type=LVM2_member	scheme=gpt	part=60ec07e2-e6f1-43c0-83c1-f2c077e2499d	parttype=e6d6d379-f507-44c2-a23c-238f2a3df928
+0123456789abcdef0123456789abcdef volumes
+pv	3tVe8m-RWP1-FhSo-c5dF-Q9K6-NDnh-H6MpZ8	JK27gT-Ncdt-7tw7-R4ji-HH9T-c0Kr-wISH0U	a--	/dev/md127
+pv	oPENHk-77rA-nn1S-gQzG-ftvK-Vwun-H9Jadp	Mxr2aT-GfVo-yQSl-mTev-TDsT-jc19-xnuT7l	a--	/dev/sdh
+pv	Krgemg-vq3x-TYoo-MtoF-ph7X-LdAL-rSXMu3	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	a--	/dev/vda3
+ran	pvs	0
+vg	Mxr2aT-GfVo-yQSl-mTev-TDsT-jc19-xnuT7l	2143289344	0	0	ceph-5d0c1b2a
+vg	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	1971322880	1124073472	0	fast
+vg	JK27gT-Ncdt-7tw7-R4ji-HH9T-c0Kr-wISH0U	2143289344	1828716544	0	vgmail
+ran	vgs	0
+lv	Mxr2aT-GfVo-yQSl-mTev-TDsT-jc19-xnuT7l	GViCKF-GdGT-hcmF-x0L5-cUMc-O8Bw-rtMELA	2143289344	linear			osd-block-7e6f5a4b	ceph.block_uuid=abcd,ceph.osd_fsid=7e6f5a4b-1111-4222-8333-944455566677,ceph.osd_id=3,ceph.type=block	/dev/sdh(0)
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	FWZL13-feUA-elLZ-veKd-oajC-Ah3u-KXOk9K	4194304	linear			[lvol0_pmspare]		/dev/vda3(0)
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	Chnh5z-Sjcw-6aga-oI1t-73rP-lePW-pGck94	838860800	thin-pool			pool		pool_tdata(0)
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	iaoBzV-J8at-FPFd-pAyT-1T3p-8SG3-ci1ehG	838860800	linear			[pool_tdata]		/dev/vda3(1)
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	9s0Y1p-D23p-feyJ-2yHI-ABPq-OpiC-KAR5Lz	4194304	linear			[pool_tmeta]		/dev/vda3(201)
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	0sKJhr-TDZq-X1Ro-te8c-C3cL-W3ct-JwLPlj	419430400	thin	pool		vm1		
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	c6OeWr-oiIc-rzJn-zgcF-frda-URz7-6HnZoy	419430400	thin	pool		vm2		
+lv	ClbKEc-sZ77-VMnB-ZorN-wS1a-Rqxd-7M7h0z	Y24k64-c3pS-2bQi-upTr-Ce3P-4bSg-2jVfCA	419430400	thin	pool		vm3		
+lv	JK27gT-Ncdt-7tw7-R4ji-HH9T-c0Kr-wISH0U	ob3cOT-VmYm-3Bo7-oE4z-CLMV-jyh5-iVa6qN	314572800	linear			mail		/dev/md127(0)
+ran	lvs	0
+0123456789abcdef0123456789abcdef sets
+array	md127	level=raid1	devices=2	uuid=0d548768:2ecbd893:363f5be6:a2f6f11e	name=db-01:data
+member	sda	level=raid1	devices=2	name=db-01:data	uuid=0d548768:2ecbd893:363f5be6:a2f6f11e
+btrfs	dba6d289-642f-4c3f-a02c-2f8cc7224bb7	2	1	147456
+0123456789abcdef0123456789abcdef unmounted
+super	dm-4	blocks=102400	free=85980	block=4096	meta=67108864	log=inside
+super	dm-8	blocks=307200	free=236574	block=1024	meta=30286848	written=Thu\040Dec\04017\04001:28:22\0402026
+super	sdc2	blocks=128000	free=119762	block=4096	meta=33587200	written=Thu\040Dec\04017\04001:29:05\0402026
+super	sdi	blocks=524288	free=507868	block=4096	meta=67108864	log=inside
+super	sdj	blocks=524288	free=507868	block=4096	meta=67108864	log=inside
+0123456789abcdef0123456789abcdef systems
+space	dm-4	272
+space	dm-8	41049
+unread	sdb
+space	sdc2	152
+space	sdi	272
+space	sdj	272
+0123456789abcdef0123456789abcdef samples
+sample	dm-3	75497472	75497472	4537	95caaac06547e89eb5037d3df1bbea0b6cf0e2bceb5c41965a8115796740b36f
+sample	dm-5	75497472	75497472	0	3db0cafd8b4f62b468524b2b975318814b193dd89edfa89bfd4ee86c2a39a4af
+sample	dm-6	75497472	75497472	0	3db0cafd8b4f62b468524b2b975318814b193dd89edfa89bfd4ee86c2a39a4af
+sample	sdd2	16777216	16777216	0	080acf35a507ac9849cfcba47dc2ad83e01b75663a516279c8b9d243b719643e
+sample	sdf	75497472	75497472	1	a96dcd077e52a94d1cc31e8ae86e2887bec641dcd1a8ec552c3ba963ce95dc0a
+sample	sdk	75497472	75497472	0	3db0cafd8b4f62b468524b2b975318814b193dd89edfa89bfd4ee86c2a39a4af
+sample	sdl	75497472	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+sample	vda2	67108864	67108864	0	3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351
+0123456789abcdef0123456789abcdef writes
+writes	dm-0	0
+writes	dm-1	0
+writes	dm-2	0
+writes	dm-3	0
+writes	dm-4	0
+writes	dm-5	0
+writes	dm-6	0
+writes	dm-7	0
+writes	dm-8	0
+writes	md127	0
+writes	sda	0
+writes	sdb	0
+writes	sdc	0
+writes	sdc1	0
+writes	sdc2	0
+writes	sdc3	0
+writes	sdd	0
+writes	sdd1	0
+writes	sdd2	0
+writes	sdd3	0
+writes	sde	0
+writes	sdf	0
+writes	sdg	0
+writes	sdh	0
+writes	sdi	0
+writes	sdj	0
+writes	sdk	0
+writes	sdl	0
+writes	sdm	0
+writes	sdm1	0
+writes	vda	0
+writes	vda1	0
+writes	vda2	0
+writes	vda3	0
+0123456789abcdef0123456789abcdef end ok

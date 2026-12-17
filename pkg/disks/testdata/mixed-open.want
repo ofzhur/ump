@@ -1,0 +1,86 @@
+word      has-data
+sentence  a volume group "fast" with 3 volumes, a volume group "vgmail" with 1 volume and 9 more, at least 43 MB used
+look      rescue, root true, arm64, uefi, up 379
+disk      sda: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000011 serial-vpd=ex0000aa serial-udev=ex0000aa
+disk      sdb: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000012 serial-vpd=ex0000bb serial-udev=ex0000bb
+disk      sdc: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000013 serial-vpd=ex0000cc serial-udev=ex0000cc
+disk      sdd: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000014 serial-vpd=ex0000dd serial-udev=ex0000dd
+disk      sde: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000016 serial-vpd=ex0000hh serial-udev=ex0000hh table=ebd7eb7f-b8f4-418d-942f-5d7d81fd3ea4
+disk      sdf: cannot-tell, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000017 serial-vpd=ex0000ii serial-udev=ex0000ii samples a96dcd07
+disk      sdg: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000015 serial-vpd=ex0000ee serial-udev=ex0000ee table=d6ee0807-430c-4614-964b-15d6233bf48b
+disk      sdh: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000018 serial-vpd=ex0000jj serial-udev=ex0000jj
+disk      sdi: cannot-tell, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca000000019 serial-vpd=ex0000kk serial-udev=ex0000kk
+disk      sdj: has-data, hdd 2147483648 "EXAMPLE-HDD-2T" wwid-naa=5000cca00000001a serial-vpd=ex0000ll serial-udev=ex0000ll
+disk      sdk: has-data, hdd 2147483648 "LUN" wwid-naa=5000cca0000000c3 serial-vpd=lun00017 serial-udev=lun00017 seen as sdl unusable: multipath
+disk      sdl: has-data, hdd 2147483648 "LUN" wwid-naa=5000cca0000000c3 serial-vpd=lun00017 serial-udev=lun00017 seen as sdk unusable: multipath
+disk      sdm: blank, hdd 2147483648 "EXAMPLE-RO" serial-vpd=ex0000ro serial-udev=ex0000ro read-only samples 3db0cafd
+disk      sdn: cannot-tell, hdd 2147483648 "EXAMPLE-BAD" wwid-naa=5000cca0000000ee serial-vpd=ex0000bad serial-udev=ex0000bad
+disk      sdo: has-data, usb 2147483648 "QEMU HARDDISK" serial-udev=usb00017
+disk      vda: has-data, virtual 2147483648 "" serial-udev=vol-0017 table=3aaa5468-a5d4-4777-a01c-5edd5112e741
+thing     sda: whole-disk on sda, carrier holds "linux_raid_member", 2147483648 used -1 label "db-01:data"
+            md=0d5487682ecbd893363f5be6a2f6f11e | start=sda:0
+thing     sdb: whole-disk on sdb, carrier holds "linux_raid_member", 2147483648 used -1 label "db-01:data"
+            md=0d5487682ecbd893363f5be6a2f6f11e | start=sdb:0
+thing     sdc: whole-disk on sdc, data holds "btrfs", 2147483648 used 147456 label "pool"
+            fs=dba6d289-642f-4c3f-a02c-2f8cc7224bb7 btrfs-dev=2f4eb7a5-dc45-4d3b-ad91-173b9056a6e1 | start=sdc:0
+thing     sdd: whole-disk on sdd, data holds "btrfs", 2147483648 used 147456 label "pool"
+            fs=dba6d289-642f-4c3f-a02c-2f8cc7224bb7 btrfs-dev=2581d17c-37ed-4c84-973d-b00325e4b55d | start=sdd:0
+thing     sde1: partition on sde, boot holds "vfat", 104857600 used -1 label "SYSTEM"
+            fs=abac-cefb | part=e963fc62-294e-4e85-8f7a-dca741ad0346 start=sde:2048
+thing     sde2: partition on sde, empty holds "", 16777216 used 0
+            - | part=8e606d6b-d31c-418b-af90-4a560291b949 start=sde:206848
+thing     sde3: partition on sde, data holds "ntfs", 2024783360 used -1
+            fs=1a2b3c4d5e6f7788 | part=be8e3312-794a-4a73-b05b-b87e2dd455b6 start=sde:239616
+thing     sdf: whole-disk on sdf, closed holds "bytes", 2147483648 used -1
+            - | start=sdf:0
+thing     sdg1: partition on sdg, carrier holds "crypto_LUKS", 524288000 used -1
+            luks=37182b38-a1f3-4159-be5f-c12a8207c8f6 | part=e0ca7296-0041-4723-93f8-89b1976077a5 start=sdg:2048
+thing     sdg2: partition on sdg, data holds "ext4", 524288000 used 155648 label "queue" written 201 needs vda1
+            fs=321aa7be-4fe3-4f82-9dab-ba1586ec5b2e | part=29474890-9d5f-43cc-b936-0beee3f4d79e start=sdg:1026048
+thing     sdg3: partition on sdg, swap holds "swap", 209715200 used -1 label "swap"
+            fs=c6d4e7e8-6fe2-45b0-85e9-f14b6abc0461 | part=b3dfc437-423a-4f0c-ba37-b9348c521a24 start=sdg:2050048
+thing     sdh: whole-disk on sdh, data holds "zfs_member", 2147483648 used -1 label "tank"
+            - | start=sdh:0
+thing     sdi: whole-disk on sdi, closed holds "bcache", 2147483648 used -1
+            fs=3f1c2d4e-5a6b-4778-8990-a1b2c3d4e5f6 | start=sdi:0
+thing     sdj: whole-disk on sdj, carrier holds "LVM2_member", 2147483648 used -1
+            pv=openhk-77ra-nn1s-gqzg-ftvk-vwun-h9jadp vg=mxr2at-gfvo-yqsl-mtev-tdst-jc19-xnut7l | start=sdj:0
+thing     sdk: whole-disk on sdk, data holds "xfs", 2147483648 used 278528 label "lun"
+            fs=b7e7dee6-81e0-4415-973b-d9ed77d64a20 | start=sdk:0
+thing     sdl: whole-disk on sdl, data holds "xfs", 2147483648 used 278528 label "lun"
+            fs=b7e7dee6-81e0-4415-973b-d9ed77d64a20 | start=sdl:0
+thing     sdn: whole-disk on sdn, closed holds "bytes", 2147483648 used -1
+            - | start=sdn:0
+thing     sdo: whole-disk on sdo, data holds "vfat", 2147483648 used -1 label "STICK"
+            fs=ae3a-0602 | start=sdo:0
+thing     vda1: partition on vda, data holds "jbd", 104857600 used -1 label "jmail"
+            fs=361fa41b-7a80-436a-bd47-4b8f0a2c9dbe | part=f90b1d58-46ca-438d-baf8-43dfac7fd843 start=vda:2048
+thing     vda2: partition on vda, empty holds "", 67108864 used 0
+            - | part=6aab9295-2fd6-4ed4-9bc7-c4d25b338931 start=vda:206848
+thing     vda3: partition on vda, carrier holds "LVM2_member", 1974451712 used -1
+            pv=krgemg-vq3x-tyoo-mtof-ph7x-ldal-rsxmu3 vg=clbkec-sz77-vmnb-zorn-ws1a-rqxd-7m7h0z | part=60ec07e2-e6f1-43c0-83c1-f2c077e2499d start=vda:337920
+thing     md127: array on sda,sdb, carrier holds "LVM2_member", 2144337920 used -1
+            md=0d5487682ecbd893363f5be6a2f6f11e pv=3tve8m-rwp1-fhso-c5df-q9k6-ndnh-h6mpz8 vg=jk27gt-ncdt-7tw7-r4ji-hh9t-c0kr-wish0u | -
+thing     vgmail/mail: volume on md127, data holds "ext4", 314572800 used 42034176 label "mail" written 244
+            lv=ob3cot-vmym-3bo7-oe4z-clmv-jyh5-iva6qn fs=245cb61a-d33c-4314-92c9-dd406ec640c9 | -
+thing     ceph-5d0c1b2a/osd-block-7e6f5a4b: volume on sdj, data holds "ceph_bluestore", 2143289344 used -1 label "osd.3 block"
+            lv=gvickf-gdgt-hcmf-x0l5-cumc-o8bw-rtmela | -
+thing     vault: container on sdg1, data holds "ext4", 507510784 used 138240 label "vault" written 201
+            luks=37182b38-a1f3-4159-be5f-c12a8207c8f6 fs=207c3c6d-46e6-4414-993a-566cc79cd46f | -
+thing     fast/vm1: volume on vda3, data holds "xfs", 419430400 used 278528 label "vm1"
+            lv=0skjhr-tdzq-x1ro-te8c-c3cl-w3ct-jwlplj fs=6d8541aa-1ce1-48f2-b7c2-795b04228387 | -
+thing     fast/vm2: volume on vda3, empty holds "", 419430400 used 0
+            lv=c6oewr-oiic-rzjn-zgcf-frda-urz7-6hnzoy | -
+thing     fast/vm3: volume on vda3, empty holds "", 419430400 used 0
+            lv=y24k64-c3ps-2bqi-uptr-ce3p-4bsg-2jvfca | -
+group     md raid1 data 0d5487682ecbd893363f5be6a2f6f11e, 2144337920 free -1, on sda,sdb, with md127,sda,sdb, missing 0
+group     lvm fast clbkec-sz77-vmnb-zorn-ws1a-rqxd-7m7h0z, 1971322880 free 1124073472, on vda, with vda3,fast/vm1,fast/vm2,fast/vm3, missing 0
+group     lvm vgmail jk27gt-ncdt-7tw7-r4ji-hh9t-c0kr-wish0u, 2143289344 free 1828716544, on sda,sdb, with sda,sdb,md127,vgmail/mail, missing 0
+group     lvm ceph-5d0c1b2a mxr2at-gfvo-yqsl-mtev-tdst-jc19-xnut7l, 2143289344 free 0, on sdj, with sdj,ceph-5d0c1b2a/osd-block-7e6f5a4b, missing 0
+group     btrfs pool dba6d289-642f-4c3f-a02c-2f8cc7224bb7, -1 free -1, on sdc,sdd, with sdc,sdd, missing 0
+group     ceph osd.3 7e6f5a4b-1111-4222-8333-944455566677, 2143289344 free -1, on sdj, with ceph-5d0c1b2a/osd-block-7e6f5a4b, missing 0
+note      twice: sdk and sdl are the same disk under several names [sdk]
+note      bytes: sdf holds bytes that nothing here knows [sdf]
+note      tool: sdi holds bcache, and this system cannot look into it [sdi]
+note      unread: sdn could not be read whole [sdn]
+note      aside: sdo (USB) is never chosen by itself, and holds vfat [sdo]

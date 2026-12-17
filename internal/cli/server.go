@@ -49,6 +49,7 @@ configured account.`,
 	cmd.AddCommand(
 		a.newServerListCmd(),
 		a.newServerShowCmd(),
+		a.newServerDisksCmd(),
 		a.newServerReinstallCmd(),
 		a.newServerMultiinstallCmd(),
 		a.newServerRescueCmd(),
