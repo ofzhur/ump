@@ -106,8 +106,10 @@ As of December 2026, ump does what the [README](../README.md) and the
   steps a program records with a checkpoint and resumes after a
   restart, on an SSH transport of its own without OpenSSH, every host
   key checked or pinned on the way ([the
-  installation](library.md#the-installation)). The installer runs
-  detached in UMP's rescue system (`ump-install-run`), with its log and
+  installation](library.md#the-installation)), and UMP's rescue system
+  known by a word it was loaded with, as in the CLI ([host keys of
+  rescue systems](keys.md#host-keys-of-rescue-systems)). The installer
+  runs detached in UMP's rescue system (`ump-install-run`), with its log and
   its exit status kept there, so that a program that restarts
   reattaches to it instead of starting it again, and the new system's
   host keys come from the installer's record, pinned before the reboot.

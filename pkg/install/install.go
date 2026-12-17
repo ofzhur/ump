@@ -114,15 +114,30 @@ type Installation struct {
 	RescueHostKey ssh.HostKeyCallback
 	// ImageHostKey checks the host key of UMP's rescue system, and
 	// SystemHostKey that of the new system. Both make new keys at their
-	// first boot and nothing reports them before, so without a callback
-	// the first key that answers is taken and pinned for the rest of the
-	// installation (Checkpoint.HostKeys). Where the installer recorded
-	// the new system's host keys (Checkpoint.Recorded), the recorded key
-	// is pinned and SystemHostKey is not asked. A key of a system that
+	// first boot and nothing reports them before. UMP's rescue system
+	// proves its key instead: LoadImage passes a random word to the entry
+	// script over the connection whose host key is pinned, and the system
+	// that shows the word at its first login is the one that was loaded;
+	// its key is pinned for the rest of the installation
+	// (Checkpoint.HostKeys, ImageProved). A system that shows another
+	// word is refused, with ImageHostKey too. One that shows none (an
+	// entry script that passes none on) has the key ImageHostKey accepts,
+	// else the first that answers, with a warning in Progress, or none at
+	// all with RequireProvedImage. The new system's key is pinned from
+	// the installer's record (Checkpoint.Recorded), and SystemHostKey is
+	// not asked then; a record without keys leaves it to SystemHostKey,
+	// else the first key that answers is taken. A key of a system that
 	// should be gone (the running system, the provider's rescue system,
 	// UMP's once the new system is awaited) is refused either way.
 	ImageHostKey  ssh.HostKeyCallback
 	SystemHostKey ssh.HostKeyCallback
+	// RequireProvedImage goes on only with a host key of UMP's rescue
+	// system that is proved, or that ImageHostKey accepted: the first key
+	// that answers is not believed. WaitImage then refuses a rescue
+	// system that shows no word (ErrNoHostKey), and RunInstaller a
+	// checkpoint whose key was pinned without one, before anything of the
+	// specification is sent.
+	RequireProvedImage bool
 
 	// DetachedOnly runs the installer detached from the SSH session only
 	// (RunInstaller): an image of UMP's rescue system without the
@@ -256,7 +271,9 @@ var (
 	// RescueHostKey: Start and StartRescue refuse such a provider's way
 	// before anything is armed. It is matched too when a provider that
 	// reports them reported none for an arm: the rescue system is
-	// disarmed again.
+	// disarmed again. And it is matched when UMP's rescue system shows no
+	// word to prove its host key by and RequireProvedImage is set: nothing
+	// of the specification was sent there.
 	ErrNoHostKey = errors.New("no way to check the rescue system's host key")
 	// ErrLookAtServer is matched when a step finds the server where it
 	// cannot go on by itself, and running the step again would repeat a
@@ -326,7 +343,7 @@ func (in *Installation) Check() error {
 			return fmt.Errorf("rescue image: %w", err)
 		}
 	}
-	if in.RescueVersion != "" && !versionName(in.RescueVersion) {
+	if in.RescueVersion != "" && !iinst.VersionName(in.RescueVersion) {
 		return fmt.Errorf("install: rescue image version %q: letters, digits, dots, hyphens and underscores only", in.RescueVersion)
 	}
 	admin := spec.Admin()
@@ -345,16 +362,6 @@ func (in *Installation) Check() error {
 		}
 	}
 	return nil
-}
-
-// versionName says whether s can be a version in a URL path.
-func versionName(s string) bool {
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
-			return false
-		}
-	}
-	return s != "" && s != "." && s != ".."
 }
 
 // checkPrivate checks the server's addresses in its private networks: a

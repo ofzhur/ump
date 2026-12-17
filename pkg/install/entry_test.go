@@ -129,7 +129,8 @@ func (r *rig) count(name string) int { return r.m.Count(name) }
 func (r *rig) effects() string { return strings.Join(r.m.Effects(), ",") }
 
 // check checks that no side effect came without its record ahead of it,
-// and that the provider's password appears nowhere the program wrote.
+// and that the provider's password and the words of the entry scripts
+// appear nowhere the program wrote.
 func (r *rig) check(errs ...error) {
 	r.t.Helper()
 	if p := r.m.Problems(); len(p) > 0 {
@@ -152,6 +153,7 @@ func (r *rig) check(errs ...error) {
 	if strings.Contains(all.String(), installtest.PlantedPassword) {
 		r.t.Errorf("the provider's password appears in what the program wrote")
 	}
+	noWords(r.t, r.m.Entries(), all.String())
 }
 
 // enter enters the provider's rescue system.

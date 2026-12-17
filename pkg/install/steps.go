@@ -51,8 +51,6 @@ func tryTimeout(deadline time.Time) time.Duration {
 // The bounds of what the installation keeps of what a server says of
 // itself, in the checkpoint and the messages.
 const (
-	// maxVersion is the longest version of UMP's rescue system taken.
-	maxVersion = 64
 	// maxField is the longest name of a system or of its root device
 	// kept.
 	maxField = 256
@@ -144,9 +142,12 @@ func (in *Installation) reach(ctx context.Context, addr string, port int, user, 
 // jump. The checkpoint is recorded before the script runs; a step that
 // resumes after that record takes the jump for done once the system is
 // gone (it shows another host key, or nothing answers for Waits.Down),
-// and runs the script again while it still lets the installation in. A
-// machine with too little memory for the image is refused by the script
-// before the jump (ErrNoMemory). Next: WaitImage.
+// and runs the script again while it still lets the installation in. Each
+// run of the script passes a new random word on to the kernel command
+// line of UMP's rescue system, and the checkpoint keeps its SHA-256
+// (Checkpoint.ImageWord): WaitImage knows the system by it. A machine
+// with too little memory for the image is refused by the script before
+// the jump (ErrNoMemory). Next: WaitImage.
 func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepLoadImage
 	if err := in.begin(cp, step); err != nil {
@@ -182,13 +183,23 @@ func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		}
 	}
 	script, image := in.imageURLs()
+	word := iinst.NewWord()
+	cp.ImageWord = iinst.WordHash(word)
 	if err := in.started(ctx, cp); err != nil {
 		return err
 	}
 	in.say(step, "Loading UMP's rescue image from %s on %s.", image, in.Machine.Name)
 	lw := in.lines(step)
-	command := iinst.EntryScriptCommand(script, image, iinst.RescueHostname(in.Machine.Name), in.keys(), cp.User != "root")
-	status, err := c.Run(ctx, command, nil, lw, lw)
+	// the command's two streams are written at the same time, and each
+	// has a filter of its own
+	stdout, stderr := iinst.NewWordFilter(lw, word), iinst.NewWordFilter(lw, word)
+	command := iinst.EntryScriptCommand(script, image, iinst.RescueHostname(in.Machine.Name), in.keys(), iinst.WordCmdline(word), cp.User != "root")
+	status, err := c.Run(ctx, command, nil, stdout, stderr)
+	if ctx.Err() == nil {
+		// a command the context left may still write
+		stdout.Flush()
+		stderr.Flush()
+	}
 	lw.flush()
 	if err != nil {
 		if !errors.Is(err, ErrConnectionLost) {
@@ -252,14 +263,19 @@ func (in *Installation) canJump(ctx context.Context, c *Client, cp *Checkpoint) 
 // WaitImage waits until UMP's rescue system answers as root and says its
 // version (/etc/ump-rescue-version), and pins its host key: a server
 // that shows the key of the system it ran before, or of the provider's
-// rescue system, is not there yet. Without ImageHostKey the first other
-// key that answers with the version is taken. With RescueVersion, a
-// rescue system of another version is refused. When the wait runs out
-// and the server still shows the key of the system LoadImage loaded
-// from (asked for a key of that key's type, since a system with keys of
-// several types shows the one asked for first), the jump did not take:
-// the checkpoint goes back to StepLoadImage, so that a resume loads the
-// image again. Next: RunInstaller.
+// rescue system, is not there yet. The system that shows the word
+// LoadImage passed on is the one that was loaded, and its key is proved
+// (HostKeys.ImageProved). One that shows another word is not this
+// installation's: its key is not taken, and the wait goes on. One that
+// shows no word has the key ImageHostKey accepts, else the first that
+// answers, which is believed with a warning in Progress, or refused with
+// RequireProvedImage (ErrNoHostKey). With RescueVersion, a rescue system
+// of another version is refused. When the wait runs out and the server
+// still shows the key of the system LoadImage loaded from (asked for a
+// key of that key's type, since a system with keys of several types
+// shows the one asked for first), the jump did not take: the checkpoint
+// goes back to StepLoadImage, so that a resume loads the image again.
+// Next: RunInstaller.
 func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepWaitImage
 	if err := in.begin(cp, step); err != nil {
@@ -282,17 +298,29 @@ func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	for {
 		out, status, key, err := in.probe(ctx, deadline, cp.Address, "root", check, algorithms, iinst.VersionCommand)
 		if key != nil {
-			version := strings.TrimSpace(out)
+			version, word := iinst.ParseVersion(out)
+			proof := cp.proof(word)
 			switch {
 			case err != nil:
 				// the command failed: tried again
-			case status != 0 || !versionName(version) || len(version) > maxVersion:
+			case status != 0 || version == "":
 				err = fmt.Errorf("%s answers, but runs no UMP rescue system", cp.Address)
+			case proof == imageForeign:
+				err = fmt.Errorf("the system on %s was not loaded by this installation (it shows another word); its host key was not taken", cp.Address)
 			case in.RescueVersion != "" && version != in.RescueVersion:
 				return fmt.Errorf("UMP's rescue system on %s is version %s, not %s", cp.Address, version, in.RescueVersion)
+			case proof == imageSilent && in.ImageHostKey == nil && in.RequireProvedImage:
+				return fmt.Errorf("%w: the system on %s shows no word it was loaded with (%s), and RequireProvedImage believes no first host key; nothing was sent there: start the installation over", ErrNoHostKey, cp.Address, cp.unproved())
 			default:
-				cp.ImageVersion, cp.HostKeys.Image, cp.User = version, hostKeyLine(key), "root"
-				in.say(step, "UMP's rescue system on %s is up after %s (ump-rescue %s); its host key %s is pinned.", cp.Address, time.Since(start).Round(time.Second), version, ssh.FingerprintSHA256(key))
+				cp.ImageVersion, cp.HostKeys.Image, cp.HostKeys.ImageProved, cp.User = version, hostKeyLine(key), proof == imageProved, "root"
+				why := ""
+				if proof == imageProved {
+					why = ": it has the word it was loaded with"
+				}
+				in.say(step, "UMP's rescue system on %s is up after %s (ump-rescue %s); its host key %s is pinned%s.", cp.Address, time.Since(start).Round(time.Second), version, ssh.FingerprintSHA256(key), why)
+				if proof == imageSilent && in.ImageHostKey == nil {
+					in.say(step, "warning: UMP's rescue system on %s shows no word it was loaded with; %s: the first host key is believed.", cp.Address, cp.unproved())
+				}
 				return in.next(ctx, cp, StepRunInstaller)
 			}
 		}
