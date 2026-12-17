@@ -856,6 +856,12 @@ that means (`There is no rescue system to fall back on: a failed
 installation is yours to recover. FreeBSD cannot be left again from
 here: the next reinstall of this server is the provider's.`).
 
+**Talos** (`--profile talos-1.14`, or a profile of yours with `os:
+talos-...`) is refused before the server is touched (exit status 2):
+this version of ump does not install [Talos](talos.md) yet. A flag that
+sets a field [Talos refuses](profiles.md#talos), such as `--user` or
+`--timezone`, is refused with the reason (exit status 1).
+
 On a machine of `pxe.yaml`, the new system configures the network the
 machine's entry gives (`network`: a static address or DHCP, its DNS),
 not the one the rescue system has, and that may not overlap the

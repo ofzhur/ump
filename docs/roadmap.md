@@ -143,9 +143,13 @@ As of December 2026, ump does what the [README](../README.md) and the
   storage (`ofzhur.ansible.facts`) and the server's own secrets, so
   that a server provisioned by ump stays configured
   ([provisioning](provisioning.md#servers-that-pull)).
+- **Talos.** The profile with its disk layout and the checks of a machine
+  configuration are there ([Talos](talos.md)); installing it is next:
+  the installer writes Talos's own disk image and the configuration,
+  and `ump server reinstall` and the library take the configuration.
 - **More images.** Ubuntu, Debian, NixOS, Arch Linux, CachyOS and
-  FreeBSD are there; Talos and cloud-init images may follow as userdata
-  types.
+  FreeBSD are there; cloud-init images may follow, with a userdata type
+  of their own.
 - **FreeBSD, the rest.** Real machines: every provider's firmware and
   the hardware of dedicated servers, which QEMU stands in for so far,
   and a check of a machine's network card and disk controller against

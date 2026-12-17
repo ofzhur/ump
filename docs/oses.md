@@ -677,8 +677,9 @@ without ump, `make freebsd-install-test` the installer for FreeBSD.
 
 ## More systems
 
-Systems that take a declarative configuration (Talos,
-cloud-init images) may follow as further userdata types. An image of
-your own works too: the [storage layout](../images/rescue/README.md#your-own-storage)
+[Talos](talos.md), the system for Kubernetes, has a profile with its disk
+layout; this version of ump does not install it yet. cloud-init images
+may follow, with a userdata type of their own. An image of your own
+works too: the [storage layout](../images/rescue/README.md#your-own-storage)
 says what an `os/<name>/<arch>/` directory must hold, and any `os` name
 that follows it can be installed.

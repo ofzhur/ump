@@ -509,10 +509,13 @@ an error, as in a profile file. `Profile.Resolve` checks the profile
 (`Validate`), takes its layout and its firewall (inline, or by name
 from the named entries), resolves its users and its userdata, checks
 the userdata's type against the OS's `Family` (`nix` for `nixos`,
-`bash` for the others) and a ZFS layout against FreeBSD, and turns each
-user's key references into key lines. It returns a `Spec`, or the error
-the CLI shows (`profile web: layout "nvme" is not in layouts.yaml`, with
-the names it knows). `Profile.ResolvePrivate` gives the private
+`bash` for the others), a ZFS layout against FreeBSD and an image layout
+(`Layout.IsImage`) against Talos, and turns each user's key references
+into key lines. It returns a `Spec`, or the error the CLI shows
+(`profile web: layout "nvme" is not in layouts.yaml`, with the names it
+knows). A profile for [Talos](profiles.md#talos) has no users, so its
+`Spec` has none either, and the `KeyResolver` is not asked.
+`Profile.ResolvePrivate` gives the private
 networks the profile names, looked up in the networks. `Profile.Set`
 applies overrides to a copy, as `--set` of `ump server reinstall` does
 (`p.Set([]string{"kernel.ipv6=true", "disks=lvm-raid1"})`), and checks
@@ -541,7 +544,8 @@ machine's part is the caller's, as `ump server reinstall` fills it in:
   state. `Resolve` does not read the profile's private networks: a
   program that gives out no addresses leaves both fields empty, and the
   server gets no private network. `ResolvePrivate` says which networks
-  the profile names (the published profiles name `default`).
+  the profile names (every published profile but Talos's names
+  `default`).
 - `Network.Uplink`, where the program knows the uplink: an
   `UplinkSpec` with the interface's MAC, its IPv4 and IPv6 as an
   `UplinkAddress` each (`UplinkStatic` with the address and gateway,
@@ -570,12 +574,16 @@ spec, err := sets.Resolve(p, keys)
 
 - **`Catalogue`** reads the storage's [index](profiles.md#the-index-on-the-storage),
   `profiles/index.json`: a `Catalogue` whose `Profiles` are a
-  `Published` each, with `Name`, `OS`, `Family` (`image`, `nixos` or
-  `freebsd`), `Archs` (`amd64`, `arm64`: the architectures UMP builds
+  `Published` each, with `Name`, `OS`, `Family` (`image`, `nixos`,
+  `freebsd` or `talos`), `Archs` (`amd64`, `arm64`: the architectures UMP builds
   the OS for; the index is uploaded as it is in the repository, so a
   storage of your own may hold fewer, and `os/<os>/<arch>/manifest.json`
-  is what a storage has) and `Description`, and whose `Sets` are the
-  files of named entries. A storage without an index (HTTP 404, or 403
+  is what a storage has), `Description` and `Needs`, and whose `Sets` are
+  the files of named entries. `Needs` is what each installation must
+  bring beside the profile, empty for most: `NeedsMachineConfig`
+  (`machine-config`) is the machine configuration of
+  [Talos](talos.md). Show a need you do not know as one you cannot meet,
+  not as none. No profile listed today needs anything. A storage without an index (HTTP 404, or 403
   as an S3 bucket answers for a file it does not have when it may not
   be listed) gives `Builtin()` instead, with `Builtin` set: the
   catalogue this ump was built with, the published profiles the CLI
@@ -1033,6 +1041,8 @@ status, err := c.Run(ctx, "uname -a", nil, os.Stdout, os.Stderr)
 
 This version refuses, with an error that matches `ErrNotCovered`:
 
+- Talos, which ump does not install yet, and any layout with an image
+  part;
 - FreeBSD, which installs in two steps through the UMP FreeBSD rescue
   system the first step writes to the disks;
 - keep-data (`KeepData`, or a layout named `keep-data`);
@@ -1046,9 +1056,9 @@ This version refuses, with an error that matches `ErrNotCovered`:
 - a network boot of UMP's rescue system (PXE);
 - a machine behind a jump host, unless `Dial` reaches it.
 
-`ump server reinstall` does all of these. `Start` refuses them before
-anything is done, as it refuses a provider with no rescue system or no
-reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
+`ump server reinstall` does all of these but Talos. `Start` refuses them
+before anything is done, as it refuses a provider with no rescue system
+or no reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
 neither, and goes from a running system that lets the installation in.
 The installer's dry run, an
 installation that stays in the rescue system (`--no-reboot`), the check
@@ -1330,9 +1340,21 @@ have it. A checkpoint carries its `format`: a version that changes it
 says so in its release notes, and reads the formats before it or
 refuses them with `ErrCheckpoint`.
 
-New after v0.11.0, in `pkg/install`: `Checkpoint.ImageWord`,
-`HostKeys.ImageProved` and `Installation.RequireProvedImage`, and in
-`pkg/install/installtest` `Options.NoWord` and `Options.OtherWord`
-([host keys on the way](#host-keys-on-the-way)). Nothing that was there
-changed its name; a program that sets none of them installs as before,
-with UMP's rescue system checked by its word.
+New after v0.11.0. Nothing that was there changed its name.
+
+In `pkg/install`: `Checkpoint.ImageWord`, `HostKeys.ImageProved` and
+`Installation.RequireProvedImage`, and in `pkg/install/installtest`
+`Options.NoWord` and `Options.OtherWord` ([host keys on the
+way](#host-keys-on-the-way)). A program that sets none of them installs
+as before, with UMP's rescue system checked by its word.
+`install.Start` refuses Talos with `ErrNotCovered`.
+
+In `pkg/profile`:
+
+- `Published.Needs` and the constant `NeedsMachineConfig`;
+- the family `talos` of `Family` and `Published.Family`. A program that
+  handles the families one by one meets it when a storage lists a
+  profile for Talos, and has to refuse a family it does not know;
+- the part type `image` of a `Layout`, and `Layout.IsImage`. The
+  published `layouts.yaml` has none, since v0.11.0 and older refuse it:
+  the profile `talos-1.14` holds its layout itself.

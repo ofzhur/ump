@@ -140,6 +140,10 @@ func TestCheck(t *testing.T) {
 		{"ZFS", func(in *Installation) {
 			in.Spec.Layout = &profile.Layout{Name: "zfs", Parts: []iprof.Part{{Type: "zfs"}}}
 		}, false, "installs in two steps"},
+		{"Talos", func(in *Installation) { in.Spec.OS = "talos-1.14" }, false, "Talos (talos-1.14), which ump does not install yet"},
+		{"an image layout", func(in *Installation) {
+			in.Spec.Layout = &profile.Layout{Name: "inline", Parts: []iprof.Part{{Type: "image"}}}
+		}, false, "which ump does not install yet"},
 		{"keep-data", func(in *Installation) { in.KeepData = true }, false, "keep-data"},
 		{"keep-data layout", func(in *Installation) { in.Spec.Layout = &profile.Layout{Name: "keep-data"} }, false, "keep-data"},
 		{"unattended", func(in *Installation) { in.Unattended = true }, false, "unattended installation"},

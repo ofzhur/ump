@@ -676,6 +676,11 @@ func (a *app) resolveInstall(ctx context.Context, cmd *cobra.Command, cfg *confi
 	if err != nil {
 		return err
 	}
+	// the profile of Talos is there to be read and checked; the installer
+	// knows neither the system nor its layout
+	if profile.Family(spec.OS) == "talos" {
+		return withExit(exitUsage, fmt.Errorf("profile %s: this version of ump does not install Talos yet (%s). %s was not touched", prof.Name, spec.OS, p.m.Name))
+	}
 	// FreeBSD is installed in two steps, the second from the UMP FreeBSD
 	// rescue system (installStaged), and ump drives both over SSH: a
 	// machine that installs by itself would stop after the first, its

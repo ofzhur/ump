@@ -90,8 +90,9 @@ another server's, for the roles that connect the servers (a server can
 be in several, with an address in each); a
 **user** is an account with sudo, groups, a shell and key references; a
 **userdata** entry is a script that runs in the new system before its
-first boot (a declarative configuration later, for the systems that
-take one).
+first boot, or a module for NixOS. [Talos](talos.md) takes neither users
+nor userdata: a file that each installation brings, its machine
+configuration, says what it does.
 Layouts, firewalls and users are named entries in `layouts.yaml`,
 `firewalls.yaml` and `users.yaml`, referred to from profiles by name, or
 written inline in one; networks are named entries in `networks.yaml`,
