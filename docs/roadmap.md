@@ -65,6 +65,15 @@ As of December 2026, ump does what the [README](../README.md) and the
   from ofzhur.ansible 0.8.0 on. Shown in QEMU (arm64 and emulated
   amd64, UEFI and BIOS); no real server has been installed yet
   ([FreeBSD](oses.md#freebsd)).
+- **What is on the disks**, since v0.11.1: `ump server disks` says what a
+  server's disks hold, from its running system or with `--rescue` from
+  the UMP rescue system, and writes nothing on them; `ump server
+  reinstall` says it before it asks ([what is on
+  the disks](cli.md#what-is-on-the-disks-ump-server-disks)). The installer finds out what cannot
+  work before it writes, and its exit status says whether it wrote. For
+  programs there is `pkg/disks`: a decision about what may be erased,
+  which `pkg/install` checks again right before the first write
+  ([installing with a decision](library.md#installing-with-a-decision)).
 - **Keeping the data:** `ump server reinstall --keep-data` (and
   `multiinstall`) replaces the old system and leaves its data: the old
   root found from its own fstab, formatted or with `--keep-root` moved

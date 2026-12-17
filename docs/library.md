@@ -1720,7 +1720,7 @@ or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
 
-New after v0.11.0. Nothing that was there changed its name.
+New in v0.11.1. Nothing that was there changed its name.
 
 The package `pkg/disks`, and `install.Survey` ([what is on the
 disks](#what-is-on-the-disks)).
