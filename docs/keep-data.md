@@ -18,6 +18,9 @@ $ ump server reinstall db-01 --keep-data --keep-root      # nothing formatted bu
 $ ump server reinstall db-01 --keep-data --root /dev/vg0/root   # the old root, where the installer finds several or none
 ```
 
+Other programs can do the same with [ump's library](library.md#keeping-the-data),
+where a decision that a person made takes the place of the questions.
+
 Keeping the data is no backup. The plan says what is lost before
 anything is written, and the installer writes only what the plan
 names, but a disk that is formatted by mistake stays formatted: have a
@@ -486,7 +489,10 @@ README](../install/README.md#keeping-the-data) lists all three). The Go
 tests play the installer with the plans of those machines: the flags
 and refusals, both questions and a no at each, `--dry-run`, `--yes`,
 the hash handed back, the installer's exit statuses, the ways down,
-`multiinstall`, the record and the listings.
+`multiinstall`, the record and the listings. The library's tests make a
+decision about each of those machines that the installer makes a plan
+for, and compare the plan with it, and `make disks-test` installs with
+such a decision in QEMU.
 
 | | Installed and booted in QEMU | Planned from fixtures alone |
 |---|---|---|

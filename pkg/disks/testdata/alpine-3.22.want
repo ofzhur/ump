@@ -2,6 +2,7 @@ word      has-data
 sentence  Alpine 3.22.8, and an array "md127" with ext4, a volume group "data" with 5 volumes and 5 more, at least 1.1 GB used
 look      running, root true, arm64, uefi, up 34
 system    Alpine 3.22.8 (alpine 3.22.8) host rescue root  running true
+            mounts /dev/usbdisk at /media/usb as vfat
 disk      nvme0n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100002 serial-udev=s4gena0m100002 nsid=1
 disk      nvme1n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100001 serial-udev=s4gena0m100001 nsid=1
 disk      sda: has-data, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000a1 serial-vpd=v1g0aaaa serial-udev=v1g0aaaa

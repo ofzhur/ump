@@ -476,6 +476,9 @@ func TestVPS(t *testing.T) {
 	if err != nil || info.Address != "203.0.113.99" || info.User != "root" || !strings.Contains(info.Note, "mails the rescue password") || info.Reboots {
 		t.Errorf("enable rescue: %+v %v", info, err)
 	}
+	if p.(provider.RescueRebooter).RescueReboots(vps) != info.Reboots {
+		t.Error("RescueReboots says otherwise than the arm of a VPS")
+	}
 	if on, err := rs.RescueEnabled(context.Background(), vps); err != nil || !on {
 		t.Errorf("rescue enabled: %v %v", on, err)
 	}
@@ -799,6 +802,9 @@ func TestPowerAndRescue(t *testing.T) {
 	if f.bootID != 1122 || f.rescueKey != "ssh-ed25519 AAAA one" || info.Reboots || !strings.Contains(info.Note, "one rescue SSH key") || info.Address != "203.0.113.20" {
 		t.Errorf("dedicated rescue: bootId %d key %q info %+v", f.bootID, f.rescueKey, info)
 	}
+	if p.(provider.RescueRebooter).RescueReboots(ded) != info.Reboots {
+		t.Error("RescueReboots says otherwise than the arm of a dedicated server")
+	}
 	if on, err := rs.RescueEnabled(context.Background(), ded); err != nil || !on {
 		t.Errorf("dedicated rescue state after enable: %v %v", on, err)
 	}
@@ -826,6 +832,9 @@ func TestPowerAndRescue(t *testing.T) {
 	}
 	if info.Password != "adm1n" || !info.Reboots {
 		t.Errorf("instance rescue: %+v", info)
+	}
+	if p.(provider.RescueRebooter).RescueReboots(vm) != info.Reboots {
+		t.Error("RescueReboots says otherwise than the arm of an instance")
 	}
 	if on, _ := rs.RescueEnabled(context.Background(), vm); !on {
 		t.Error("instance rescue not reported")

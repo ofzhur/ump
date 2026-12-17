@@ -10,7 +10,9 @@
 // own host keys and keys it lets in; its provider's rescue system
 // answers pkg/install's wipe of the disks as Options.Wipe says. Each of them
 // answers a look at the disks (pkg/install's Survey), which SetDisks
-// describes and an installation changes. Provider
+// describes and an installation changes. The installer also plans for a
+// system that replaces another one and keeps the data, and installs the
+// plan that is confirmed; LVMSurvey describes disks for that. Provider
 // wraps a Machine as its provider. Neither needs a testing.T: Start,
 // then Close.
 //
@@ -58,6 +60,12 @@ const (
 	SystemOff = "off"
 	// SystemBooting: the machine boots; it answers no SSH yet.
 	SystemBooting = "booting"
+	// SystemStopping: the system shuts down after the command to halt it;
+	// it refuses connections (Options.ShutdownTime).
+	SystemStopping = "stopping"
+	// SystemHalted: the system is shut down, and the machine has its power
+	// on; nothing answers.
+	SystemHalted = "halted"
 	// SystemRunning is the system on its disks before the installation.
 	SystemRunning = "running"
 	// SystemRescue is the provider's rescue system.
@@ -83,11 +91,13 @@ const (
 	Succeed Outcome = ""
 	// Refuse: the entry script stops before the jump, the machine having
 	// too little memory (exit status 3); the installer refuses the
-	// specification before it writes (exit status 2). Nothing is changed.
+	// specification before it writes (exit status 2), and makes no plan for
+	// keeping the data. Nothing is changed.
 	Refuse Outcome = "refuse"
 	// Fail: the entry script fails (exit status 1); the installer says
 	// that writing begins and fails after it wrote the disks (exit status
-	// 1), which then boot nothing.
+	// 1), which then boot nothing. Where it keeps the data it made its plan
+	// before, and a later run goes on from what it saved of the old system.
 	Fail Outcome = "fail"
 	// FetchFail: the script or the installer cannot be fetched from the
 	// storage (curl's exit status 22).
@@ -135,10 +145,17 @@ type Options struct {
 	// RunTime is how long a detached run of the installer takes; 300
 	// milliseconds when zero.
 	RunTime time.Duration
-	// OldInstaller: the installer is one that does not know --checked, as
-	// those published before it, whatever the storage says of it: it
-	// refuses the argument (exit status 2).
+	// OldInstaller: the installer is one that does not know --checked or
+	// --keep-data, as those published before them, whatever the storage
+	// says of it: it refuses the argument (exit status 2).
 	OldInstaller bool
+	// Plan, when set, changes the installer's plan for keeping the data
+	// before it is hashed, in every run that makes one: with --plan, and
+	// again with --confirm, which refuses another plan than the one that
+	// was confirmed. plan is the JSON that install.sh writes with --plan, as
+	// encoding/json reads it, without its hash; "refused" makes it the
+	// installer's refusal.
+	Plan func(plan map[string]any)
 	// OldSystemStarts: the machine starts the system it ran before also
 	// when another one is installed: the firmware starts from a disk that
 	// was left alone.
@@ -147,6 +164,10 @@ type Options struct {
 	NoRecordKeys bool
 	// ResetDoesNotTake: a reset leaves the system that runs as it is.
 	ResetDoesNotTake bool
+	// ShutdownTime is how long a system takes to shut down, in which it
+	// refuses connections, before the machine is silent; 100 milliseconds
+	// when zero. Below zero it never gets there: something hangs.
+	ShutdownTime time.Duration
 	// BootDials is how many dials a boot refuses before the system
 	// answers; 2 when zero. BootTime ends a boot as well, when nobody
 	// dials; 1 second when zero.
@@ -217,6 +238,8 @@ type Command struct {
 	// Stdin is what the client sends; Stdout and Stderr go back to it.
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
+
+	conn net.Conn // that it came over
 }
 
 // hostKeys are a system's host keys: Ed25519 and ECDSA, as OpenSSH makes
@@ -246,10 +269,12 @@ type Machine struct {
 	mu   sync.Mutex
 	opts Options
 	// system is what runs; next what a boot brings up ("": nothing),
-	// with the dials it refuses until then and when it began
+	// with the dials it refuses until then and when it began; stopping is
+	// when a shutdown began
 	system, next string
 	bootDials    int
 	bootStart    time.Time
+	stopping     time.Time
 	keys         map[string]hostKeys
 	users        map[string]map[string][]string
 	armed        bool
@@ -260,8 +285,10 @@ type Machine struct {
 	conns    map[net.Conn]bool
 	cutUntil time.Time
 	closed   bool
-	// UMP's rescue system: its installer, the run, the record (in RAM)
+	// UMP's rescue system: its installer, the run, the record, the plan for
+	// keeping the data (in RAM)
 	installer bool
+	planFile  []byte
 	run       *runState
 	runs      int
 	attached  bool
@@ -272,8 +299,10 @@ type Machine struct {
 	word    string
 	effects []string
 	fire    []string
-	// inst is what the installer put on the disks
-	inst *installed
+	// inst is what the installer put on the disks, saved what one that
+	// failed left of the old system whose data it was to keep
+	inst  *installed
+	saved *oldSystem
 	// last is the program's last record (Record), problems what came
 	// without one ahead of it
 	last     *lastRecord
@@ -387,8 +416,8 @@ func or(s, def string) string {
 	return s
 }
 
-// System says what the machine runs: SystemOff, SystemBooting, or the
-// system that answers.
+// System says what the machine runs: the system that answers, or why none
+// does (SystemOff, SystemBooting, SystemStopping, SystemHalted).
 func (m *Machine) System() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -444,9 +473,9 @@ func (m *Machine) allowLocked(system, user string, key ssh.PublicKey) {
 }
 
 // Effects are the side effects so far, in order: arm, disarm, reset,
-// power-on, power-off, entry (the jump into UMP's rescue system),
-// install (the installer writes the disks), reboot (over SSH) and wipe
-// (the wipe script, unless it refused).
+// power-on, power-off, shutdown (over SSH), entry (the jump into UMP's
+// rescue system), install (the installer writes the disks; its plan is
+// none), reboot (over SSH) and wipe (the wipe script, unless it refused).
 func (m *Machine) Effects() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -484,10 +513,11 @@ func (m *Machine) Entries() []string {
 // any value whose JSON has the checkpoint's step and started (a
 // pkg/install Checkpoint). From then on, a side effect that comes
 // without a record ahead of it, at its step and started, is listed in
-// Problems: the arm and the reset at enter-provider-rescue, the jump at
-// load-image, the installer at run-installer, the reboot (and a reset)
-// at reboot, and the wipe at in-rescue with the wipe started. A reset
-// while the record is at in-rescue or done is the program's own, and
+// Problems: the arm, the shutdown and the reset at enter-provider-rescue,
+// the jump at load-image, the installer at run-installer, the reboot (and
+// a reset) at reboot, a reset at boot-from-disks (Provider.ArmReboots), and
+// the wipe at in-rescue with the wipe started. A
+// reset while the record is at in-rescue or done is the program's own, and
 // not checked.
 func (m *Machine) Record(cp any) {
 	data, err := json.Marshal(cp)
@@ -521,11 +551,12 @@ func (m *Machine) sideLocked(name string) {
 		return
 	}
 	steps := map[string][]string{
-		"arm":     {"enter-provider-rescue"},
-		"reset":   {"enter-provider-rescue", "reboot"},
-		"entry":   {"load-image"},
-		"install": {"run-installer"},
-		"reboot":  {"reboot"},
+		"arm":      {"enter-provider-rescue"},
+		"shutdown": {"enter-provider-rescue"},
+		"reset":    {"enter-provider-rescue", "boot-from-disks", "reboot"},
+		"entry":    {"load-image"},
+		"install":  {"run-installer"},
+		"reboot":   {"reboot"},
 	}[name]
 	if name == "wipe" {
 		if m.last.Step != "in-rescue" || m.last.Wipe == nil || !m.last.Wipe.Started {
@@ -677,13 +708,16 @@ func (m *Machine) goDownLocked(next string) {
 
 // forgetLocked forgets what UMP's rescue system holds in RAM.
 func (m *Machine) forgetLocked() {
-	m.installer, m.run, m.rec, m.attached = false, nil, nil, false
+	m.installer, m.run, m.rec, m.attached, m.planFile = false, nil, nil, false, nil
 	m.runs++
 }
 
 // settleLocked ends a boot whose dials were refused, or whose time
-// passed.
+// passed, and a shutdown whose time passed.
 func (m *Machine) settleLocked() {
+	if m.system == SystemStopping && m.opts.ShutdownTime >= 0 && time.Since(m.stopping) >= max(m.opts.ShutdownTime, 100*time.Millisecond) {
+		m.system = SystemHalted
+	}
 	if m.system != SystemBooting || m.next == "" {
 		return
 	}
@@ -706,7 +740,8 @@ func (m *Machine) dropLocked() {
 
 // Dial routes the machine's address to its SSH server while a system
 // answers there: port 22, the running system's RunningPort. Other
-// addresses have no route; a machine that is off, or boots, refuses.
+// addresses have no route; a machine that boots or shuts down refuses, and
+// one that is halted or off does not answer (a timeout).
 func (m *Machine) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	m.mu.Lock()
@@ -715,6 +750,7 @@ func (m *Machine) Dial(ctx context.Context, network, addr string) (net.Conn, err
 		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("no route to host")}
 	}
 	refused := &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+	m.settleLocked()
 	switch {
 	case m.closed:
 		m.mu.Unlock()
@@ -731,9 +767,12 @@ func (m *Machine) Dial(ctx context.Context, network, addr string) (net.Conn, err
 			m.mu.Unlock()
 			return nil, refused
 		}
-	case m.system == SystemOff:
+	case m.system == SystemStopping:
 		m.mu.Unlock()
 		return nil, refused
+	case m.system == SystemOff, m.system == SystemHalted:
+		m.mu.Unlock()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: errDialTimeout}
 	}
 	want := 22
 	if m.system == SystemRunning && m.opts.RunningPort != 0 {
@@ -765,7 +804,7 @@ func (m *Machine) serve() {
 		}
 		m.mu.Lock()
 		system := m.system
-		if m.closed || system == SystemOff || system == SystemBooting {
+		if m.closed || !answering(system) {
 			m.mu.Unlock()
 			conn.Close()
 			continue
@@ -775,6 +814,15 @@ func (m *Machine) serve() {
 		m.mu.Unlock()
 		go m.serveConn(conn, system, cfg)
 	}
+}
+
+// answering says whether a system takes connections.
+func answering(system string) bool {
+	switch system {
+	case SystemOff, SystemBooting, SystemStopping, SystemHalted:
+		return false
+	}
+	return true
 }
 
 // configLocked is the server's configuration for a connection to a
@@ -801,10 +849,10 @@ func (m *Machine) configLocked(system string) *ssh.ServerConfig {
 }
 
 // result is how a command ends: its exit status, or a dropped
-// connection.
+// connection. last ends the connection after the status.
 type result struct {
-	status int
-	drop   bool
+	status     int
+	drop, last bool
 }
 
 func (m *Machine) serveConn(conn net.Conn, system string, cfg *ssh.ServerConfig) {
@@ -844,7 +892,7 @@ func (m *Machine) serveConn(conn net.Conn, system string, cfg *ssh.ServerConfig)
 				ssh.Unmarshal(r.Payload, &p)
 				r.Reply(true, nil)
 				go func() {
-					c := &Command{System: system, User: sc.User(), Line: p.Command, Stdin: ch, Stdout: ch, Stderr: ch.Stderr()}
+					c := &Command{System: system, User: sc.User(), Line: p.Command, Stdin: ch, Stdout: ch, Stderr: ch.Stderr(), conn: conn}
 					res := m.exec(c)
 					if res.drop {
 						conn.Close()
@@ -854,6 +902,16 @@ func (m *Machine) serveConn(conn net.Conn, system string, cfg *ssh.ServerConfig)
 					binary.BigEndian.PutUint32(b[:], uint32(res.status))
 					ch.SendRequest("exit-status", false, b[:])
 					ch.Close()
+					if res.last {
+						// the client reads the status, and hangs up itself
+						gone := make(chan struct{})
+						go func() { sc.Wait(); close(gone) }()
+						select {
+						case <-gone:
+						case <-time.After(100 * time.Millisecond):
+						}
+						conn.Close()
+					}
 				}()
 			}
 		}()
@@ -880,6 +938,15 @@ func (m *Machine) exec(c *Command) result {
 	switch {
 	case cmd == disks.Command:
 		return m.lookAt(c)
+	case cmd == iinst.BootIDCommand:
+		m.mu.Lock()
+		fmt.Fprintln(c.Stdout, m.boot)
+		m.mu.Unlock()
+		return result{}
+	case cmd == iinst.HaltCommand(false, c.User != "root"):
+		return m.halt(c)
+	case cmd == iinst.KeepPlanCommand && image:
+		return m.readPlan(c)
 	case cmd == iinst.WipeCommand && c.System == SystemRescue && bytes.HasPrefix(script, []byte(iinst.WipeHead+"\n")):
 		return m.wipe(c)
 	case cmd == iinst.RescueProbe, cmd == iinst.DirectProbe:
@@ -1116,13 +1183,20 @@ func (s installSpec) admin() string {
 }
 
 // installLocked puts the new system on the disks, as the installer
-// does: its users and keys, new host keys, and the record.
-func (m *Machine) installLocked(spec installSpec) error {
+// does: its users and keys, new host keys, and the record. keep is the plan
+// of an installer that keeps the data, else nil.
+func (m *Machine) installLocked(spec installSpec, keep *keepPlan) error {
 	hk, err := newHostKeys()
 	if err != nil {
 		return err
 	}
-	if err := m.writeLocked(spec, true); err != nil {
+	root := "/dev/mapper/vg0-root"
+	if keep != nil {
+		root, err = keep.Root.Device, m.keepLocked(spec, keep, true)
+	} else {
+		err = m.writeLocked(spec, true)
+	}
+	if err != nil {
 		return err
 	}
 	m.disks = "new"
@@ -1138,7 +1212,7 @@ func (m *Machine) installLocked(spec installSpec) error {
 	facts := map[string]string{
 		"os": spec.OS, "hostname": spec.Hostname, "admin": spec.admin(),
 		"image_version": "2026.11.01", "image_kernel": "6.17.0-8-generic",
-		"root": "/dev/mapper/vg0-root", "interfaces": "eth0=52:54:00:12:34:56",
+		"root": root, "interfaces": "eth0=52:54:00:12:34:56",
 	}
 	m.inst = &installed{spec: spec, facts: facts}
 	comment := " root@" + or(spec.Hostname, "localhost")
@@ -1163,15 +1237,17 @@ var (
 	linesDone    = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
 	linesFailed  = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "install.sh: mkfs.ext4 /dev/vg0/root failed"}
 	linesRefused = []string{"==> reading the specification", "install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1)", "install.sh: nothing was written to the disks"}
-	// linesOld is what an installer says that does not know --checked
-	linesOld = []string{"install.sh: unknown argument --checked"}
 )
 
 // failLocked leaves the disks as an installer that failed after it began to
 // write: nothing starts from them.
-func (m *Machine) failLocked(spec installSpec) {
+func (m *Machine) failLocked(spec installSpec, keep *keepPlan) {
 	m.disks = "broken"
-	if err := m.writeLocked(spec, false); err != nil {
+	write := func() error { return m.writeLocked(spec, false) }
+	if keep != nil {
+		write = func() error { return m.keepLocked(spec, keep, false) }
+	}
+	if err := write(); err != nil {
 		m.problems = append(m.problems, err.Error())
 	}
 }
@@ -1182,23 +1258,44 @@ func (m *Machine) installAttached(c *Command) result {
 	data, _ := io.ReadAll(c.Stdin)
 	var spec installSpec
 	json.Unmarshal(data, &spec)
+	_, line, _ := strings.Cut(c.Line, `; bash "$f" `)
 	m.mu.Lock()
 	m.spec = data
 	mode := m.opts.Install
+	args, why := m.opts.readArgs(words(line))
+	if strings.Contains(c.Line, "rm -f "+iinst.KeepPlanPath) {
+		m.planFile = nil
+	}
 	m.mu.Unlock()
-	switch mode {
-	case FetchFail:
+	switch {
+	case mode == FetchFail:
 		fmt.Fprintln(c.Stderr, "curl: (22) The requested URL returned error: 404")
 		return result{status: 22}
-	case Refuse:
+	case why != "":
+		writeLines(c, []string{why, linesRefused[2]})
+		return result{status: 2}
+	case args.plan != "":
+		return m.makePlan(c, args, spec)
+	case mode == Refuse:
 		writeLines(c, linesRefused)
 		return result{status: 2}
 	}
+	var keep *keepPlan
+	if args.keep {
+		keep, why = m.confirmed(args, spec)
+	}
 	m.mu.Lock()
-	if why := m.refusedLocked(spec, false); why != "" {
+	if !args.keep {
+		why = m.refusedLocked(spec, args.checked)
+	}
+	if why != "" {
 		m.mu.Unlock()
 		writeLines(c, []string{why, linesRefused[2]})
 		return result{status: 2}
+	}
+	done, failed := linesDone, linesFailed
+	if keep != nil {
+		done, failed = linesKept, linesKeepFailed
 	}
 	m.sideLocked("install")
 	m.attached = true
@@ -1210,22 +1307,22 @@ func (m *Machine) installAttached(c *Command) result {
 	}()
 	switch mode {
 	case Fail:
-		writeLines(c, linesFailed)
+		writeLines(c, failed)
 		m.mu.Lock()
-		m.failLocked(spec)
+		m.failLocked(spec, keep)
 		m.mu.Unlock()
 		return result{status: 1}
 	case LoseConnection:
-		writeLines(c, linesDone[:4])
+		writeLines(c, done[:4])
 		m.mu.Lock()
-		m.failLocked(spec)
+		m.failLocked(spec, keep)
 		m.mu.Unlock()
 		return result{drop: true}
 	}
-	writeLines(c, linesDone)
+	writeLines(c, done)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.installLocked(spec); err != nil {
+	if err := m.installLocked(spec, keep); err != nil {
 		fmt.Fprintln(c.Stderr, err)
 		return result{status: 1}
 	}
@@ -1262,12 +1359,22 @@ func (m *Machine) prepare(c *Command) result {
 // start is the runner's start: it runs the installer apart from the
 // session, for RunTime, while its log grows.
 func (m *Machine) start(c *Command) result {
-	f := strings.Fields(c.Line)
+	f := words(c.Line)
 	if len(f) < 3 || !iinst.RunID(f[2]) {
 		fmt.Fprintln(c.Stderr, "usage: ump-install-run start ID [ARGS] | status | log OFFSET")
 		return result{status: 2}
 	}
 	id := f[2]
+	var spec installSpec
+	var keep *keepPlan
+	m.mu.Lock()
+	json.Unmarshal(m.spec, &spec)
+	args, why := m.opts.readArgs(f[3:])
+	mode := m.opts.Install
+	m.mu.Unlock()
+	if why == "" && args.keep && mode != Refuse {
+		keep, why = m.confirmed(args, spec)
+	}
 	m.mu.Lock()
 	defer m.unlock()
 	switch {
@@ -1278,16 +1385,12 @@ func (m *Machine) start(c *Command) result {
 		fmt.Fprintf(c.Stderr, "ump-install-run: no installer at %s\n", iinst.InstallerPath)
 		return result{status: 1}
 	}
-	var spec installSpec
-	json.Unmarshal(m.spec, &spec)
-	mode, lines := m.opts.Install, linesRefused
-	if mode != Refuse {
-		checked := slices.Contains(f[3:], "--checked")
-		if checked && m.opts.OldInstaller {
-			mode, lines = Refuse, linesOld
-		} else if why := m.refusedLocked(spec, checked); why != "" {
-			mode, lines = Refuse, []string{linesRefused[0], why, linesRefused[2]}
-		}
+	lines := linesRefused
+	if why == "" && !args.keep && mode != Refuse {
+		why = m.refusedLocked(spec, args.checked)
+	}
+	if why != "" {
+		mode, lines = Refuse, []string{linesRefused[0], why, linesRefused[2]}
 	}
 	if mode != Refuse {
 		m.sideLocked("install")
@@ -1298,20 +1401,24 @@ func (m *Machine) start(c *Command) result {
 	if runTime <= 0 {
 		runTime = 300 * time.Millisecond
 	}
-	go m.play(r, m.runs, mode, lines, spec, runTime)
+	go m.play(r, m.runs, mode, lines, spec, keep, runTime)
 	fmt.Fprintf(c.Stdout, "started %s\n", id)
 	return result{}
 }
 
 // play plays a detached run: its lines over runTime, then its end; refused
-// are the lines of one that refuses.
-func (m *Machine) play(r *runState, gen int, mode Outcome, refused []string, spec installSpec, runTime time.Duration) {
-	lines, status := linesDone, 0
+// are the lines of one that refuses, keep is the plan of one that keeps the
+// data.
+func (m *Machine) play(r *runState, gen int, mode Outcome, refused []string, spec installSpec, keep *keepPlan, runTime time.Duration) {
+	lines, failed, status := linesDone, linesFailed, 0
+	if keep != nil {
+		lines, failed = linesKept, linesKeepFailed
+	}
 	switch mode {
 	case Refuse:
 		lines, status = refused, 2
 	case Fail:
-		lines, status = linesFailed, 1
+		lines, status = failed, 1
 	}
 	pause := runTime / time.Duration(len(lines)+1)
 	for i, l := range lines {
@@ -1345,9 +1452,9 @@ func (m *Machine) play(r *runState, gen int, mode Outcome, refused []string, spe
 	switch mode {
 	case Refuse:
 	case Fail:
-		m.failLocked(spec)
+		m.failLocked(spec, keep)
 	default:
-		if err := m.installLocked(spec); err != nil {
+		if err := m.installLocked(spec, keep); err != nil {
 			r.log = append(r.log, "install.sh: "+err.Error()+"\n"...)
 			status = 1
 		}

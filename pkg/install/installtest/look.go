@@ -273,8 +273,7 @@ func (l *look) devices() error {
 					if g == nil {
 						return fmt.Errorf("the volume %s has no group of its name", t.Name)
 					}
-					double := func(s string) string { return strings.ReplaceAll(s, "-", "--") }
-					f = []string{"dm=" + double(g.Name) + "-" + double(strings.TrimPrefix(t.Name, g.Name+"/")), "dmuuid=LVM-" + bare(g.UUID) + bare(lv)}
+					f = []string{"dm=" + doubled(g.Name) + "-" + doubled(strings.TrimPrefix(t.Name, g.Name+"/")), "dmuuid=LVM-" + bare(g.UUID) + bare(lv)}
 				}
 				name := "dm-" + strconv.Itoa(maps)
 				maps++

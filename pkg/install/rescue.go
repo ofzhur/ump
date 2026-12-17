@@ -88,6 +88,11 @@ type RescueEntry struct {
 	// inst says that an installation enters (Installation.RescueEntry),
 	// which its messages name
 	inst bool
+	// keeps says that the disks of the system that runs are to keep their
+	// data, so that it is shut down before the reset (shutDown), and
+	// runningUser who logs in there (Installation.RunningUser)
+	keeps       bool
+	runningUser string
 }
 
 // RescueEntry returns the entry of the installation into the provider's
@@ -100,6 +105,7 @@ func (in *Installation) RescueEntry() *RescueEntry {
 		Provider: in.Provider, Machine: in.Machine, Signers: in.Signers, Keys: in.Keys,
 		RescueHostKey: in.RescueHostKey, ArmedBefore: ReplaceArmed, Dial: in.Dial, RunningPort: in.RunningPort,
 		Waits: in.Waits, Record: in.Record, Progress: in.Progress, inst: true,
+		keeps: in.keeps(), runningUser: in.RunningUser,
 	}
 }
 
@@ -263,19 +269,40 @@ func (cp Checkpoint) RescueTarget(signers ...ssh.Signer) (Target, error) {
 }
 
 // enter runs the provider's way into its rescue system from the
-// checkpoint's phase: the arm, the reset, the wait; then the checkpoint
-// moves to then (StepLoadImage for an installation, StepInRescue for an
-// entry).
+// checkpoint's phase: the arm, the shutdown of the running system where its
+// data is kept, the reset, the wait; then the checkpoint moves to then
+// (StepLoadImage for an installation, StepInRescue for an entry). Where the
+// provider reboots the server as it arms, the shutdown comes first. What
+// restarts a server that an earlier call found down looks at it again
+// first (downStill).
 func (e *RescueEntry) enter(ctx context.Context, cp *Checkpoint, then Step) error {
 	rs, pw, err := e.providerWay()
 	if err != nil {
 		return err
 	}
 	sent := false
+	looked := !e.keeps // whether this call saw the server down, or will before it restarts it
 	for cp.Phase != PhaseWait {
+		if !looked && (cp.Phase == PhaseReset && !cp.Started || cp.Phase == PhaseArm && e.rescueReboots()) {
+			if err = e.downStill(ctx, cp, pw); err != nil {
+				return err
+			}
+			looked = true
+			continue
+		}
+		looked = looked || cp.Phase == "" || cp.Phase == PhaseShutdown
 		switch cp.Phase {
 		case "", PhaseArm:
+			if cp.Phase == "" && e.keeps && e.rescueReboots() {
+				e.lookBefore(ctx, cp)
+				cp.Phase, cp.Started = PhaseShutdown, false
+				continue
+			}
 			if sent, err = e.arm(ctx, cp, rs); err != nil {
+				return err
+			}
+		case PhaseShutdown:
+			if err = e.shutDown(ctx, cp, rs, pw); err != nil {
 				return err
 			}
 		case PhaseReset:
@@ -331,20 +358,18 @@ func (e *RescueEntry) providerWay() (provider.Rescue, provider.Power, error) {
 // since its host keys are not known here. A step that resumes after the
 // record before the arm and finds the rescue system armed fails instead:
 // that arm may have gone out, and at a provider that reboots into its
-// rescue system as it arms it, a reboot with it. Then PhaseReset, or
+// rescue system as it arms it, a reboot with it. Then PhaseReset
+// (PhaseShutdown first, where the data of the running system is kept), or
 // PhaseWait where the provider reboots the server itself, which rebooted
-// says.
+// says; or the step starts over, where such a provider restarted a server
+// whose data is kept as it disarmed it (switchOff).
 func (e *RescueEntry) arm(ctx context.Context, cp *Checkpoint, rs provider.Rescue) (rebooted bool, err error) {
 	const step = StepEnterProviderRescue
 	m := e.Machine
 	resumed := cp.Phase == PhaseArm && cp.Started
-	own := cp.Rescue != nil && cp.Rescue.Armed
+	own, down := cp.Rescue != nil && cp.Rescue.Armed, cp.Rescue != nil && cp.Rescue.Down
 	if cp.Phase == "" || cp.Rescue == nil {
-		key := e.scanHostKey(ctx, e.address(), e.runningPort(), hostKeyPreference)
-		if key != nil && keepable(key) {
-			cp.HostKeys.Running = hostKeyLine(key)
-		}
-		cp.Rescue = &Rescue{WasUp: key != nil || e.answers(ctx, e.address(), e.runningPort()), RegisteredKeys: rescueKeys(cp.Rescue), Armed: own}
+		e.lookBefore(ctx, cp)
 	}
 	refuse := !own && e.ArmedBefore == RefuseArmed
 	on, err := rs.RescueEnabled(ctx, m)
@@ -360,6 +385,18 @@ func (e *RescueEntry) arm(ctx context.Context, cp *Checkpoint, rs provider.Rescu
 	case refuse && on:
 		return false, fmt.Errorf("%w: the rescue system of %s is armed already, by hand or by another program; it stays armed and nothing was changed: disarm it at the provider, or wait for whoever armed it, then call again", ErrArmedBefore, m.Name)
 	case err == nil && on:
+		if e.keeps && e.rescueReboots() {
+			return false, e.switchOff(ctx, cp, rs)
+		}
+		if own && down {
+			// the arm is for the next start: where nothing answers, there
+			// was none since the shutdown
+			w := e.Waits.withDefaults()
+			st, _, err := e.lookAgain(ctx, cp, w, w.Down)
+			if cp.Rescue.Down = err != nil || st == stateDown; err != nil {
+				return false, err
+			}
+		}
 		e.say(step, "The rescue system of %s was armed before; it is disarmed, to arm it with %s's keys.", m.Name, e.subject())
 		if err := rs.DisableRescue(ctx, m); err != nil {
 			return false, fmt.Errorf("account %s: %w", m.Account, err)
@@ -417,6 +454,10 @@ func (e *RescueEntry) arm(ctx context.Context, cp *Checkpoint, rs provider.Rescu
 		cp.Restart()
 		return false, errors.Join(fmt.Errorf("%w: %s; %s", ErrNoHostKey, e.noReportedKeys(), what), derr, e.record(ctx, cp))
 	}
+	if e.keeps && !cp.Rescue.Down && (info.Reboots || info.Ready) {
+		cp.Restart()
+		return false, errors.Join(&worded{fmt.Sprintf("the provider rebooted %s into its rescue system as it armed it, before the system that ran there was shut down (provider type %s does not say so beforehand: provider.RescueRebooter). Nothing was written", m.Name, m.Provider), []error{ErrRefused}}, e.record(ctx, cp))
+	}
 	if info.Reboots || info.Ready {
 		e.say(step, "The provider reboots %s into its rescue system itself.", m.Name)
 		if info.Ready {
@@ -427,7 +468,21 @@ func (e *RescueEntry) arm(ctx context.Context, cp *Checkpoint, rs provider.Rescu
 		return info.Reboots && !info.Ready, e.record(ctx, cp)
 	}
 	cp.Phase, cp.Started = PhaseReset, false
+	if e.keeps && !cp.Rescue.Down {
+		cp.Phase = PhaseShutdown
+	}
 	return false, e.record(ctx, cp)
+}
+
+// lookBefore notes the host key of the system that runs, which the reset
+// ends, and whether it answers; a new Rescue takes over what an earlier
+// arm of this checkpoint left.
+func (e *RescueEntry) lookBefore(ctx context.Context, cp *Checkpoint) {
+	key := e.scanHostKey(ctx, e.address(), e.runningPort(), hostKeyPreference)
+	if key != nil && keepable(key) {
+		cp.HostKeys.Running = hostKeyLine(key)
+	}
+	cp.Rescue = &Rescue{WasUp: key != nil || e.answers(ctx, e.address(), e.runningPort()), RegisteredKeys: rescueKeys(cp.Rescue), Armed: cp.Rescue != nil && cp.Rescue.Armed}
 }
 
 // noReportedKeys says why the host key of the provider's rescue system
@@ -466,7 +521,11 @@ func (e *RescueEntry) reset(ctx context.Context, cp *Checkpoint, pw provider.Pow
 		e.say(step, "Resetting %s into the provider's rescue system.", m.Name)
 		if err := pw.Reboot(ctx, m, provider.RebootHard); err != nil {
 			if !errors.Is(err, provider.ErrActionAccepted) {
-				err = fmt.Errorf("account %s: the rescue system is armed, but the reset failed: %w", m.Account, err)
+				was := "is armed"
+				if cp.Rescue != nil && cp.Rescue.Down {
+					was = "is armed and the system of " + m.Name + " is shut down"
+				}
+				err = fmt.Errorf("account %s: the rescue system %s, but the reset failed: %w", m.Account, was, err)
 				if refused(err) {
 					// the provider refused it: nothing was reset
 					cp.Started = false
@@ -548,6 +607,9 @@ func (e *RescueEntry) awaitRescue(ctx context.Context, cp *Checkpoint, sent bool
 		if time.Now().After(deadline) {
 			if cp.HostKeys.Running != "" && errors.As(err, new(*errGoneSystem)) {
 				return fmt.Errorf("%w: %w: %s still runs the system it ran before after %s: the reset may not have gone out; look at the server, then start the step over (Checkpoint.Restart) to arm and reset again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
+			}
+			if cp.Rescue != nil && cp.Rescue.Down && !e.answers(ctx, cp.Address, sshPort) {
+				return fmt.Errorf("%w: %w: %s was shut down for the reset, and nothing answers there after %s: the reset may not have gone out; look at the server, then start the step over (Checkpoint.Restart) to arm and reset again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
 			}
 			return fmt.Errorf("%w: the provider's rescue system of %s did not let %s in as %s within %s: %w", ErrWaited, m.Name, e.subject(), cp.User, fmtWait(w.Rescue), err)
 		}
@@ -675,6 +737,12 @@ func (e *RescueEntry) dial(ctx context.Context, addr string, port int, user stri
 
 // answers reports whether the port of addr takes a connection.
 func (e *RescueEntry) answers(ctx context.Context, addr string, port int) bool {
+	return e.knock(ctx, addr, port) == nil
+}
+
+// knock connects to the port of addr and hangs up: nil when it took the
+// connection.
+func (e *RescueEntry) knock(ctx context.Context, addr string, port int) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	dial := e.Dial
@@ -684,10 +752,10 @@ func (e *RescueEntry) answers(ctx context.Context, addr string, port int) bool {
 	}
 	conn, err := dial(ctx, "tcp", hostPort(addr, port))
 	if err != nil {
-		return false
+		return err
 	}
 	conn.Close()
-	return true
+	return nil
 }
 
 // scanHostKey reads the host key the server at addr and port shows,

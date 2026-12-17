@@ -43,6 +43,9 @@
 #   links                "PATH DEVICE" per line: where a path under /dev leads
 #   mbr                  the disks with GRUB in their first sector, one per line
 #   lvs                  kd_fact_lvs's lines: PATH|SEGMENT TYPE|ACTIVE|UUID
+# A word that starts with planted- is a secret of the machine (a password
+# in its fstab, a PIN in its crypttab): the new tables have it, and nothing
+# that the installer prints or writes as its plan.
 #
 # Usage: test-keep-plan.sh [CASE...]   (default: every case, and the guards)
 # Needs bash 4 or later and jq. VERBOSE=1 names every case; UPDATE=1 writes
@@ -208,6 +211,7 @@ plan_case() {
 		if [ -n "$(kd_crypttab)" ]; then echo "--- /etc/crypttab"; kd_crypttab; fi
 		echo "--- the plan (--plan)"
 		kd_public
+		! { kd_text; kd_public; } | grep 'planted-' || { echo "the plan says a secret of the old tables"; return 1; }
 		[ "$(jq -cS 'del(.private) | del(.hash)' <<< "$kd_plan" | sha256sum | cut -d' ' -f1)" = "$(jq -r .hash <<< "$kd_plan")" ] || { echo "the hash is not the plan's"; return 1; }
 		# what the plan's own rules must hold, whatever the machine
 		jq -e '([.format[] | select(.how == "mkfs") | .device] | (length == (unique | length)))
@@ -219,6 +223,7 @@ plan_case() {
 		echo "refused: $(jq -r .refused <<< "$kd_plan")"
 		echo "--- the plan (--plan)"
 		kd_public
+		! kd_public | grep 'planted-' || { echo "the refusal says a secret of the old tables"; return 1; }
 		;;
 	*) echo "kd_build failed (status $rc)"; cat "$PLAN_FILE"; return 1 ;;
 	esac
@@ -390,6 +395,32 @@ guard_write() {
 	[ "$rc" != 0 ] && [ ! -s "$CALLS" ] || { echo "  NOT AS IT MUST BE"; return 1; }
 }
 
+# guard_verify: what the installer repeats of the faults that the new
+# system's findmnt finds with the new fstab: those that stop the boot, not
+# those of the volumes that crypttab opens, and no source with a login
+guard_verify() {
+	kd_plan='{"private": {"crypttab": [{"name": "vault", "keep": true}, {"name": "old", "keep": false}]}}'
+	in_target() {
+		[ "$*" = "findmnt --verify" ] || { echo "called: $*"; return 1; }
+		cat <<-'END'
+
+			0 parse errors, 5 errors, 3 warnings
+			/srv/vault
+			   [E] unreachable on boot required source: /dev/mapper/vault
+			/srv/data
+			   [E] unreachable on boot required source: UUID=0f0f0f0f-1111-2222-3333-444444444444
+			/srv/dav
+			   [W] unreachable source: https://joe:planted-dav@files.example.net/dav: No such file or directory
+			/srv/bucket
+			   [E] unreachable on boot required target: No such file or directory
+			   [E] unsupported source tag: s3://key:planted-a planted-b@bucket/x=y
+			   [W] s3 seems unsupported by the current kernel
+		END
+	}
+	kd_verify_fstab 2>&1
+	! kd_verify_fstab 2>&1 | grep 'planted-' || { echo "  NOT AS IT MUST BE: a secret of the fstab"; return 1; }
+}
+
 # guard_commands: the commands that erase, delete, move and overwrite, and
 # where the script has them: those of whole disks in the whole-disk steps
 # and format() alone (and the swap file NixOS is built with, on the new
@@ -452,7 +483,7 @@ for CASE in "$CASES"/*/; do
 	wanted "$(basename "$CASE")" || continue
 	run "$(basename "$CASE")" "$CASE/expected" plan_case
 done
-for g in guard_format guard_whole_disks guard_write guard_commands; do
+for g in guard_format guard_whole_disks guard_write guard_verify guard_commands; do
 	wanted "$g" || continue
 	run "$g" "$CASES/$g" "$g"
 done

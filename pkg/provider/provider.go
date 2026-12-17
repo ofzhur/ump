@@ -158,6 +158,9 @@ type (
 	// KeylessRescue says whether a machine's rescue system takes no
 	// SSH key, so that a caller can say so before enabling it.
 	KeylessRescue = iprov.KeylessRescue
+	// RescueRebooter says whether the provider reboots a machine into its
+	// rescue system as it arms it (RescueInfo.Reboots).
+	RescueRebooter = iprov.RescueRebooter
 	// Preflight warns of the provider's settings that stand in the way
 	// of a rescue system or an installation (a firewall at the
 	// provider).

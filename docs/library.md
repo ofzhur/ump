@@ -52,8 +52,8 @@ import (
   assertions: `Inventory`, `Describer`, `Renamer`, `ReverseDNS`,
   `Power`, `Rescue` and `HardwareReporter` (see
   [below](#capabilities)), and the optional `KeyRemover`, `Preflight`,
-  `KeylessRescue`, `DiskBooter` and `RescueHostKeyReporter` ([optional
-  interfaces](#optional-interfaces)).
+  `KeylessRescue`, `DiskBooter`, `RescueHostKeyReporter` and
+  `RescueRebooter` ([optional interfaces](#optional-interfaces)).
 - **Rescue host keys:** `RescueInfo.HostKeyFingerprints`,
   `CheckHostKey`, `HostKeyCallback` and `HostKeyAlgorithms`, which check
   the host key of a rescue system against the fingerprints its provider
@@ -92,7 +92,8 @@ import (
   survey, `Check` compares it with another look, and an installation
   with it (`Installation.Disks`) writes only while nothing would be lost
   but what it lists ([a decision about the
-  disks](#a-decision-about-the-disks)).
+  disks](#a-decision-about-the-disks)). One of its ways replaces the old
+  system alone and [keeps the data](#keeping-the-data).
 
 What the CLI does around the providers, the profiles and the
 installation is not in the library: the configuration file and its
@@ -201,6 +202,7 @@ assertion finds it as well:
 | `KeylessRescue` | `RescueTakesNoKey`: the machine's rescue system takes no SSH key, its password goes by mail, so say so before `EnableRescue` | `ovh` (a VPS) |
 | `DiskBooter` | `BootFromDisk`: the provider boots the machine with its own kernel unless told otherwise; this switches it to its disks, which takes a reboot through the provider (`Power.Reboot`), not one from inside the machine | `linode` |
 | `RescueHostKeyReporter` | `ReportsRescueHostKeys`: the provider reports the host keys of the machine's rescue system when it arms it (`RescueInfo.HostKeyFingerprints`), so a program knows before the arm whether it will have them to check against | `hetzner-robot` |
+| `RescueRebooter` | `RescueReboots`: the provider reboots the machine into its rescue system as it arms it (`RescueInfo.Reboots`), so a program that has to shut the running system down does so before the arm | `ovh` (Public Cloud instances), `linode` |
 
 ### Actions the provider accepted
 
@@ -724,7 +726,8 @@ err = install.Run(ctx, in, &cp)
   matches `ErrLookAtServer` says that the step cannot go on by itself
   and that running it again would repeat a side effect that may have
   happened (an arm that may have gone out, a server that still runs, or
-  runs again, the system it ran before after the reset). A program that
+  runs again, the system it ran before after the reset, or one that was
+  shut down for a reset that may not have gone out). A program that
   resumes by itself stops there and asks a person to look at the server;
   once they have, `Restart` starts the step over. After any other error
   the checkpoint is one `Run` resumes from, once the cause is gone.
@@ -750,7 +753,9 @@ err = install.Run(ctx, in, &cp)
   installer (zero: to its end). After a short wait, an
   `ErrLookAtServer` of `enter-provider-rescue` that says the old system
   still answers is a verdict only once the program's own bound has
-  passed; before that, the program calls again.
+  passed; before that, the program calls again. `Waits.Shutdown` is no
+  such wait: leave it at its 5 minutes. A system that is not down by then
+  is `ErrRefused` ([keeping the data](#keeping-the-data)).
 - **It picks UMP's rescue system.** Images with the runner
   (`install-run` in the image's `features`) run the installer detached
   from the SSH session, so a program that restarts reattaches to it.
@@ -762,10 +767,12 @@ err = install.Run(ctx, in, &cp)
 - **It forwards what it wraps.** A program that wraps the provider (to
   bound its requests per account, say) forwards the interfaces the
   installation looks for with type assertions: `Rescue`, `Power`,
-  `DiskBooter`, `KeylessRescue`, `Preflight`, `KeyRemover` and
-  `RescueHostKeyReporter`. A wrapper that hides one changes the way:
-  without `RescueHostKeyReporter`, `Start` asks for a `RescueHostKey`
-  for Hetzner Robot too.
+  `DiskBooter`, `KeylessRescue`, `Preflight`, `KeyRemover`,
+  `RescueHostKeyReporter` and `RescueRebooter`. A wrapper that hides one
+  changes the way: without `RescueHostKeyReporter`, `Start` asks for a
+  `RescueHostKey` for Hetzner Robot too; without `RescueRebooter`, an
+  installation that [keeps the data](#keeping-the-data) cuts the running
+  system of an OVHcloud instance off, and stops there.
 - **It removes the keys it does not want kept.** The provider's rescue
   system is armed with the public halves of `Signers` first, which the
   installation gets in with (a provider that takes one key, as
@@ -784,10 +791,10 @@ stops at the first that fails, the checkpoint saying where.
 
 | Step | Function | What it does | Resumed after its record |
 |---|---|---|---|
-| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; a reset that may have gone out is not sent again |
+| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, shuts the running system down where its [data is kept](#keeping-the-data), resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; where a shutdown may have gone out and a system still answers, the step starts over; a server that an earlier call shut down is looked at again before the reset; a reset that may have gone out is not sent again |
 | `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
 | `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) and its word, and pins its host key | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
-| `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision; writes nothing | looks again |
+| `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision, and with the way `keep` the installer's plan too; writes nothing | looks again |
 | `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; it is started again, with `wrote` set before, where the server has an ended run of another ID instead and no call read this one's log; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
 | `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
 | `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute) | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
@@ -856,7 +863,7 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   system](#the-providers-rescue-system-on-its-own)), and `started` says
   that its side effect may have happened: the record was made right
   before it. `phase` is where `enter-provider-rescue` stands (`arm`,
-  `reset`, `wait`).
+  `shutdown`, `reset`, `wait`).
 - `way` is `provider` or `direct`; `address` and `user` are where the
   server answers and who logs in there, `image_version` the version of
   UMP's rescue system.
@@ -868,9 +875,12 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   (`image`) is proved.
 - `rescue` is what the provider said when it armed its rescue system,
   and `armed` that this checkpoint's arm may have gone out and was not
-  seen disarmed (`LeaveRescue` disarms it); `disk_boot` says that the
-  reboot goes through the provider; `system` is what `Verify` read:
-  `name`, `root`, `admin` and the `facts` of `/etc/ump/install`.
+  seen disarmed (`LeaveRescue` disarms it); `halted` in it that the
+  running system took the command to shut down, and `down` that it is
+  down, so that the server runs nothing until it is reset; `disk_boot`
+  says that the reboot goes through the provider; `system` is what
+  `Verify` read: `name`, `root`, `admin` and the `facts` of
+  `/etc/ump/install`.
 - `run` is the installer's run: its `id` (a new one per start),
   `detached`, `offset` (how far its log was read, always at the end of
   a line), `ended`, and `record_unread` (it ended with 0, and its
@@ -892,8 +902,10 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   `boot_id` of UMP's rescue system, and the `targets`, 64 at most, each
   with its `path`, `use` (`system` or `erase`), `size`, and where it has
   them `serial`, `serial_kind` and `wwid`, and with the GUID that its new
-  partition table gets (`table`). It is dropped once the installer ended
-  with 0.
+  partition table gets (`table`). With the way `keep` it has no tables,
+  but the hash of the installer's `plan`, the old `root` as the installer
+  is told it, and the `places` that are formatted. It is dropped once the
+  installer ended with 0.
 - `recorded` is the installer's record of the new system: its
   `host_keys` (one per type) and the `facts` of `/etc/ump/install`,
   which `Verify`'s `system.facts` replace. A key in `recorded` is one
@@ -991,6 +1003,7 @@ if errors.As(err, &changed) {
   recorded. `DetachedOnly` and `RequireProvedImage` hold with a decision,
   whatever they are set to. Ways of a decision that this version does not
   know are `ErrNotCovered`.
+- **The way `keep`** replaces the old system and leaves the rest: [below](#keeping-the-data).
 - **Trying again after a failure.** An installation that goes on with its
   own checkpoint knows what it wrote to. One with a new checkpoint is told
   by `Half`: the program keeps `Checkpoint.Written()` of the record from
@@ -1013,9 +1026,126 @@ every step (`ErrCheckpoint`) and writes nothing, and so does this version
 where the `Installation` has no `Disks`. `Checkpoint.Validate` and
 `ParseCheckpoint` read the formats 1 and 2.
 
+### Keeping the data
+
+With a decision of the way `keep` the installation replaces the old
+system and leaves everything else on the disks: what `ump server
+reinstall --keep-data` does ([keeping the data](keep-data.md)). The old
+root is formatted, and a `/boot` of its own. Volume groups, arrays and
+every other partition and volume stay, and the new system mounts them
+where the old one's `/etc/fstab` has them. The new system is one of the
+Ubuntu and Debian images.
+
+```go
+d, plan := survey.Decide(disks.Wish{Way: disks.WayKeep})
+// show plan.Gone, plan.Stays and plan.Warnings, and ask
+in.Disks = d
+in.RunningUser = "admin"                // who may shut the running system down; root when empty
+in.Planned = func(text []byte) { /* keep the installer's plan */ }
+cp, err := install.Start(in)
+err = install.Run(ctx, in, &cp)
+```
+
+- **It is no backup.** What is on the old root is lost: `/etc`, `/root`,
+  home directories there, a database under `/var/lib`. The plan's
+  warnings name the known folders with data in them. With
+  `KeepWish.KeepRoot` the root is not formatted, and the old system's
+  files are in `/old-root-DATE` afterwards. Everything else stays on the
+  same disks, where a mistake or a broken disk still reaches it: have a
+  copy of what matters.
+- **The layout of the profile is not applied**, only its file system for
+  `/`.
+- **The running system is shut down before the reset** (the phase
+  `shutdown`), so that its file systems are unmounted. `RunningUser` logs
+  in on `RunningPort`, as root or with a `sudo` that asks no password, and
+  with the host key that was read before, where one could be read ([host
+  keys on the way](#host-keys-on-the-way)). The system is down when it took
+  the command (its exit status, or a port that refuses connections since)
+  and nothing answered after that for `Waits.Quiet`, 10 seconds. It has
+  `Waits.Shutdown` for that, 5 minutes. A server that is off needs no
+  shutdown. From there until the reset the server runs nothing: a program
+  that gives up then resets it, as after every step before the installer.
+- **A server that was not shut down is not reset.** Where its system lets
+  nobody in, or is not down after `Waits.Shutdown`, the step ends with
+  `ErrRefused`, and the rescue system is disarmed. The system may still go
+  down after that, as may one that went silent before anything said that
+  it took the command. Then nothing answers there, and every further call
+  is refused until somebody switches the server off or resets it. Where
+  there is no way to the server from here, nothing is known about it: the
+  step ends with `ErrWaited` and keeps its place.
+- **Another call looks again.** Between the shutdown and the reset of a
+  later call somebody may have started the old system. So that call looks
+  for `Waits.Down` whether the server is still down, and shuts down what
+  runs there. Where the provider's rescue system runs already, it goes on
+  without a reset. A server that starts and is silent for longer than that
+  looks like one that is down.
+- **A `Dial` of your own** is asked whether the server is down: a timeout
+  and "no route to host" are silence, and "connection refused" is a kernel
+  that runs. Any other error, and one that names another address (a jump
+  host's), says nothing about the server.
+- **At a provider that reboots the server as it arms its rescue system**
+  (`RescueRebooter`) the shutdown comes before the arm. Where the rescue
+  system is on already, the step switches it off first, which starts the
+  system on the disks. That one has `Waits.Shutdown` to come up, and is shut
+  down before the arm. Where an earlier attempt formatted the root already,
+  no system comes up that lets anybody in: the step ends with `ErrRefused`,
+  and says to switch the server off. Once somebody did, another call goes
+  on.
+- **Only through the provider's rescue system.** The jump from the
+  running system (`FromRunningSystem`) would end it without a shutdown,
+  and is `ErrNotCovered`.
+- **The storage needs one feature more**, `keep-plan`. `CheckStorage` asks
+  for it.
+- **`check-disks` has the installer plan first.** After the look and its
+  comparison the installer runs in UMP's rescue system with `--plan`, 3
+  minutes at most. It brings volume groups up to find the old system, and
+  writes nothing else. `Planned` gets its plan, JSON of 128 KiB at most,
+  which holds no secret. Then `Covers` compares it with the decision: what
+  the installer would format, where it would put a boot loader and what it
+  would mount. With a difference the installation ends with
+  `*DisksChanged`. An installer that makes no plan for this server ([what
+  is refused](keep-data.md#what-is-refused)) ends it with `ErrRefused`.
+- **`run-installer` confirms that plan** by its hash (`--confirm`). The
+  installer plans again, and ends with status 2 where its plan is another
+  one now (`ErrRefused`).
+- **Trying again after a failure.** Before it destroys anything, the
+  installer saves what it needs of the old system ([after a
+  failure](keep-data.md#after-a-failure)). The same installation, called
+  again, looks and plans again and goes on from there. One with a new
+  checkpoint is told by `Half`, as [above](#installing-with-a-decision).
+  Go on with the program's own checkpoint where it has one: a new one
+  resets the server.
+- **Where what the installer saved is gone** (the rescue system started
+  again while the root was being formatted) or damaged, the library cannot
+  go on. Each call ends with `*DisksChanged`: `the installer finds no old
+  system on ...`. `ump server reinstall --keep-data --root DEVICE` installs
+  onto the root then, [without the old system's other
+  volumes](keep-data.md#after-a-failure): they stay as they are.
+- **Afterwards** `Decision.After` compares a look at the new system with
+  the decision. `missing` is a volume that is not there, and
+  `not-mounted` one that is there and unchanged, but not mounted at its
+  place:
+
+  ```go
+  s, err := install.Survey(ctx, c, disks.Options{}) // c is logged in to the new system
+  for _, x := range d.After(s) {
+      log.Print(x.Text)
+  }
+  ```
+
+Files on what stays keep their numeric owners, which may be other
+accounts in the new system ([users and
+owners](keep-data.md#users-and-owners)).
+
 ### Host keys on the way
 
-Every login of the installation checks the server's host key:
+Every login of the installation but one checks the server's host key. The
+one is the login that shuts the running system down before the reset, where
+its [data is kept](#keeping-the-data). It holds the server to the key that
+it showed before the arm. Where none could be read then, and on port 22
+beside another `RunningPort`, it holds it to the one that it shows at that
+login. Nobody checked either. It sends no password, and nothing but the
+commands for the shutdown. The others:
 
 - **The provider's rescue system:** against the fingerprints the
   provider reported (`HostKeyCallback` of the [host keys](#host-keys)).
@@ -1163,7 +1293,9 @@ This version refuses, with an error that matches `ErrNotCovered`:
   part;
 - FreeBSD, which installs in two steps through the UMP FreeBSD rescue
   system the first step writes to the disks;
-- keep-data (`KeepData`, or a layout named `keep-data`);
+- keeping the data without a decision (`KeepData`, or a layout named
+  `keep-data`), and [with one](#keeping-the-data) from the running system,
+  or with NixOS, Arch Linux or CachyOS as the new system;
 - unattended installations, which a machine runs by itself at its next
   boot (`Unattended`);
 - a server whose way in is the provider's stock installation, which
@@ -1174,8 +1306,9 @@ This version refuses, with an error that matches `ErrNotCovered`:
 - a network boot of UMP's rescue system (PXE);
 - a machine behind a jump host, unless `Dial` reaches it.
 
-`ump server reinstall` does all of these but Talos. `Start` refuses them
-before anything is done, as it refuses a provider with no rescue system
+`ump server reinstall` does all of these but Talos, and it puts NixOS,
+Arch Linux and CachyOS into no existing partitions either. `Start` refuses
+them before anything is done, as it refuses a provider with no rescue system
 or no reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
 neither, and goes from a running system that lets the installation in.
 The installer's dry run, an
@@ -1376,7 +1509,10 @@ s, err := disks.Parse(marker, output)
   stands before an `@`), and the containers in `/etc/crypttab` with the
   paths of their key files and headers. Mount options that the script
   does not know are replaced. The sources and the paths of keys are only
-  in the output, not in the `Survey`: do not log the output.
+  in the output, not in the `Survey`: do not log the output. Of the
+  sources a `Survey` has only the names that stand for no single device of
+  the server (`SystemMount.Names`, and `System.ScratchNames` from the
+  crypttab).
 - **`Options`:** `Rescue` says that the server runs a rescue system
   which the program started itself. Only then are arrays started and
   volumes activated, read-only, and file systems mounted, read-only
@@ -1509,7 +1645,15 @@ differences := d.Check(later, nil) // none: nothing is lost but what d lists
   the volumes that are erased too. The way `disks` has a use for each
   disk of the survey: `system`, `erase` (erased, and not used) or
   `leave`. A disk without one is a problem, and nobody means all disks by
-  forgetting one.
+  forgetting one. The way `keep` replaces the old system alone
+  (`Wish.Keep`): `Root` picks the old root where the survey shows several
+  old systems, `KeepRoot` keeps its files, and `Format` names further
+  volumes of its fstab to format.
+- **`DecideFor`** takes besides what system is to be installed (`Needs`):
+  one that cannot be put into existing partitions is a problem then
+  (`Needs.NoKeep`). Where `Needs.Unpacked` says how large the system is
+  unpacked (`unpacked_mb` of the image's manifest), a root with little
+  room for it is a warning.
 - **`Plan`** says it in words: the disks, what is `Gone`, what `Stays`,
   the `Warnings` and the `Problems`, each with the field of the wish and
   the key of the disk. Not possible are: a volume group, an array or
@@ -1523,7 +1667,9 @@ differences := d.Check(later, nil) // none: nothing is lost but what d lists
 - **What lies on a disk that nobody can tell**, in a file or on a physical
   volume that was not found, is listed as gone, and its text says that it
   is lost if its disk is erased. Where a disk stays there is a warning too
-  (`WarnDisk`). `Loses` is true then, and a new one is a difference.
+  (`WarnDisk`). `Loses` is true then, and a new one is a difference. The
+  same holds with the way `keep`, where such a file may lie on the old
+  root: it is lost if that is replaced.
 - **`Decision`** lists the disks that may be written to (`Write`), and
   the things that go and stay, with all their identities. All of it comes
   from the survey. It does not depend on the system that is to be
@@ -1561,7 +1707,25 @@ differences := d.Check(later, nil) // none: nothing is lost but what d lists
   stay and is not there, or `unread`, when the look cannot be compared.
   What lay in something that is closed now, such as a volume in a locked
   container, is not missing while the container is there. One whose header
-  is on another disk is there while both are.
+  is on another disk is there while both are. With the way `keep` it is
+  also what the new system does not mount at its place (`not-mounted`).
+- **The way `keep`** lists as gone what is formatted, and as staying
+  everything else of which it is known where it lies, also what the old
+  system did not mount. `Decision.Keep`
+  has the old root, what else is formatted, and the places where the rest
+  is expected (`Mounts`): `At` in the new system, `Was` in the old one
+  where that is another (`/var` is found at `/var.old`), and `Needs`
+  (`unlock`) where somebody has to open it first. The disks in `Write` have
+  the use `system` here too, and none of them is erased: only what is in
+  `Gone` is formatted, and some disks get nothing but a boot loader
+  (`PlanDisk.Text` says which). The way is not possible where
+  no old system was found or several were, where a group of the root or of
+  a kept volume lacks a disk, and for what the installer [does not
+  replace](keep-data.md#what-is-refused) as far as a look can tell.
+  `ParseKeepPlan` reads the installer's plan, and `Covers` compares it
+  with the decision, from a look of the same boot. What it does not know
+  in the plan is a difference (`plan`). `Replaced` says how the installer
+  is told the old root.
 
 `Thing.Inactive` says that a volume or an array is not active: nobody
 could look into it. Everything inside a closed container or an inactive
@@ -1635,13 +1799,25 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   disks between two looks with `SetDisks`, and takes one out with
   `LoseDisk`. A description that a look could not say again is refused,
   such as snapshots, caches and things that need others elsewhere.
-  `Options.OldInstaller` is an installer that does not know `--checked`,
-  whatever the storage says; `Options.OldSystemStarts` starts the old
-  system after an installation.
+  `Options.OldInstaller` is an installer that does not know `--checked`
+  and `--keep-data`, whatever the storage says; `Options.OldSystemStarts`
+  starts the old system after an installation.
+- **Keeping the data:** with an old system in the description the
+  installer makes its plan for `--keep-data` from it, and does what the
+  plan says when it is confirmed. `LVMSurvey` is such a server: Debian 12
+  on LVM, and a volume group `data` on two more disks. `Options.Plan`
+  changes a plan before it is written, to plan what nobody decided. A
+  shutdown of the running system takes `Options.ShutdownTime`
+  (`SystemStopping`, then `SystemHalted`), and is the effect `shutdown`. A
+  server that is halted or off answers nothing, and a connection to it
+  runs out of time. `Provider.RescueReboots` is true where the machine
+  reboots as it is armed (`Provider.ArmReboots`). The rescue system is on
+  there until `DisableRescue`, which resets the machine too. Subvolumes and
+  locked containers are not played.
 - **What a test reads:** the side effects in order (`Effects`: arm,
-  disarm, reset, power-on, power-off, entry, install, reboot, wipe), the
-  specification the installer got (`Spec`), and each system's host keys
-  (`HostKeys`). `Record` hands the machine the program's last record of
+  disarm, shutdown, reset, power-on, power-off, entry, install, reboot,
+  wipe), the specification the installer got (`Spec`), and each system's
+  host keys (`HostKeys`). `Record` hands the machine the program's last record of
   the checkpoint; from then on, a side effect that comes without its
   record ahead of it is listed in `Problems` (a wipe needs
   `wipe.started` at `in-rescue`).
@@ -1688,6 +1864,10 @@ use it as well.
   `ErrFailed` (signatures left on the disks it names, another exit
   status, or output it cannot read), `ErrConnectionLost` (call again),
   `ErrCheckpoint`, and `ErrAuth` from its login (nothing changed).
+  `enter-provider-rescue` ends with `ErrRefused` where a server whose data
+  is kept was not shut down: it was not reset, except where the provider
+  rebooted it as it armed its rescue system and does not implement
+  `RescueRebooter` (the error says so).
   With a [decision about the disks](#installing-with-a-decision) there
   are three more: **`ErrChanged`** (beside `ErrRefused`; `*DisksChanged`
   says what is different; that call wrote nothing, but an earlier run may
@@ -1719,6 +1899,27 @@ changes it says so in its release notes, and reads the formats before it
 or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
+
+New after v0.11.1. Nothing that was there changed its name.
+
+[Keeping the data](#keeping-the-data). In `pkg/disks`: `WayKeep`, `Keep`,
+`KeepWish`, `Mount`, `NeedsUnlock`, `Decision.Keep`, `Wish.Keep`,
+`Item.At`, `Written.Places`, `Needs` and `Survey.DecideFor`,
+`Decision.Covers` with `KeepPlan` and `ParseKeepPlan`,
+`Decision.Replaced`, the differences `DiffPlan` and `DiffNotMounted`, and
+of a `System` its `Subvol`, its `Mounts` (`SystemMount`), `Scratch` and
+`ScratchNames`. In `pkg/install`: `Installation.Planned` and
+`RunningUser`, `Waits.Shutdown` and `Waits.Quiet`, `PhaseShutdown`,
+`Rescue.Halted` and `Rescue.Down`, and `Plan`, `Root` and `Places` of
+`CheckedDisks`. In `pkg/provider`: `RescueRebooter`. In
+`pkg/install/installtest`: `LVMSurvey`, `Options.Plan`,
+`Options.ShutdownTime`, `SystemStopping`, `SystemHalted` and
+`Provider.RescueReboots`; a machine that is off lets connections run out
+of time, where v0.11.1 refused them, and with `Provider.ArmReboots` the
+rescue system is on until `DisableRescue`, which resets the machine, where
+v0.11.1 had it used up by the boot. It needs a storage whose `install.sh`
+has the feature `keep-plan` as well. A version that does not know the phase
+`shutdown` refuses such a checkpoint (`ErrCheckpoint`), and changes nothing.
 
 New in v0.11.1. Nothing that was there changed its name.
 

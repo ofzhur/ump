@@ -802,8 +802,8 @@ sizes() {
 		}'
 }
 
-# system NAME ROOT: the system whose root is mounted at ROOT, from the
-# device NAME
+# system NAME ROOT [SUBVOLUME]: the system whose root is mounted at ROOT,
+# from the device NAME
 system() {
 	release='' host=''
 	file "$2" /usr/lib/os-release && release=$I
@@ -818,6 +818,7 @@ system() {
 		}')
 	if [ -z "$2" ]; then host=$(uname -n); else file "$2" /etc/hostname && host=$(lim 10 dd if="$I" bs=4096 count=1 | head -n 1); fi
 	add host "$host"
+	[ -z "$3" ] || add sub "$3"
 	printf 'system\t%s%s\n' "$1" "$F"
 	table=
 	if file "$2" /etc/fstab; then
@@ -881,7 +882,7 @@ found_systems() {
 		for r in "$top" '' /@ /root /@rootfs; do
 			[ -z "$r" ] || [ "$t" = btrfs ] || break
 			is_system "$w$r" || continue
-			system "$n" "$w$r"
+			system "$n" "$w$r" "$r"
 			root_type=$t p=
 			[ "$t" != btrfs ] || for x in $(subvolumes "$u" "$w"); do
 				[ -n "$p" ] || { p=$x; continue; }

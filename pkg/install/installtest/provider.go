@@ -37,8 +37,8 @@ const (
 )
 
 // Provider is the provider of a Machine: provider.Provider,
-// provider.Rescue, provider.Power, provider.KeyRemover and
-// provider.RescueHostKeyReporter. Its account keeps the keys an arm
+// provider.Rescue, provider.Power, provider.KeyRemover,
+// provider.RescueHostKeyReporter and provider.RescueRebooter. Its account keeps the keys an arm
 // registers, until RemoveKey. Set its fields before it is used.
 type Provider struct {
 	// Machine is the server.
@@ -46,10 +46,14 @@ type Provider struct {
 	// Report is how an arm reports the rescue system's host keys.
 	Report Report
 	// ArmReboots: the arm reboots the server into the rescue system
-	// itself (RescueInfo.Reboots), as OVHcloud's instances do.
+	// itself (RescueInfo.Reboots), as OVHcloud's instances do. The rescue
+	// system is a mode of the server then: RescueEnabled says that it is on,
+	// also once the server runs it, until DisableRescue, which resets the
+	// server too.
 	ArmReboots bool
 
 	mu      sync.Mutex
+	on      bool // the mode of ArmReboots
 	fail    map[string][]error
 	account map[string]bool
 	calls   []string
@@ -130,10 +134,27 @@ func (p *Provider) ReportsRescueHostKeys(provider.Machine) bool {
 	return p.Report != ReportNothing
 }
 
-// RescueEnabled says whether the rescue system is armed.
+// RescueReboots says whether an arm reboots the server: with ArmReboots.
+func (p *Provider) RescueReboots(provider.Machine) bool { return p.ArmReboots }
+
+// setMode sets the mode of ArmReboots and says whether it was on.
+func (p *Provider) setMode(on bool) (was bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	was, p.on = p.on, on
+	return was
+}
+
+// RescueEnabled says whether the rescue system is armed, or with ArmReboots
+// on.
 func (p *Provider) RescueEnabled(ctx context.Context, m provider.Machine) (bool, error) {
 	if err := p.call(ctx, "RescueEnabled"); err != nil && !errors.Is(err, provider.ErrActionAccepted) {
 		return false, err
+	}
+	if p.ArmReboots {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.on, nil
 	}
 	return p.Machine.Armed(), nil
 }
@@ -200,18 +221,23 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 		info.HostKeyFingerprints = []provider.HostKeyFingerprint{{Type: ssh.KeyAlgoED25519, Bits: 256, Fingerprint: "not-a-fingerprint"}}
 	}
 	if p.ArmReboots {
+		p.setMode(true)
 		p.Machine.Reset()
 	}
 	return info, err
 }
 
-// DisableRescue disarms the rescue system.
+// DisableRescue disarms the rescue system. With ArmReboots it resets a
+// server whose rescue system is on.
 func (p *Provider) DisableRescue(ctx context.Context, m provider.Machine) error {
 	err := p.call(ctx, "DisableRescue")
 	if err != nil && !errors.Is(err, provider.ErrActionAccepted) {
 		return err
 	}
 	p.Machine.Disarm()
+	if p.setMode(false) {
+		p.Machine.Reset()
+	}
 	return err
 }
 
@@ -279,4 +305,5 @@ var (
 	_ provider.Power                 = (*Provider)(nil)
 	_ provider.KeyRemover            = (*Provider)(nil)
 	_ provider.RescueHostKeyReporter = (*Provider)(nil)
+	_ provider.RescueRebooter        = (*Provider)(nil)
 )

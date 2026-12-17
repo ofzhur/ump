@@ -1,0 +1,6 @@
+refused: --format /srv/dav: not a volume of this machine (https://…@files.example.net/dav, davfs)
+--- the plan (--plan)
+{
+  "version": 1,
+  "refused": "--format /srv/dav: not a volume of this machine (https://…@files.example.net/dav, davfs)"
+}

@@ -80,6 +80,18 @@ type System struct {
 	Root string `json:"root,omitempty"`
 	// Running says that it is the system that answered.
 	Running bool `json:"running"`
+	// Subvol is the subvolume that its root is, on a btrfs, without a slash
+	// before it; empty when it is the whole file system.
+	Subvol string `json:"subvol,omitempty"`
+	// Mounts are the lines of its fstab that name a device.
+	Mounts []SystemMount `json:"mounts,omitempty"`
+	// Scratch are the keys of the things that it makes anew at each start,
+	// with a random key: encrypted swap and /tmp.
+	Scratch []string `json:"scratch,omitempty"`
+	// ScratchNames are the names of others of that sort, for which the look
+	// could not tell what they stand for: the names that the system's own
+	// kernel gives to disks say nothing in another system.
+	ScratchNames []string `json:"scratch_names,omitempty"`
 }
 
 // Identity is one of the names by which a disk or a thing is known again.

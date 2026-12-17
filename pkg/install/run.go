@@ -40,6 +40,13 @@ import (
 // looks at the disks as CheckDisks does, and fails as it does
 // (DisksChanged).
 //
+// With a decision of the way keep the installer formats what its plan says
+// and leaves the rest alone. It is started with the hash of the plan that
+// CheckDisks compared (--confirm), and plans again: where its plan is
+// another one by then, it ends with status 2 (ErrRefused). After a failure
+// while it wrote, calling again looks and plans again, and the installer
+// goes on from what it saved of the old system.
+//
 // Where UMP's rescue system has the runner (ump-install-run), the
 // installer runs detached from the SSH session: the checkpoint records
 // the run (Checkpoint.Run) before its start, and the step follows its
@@ -139,7 +146,7 @@ type runner struct {
 // checkpoint's disks where there is a decision about them. It is called
 // right before the record of a start.
 func (r *runner) specify() error {
-	if r.cp.Disks != nil {
+	if r.cp.Disks != nil && r.cp.Disks.Plan == "" {
 		r.cp.Disks.fill(r.spec)
 	}
 	var err error
@@ -149,11 +156,20 @@ func (r *runner) specify() error {
 
 // lookAgain looks at the disks again before the installer runs, and
 // records what it found, where CheckDisks's answer is no longer enough: an
-// installer ran since (ran), or the decision is another one.
+// installer ran since (ran), the decision is another one, or the installer
+// planned in another boot (--checked compares the boot by itself).
 func (r *runner) lookAgain(ctx context.Context, ran bool) error {
 	in, cp := r.in, r.cp
-	if in.Disks == nil || !ran && cp.Disks.Decision == in.Disks.Hash() {
+	if in.Disks == nil {
 		return nil
+	}
+	if !ran && cp.Disks.Decision == in.Disks.Hash() {
+		if cp.Disks.Plan == "" {
+			return nil
+		}
+		if same, err := r.sameBoot(ctx); same || err != nil {
+			return err
+		}
 	}
 	if err := in.checkDisks(ctx, r.c, cp, StepRunInstaller); err != nil {
 		return err
@@ -281,7 +297,10 @@ func (r *runner) refusal(reason string) error {
 // 2 where the disks were written all the same.
 func (r *runner) failure(status int, reason string) error {
 	half := ""
-	if status == 2 {
+	switch {
+	case r.cp.Disks != nil && r.cp.Disks.Plan != "":
+		half = "; the old system may be gone or moved aside, and what was to stay holds its data: calling again goes on from what the installer saved of the old system"
+	case status == 2:
 		half = "; the disks may be half-written"
 	}
 	return fmt.Errorf("%w: the installation on %s failed (exit status %d)%s%s; the server stays in UMP's rescue system", ErrFailed, r.in.Machine.Name, status, reason, half)
@@ -389,11 +408,7 @@ func (r *runner) start(ctx context.Context) error {
 	// a new run's log is read from its start
 	run.Offset = 0
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	var args []string
-	if cp.Disks != nil {
-		args = []string{"--checked"}
-	}
-	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, args))
+	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, in.installerArgs(cp.Disks)))
 	cancel()
 	if err != nil {
 		// the start may have gone out: calling again asks the runner

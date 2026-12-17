@@ -26,7 +26,9 @@ As of December 2026, ump does what the [README](../README.md) and the
   reinstall` says it in its question. Programs can keep what a person
   decided may be lost, and the installation compares it with the disks
   right before the first write
-  ([decisions](library.md#a-decision-about-the-disks)); `ump server
+  ([decisions](library.md#a-decision-about-the-disks)); with one that
+  keeps the data the old system alone is replaced, after it was shut
+  down ([keeping the data](library.md#keeping-the-data)). `ump server
   reinstall` does not ask for such a decision yet.
 - **Network boot:** machines without a provider, your own or on an
   ISP's private network, in `pxe.yaml` (`ump config pxe`), booted into
@@ -143,7 +145,7 @@ As of December 2026, ump does what the [README](../README.md) and the
 ## Next
 
 - **The installation library, the rest.** FreeBSD's two steps,
-  keep-data, Linode's rescue system (set up through the Lish console
+  Linode's rescue system (set up through the Lish console
   with a key file) and the providers' stock installations through the
   library ([not covered yet](library.md#not-covered-yet)).
 - **PXE serving, the rest.** Power control (Wake-on-LAN, then Redfish

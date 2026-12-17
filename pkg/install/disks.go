@@ -65,6 +65,15 @@ type CheckedDisks struct {
 	// Targets are the disks of the new system in the order in which the
 	// installer takes them, then those that are erased and not used.
 	Targets []CheckedDisk `json:"targets"`
+	// Plan is, with a decision of the way keep, the hash of the installer's
+	// plan that the decision covers: 64 hexadecimal digits, which
+	// RunInstaller confirms. Root is the old root as that plan was asked
+	// for, and Places are the identities of what it formats
+	// (disks.Written.Places). The Targets have no Table then, since no
+	// partition table is written.
+	Plan   string           `json:"plan,omitempty"`
+	Root   string           `json:"root,omitempty"`
+	Places []disks.Identity `json:"places,omitempty"`
 }
 
 // CheckedDisk is a disk that the installer may write to, with what it
@@ -104,6 +113,8 @@ var (
 	// id.
 	diskPath = regexp.MustCompile(`^/dev/[A-Za-z0-9]{1,32}$`)
 	guidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// planForm is that of the hash of the installer's plan.
+	planForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // maxCheckedDisks is the most disks of a decision (a survey lists no more).
@@ -124,7 +135,9 @@ func (c *CheckedDisks) validate() error {
 			return fmt.Errorf("disk %s: size %d", d.Path, d.Size)
 		case !text(d.Serial) || !text(d.SerialKind) || !text(d.WWID):
 			return fmt.Errorf("disk %s: its serial number or WWID is no text", d.Path)
-		case (d.Use == disks.UseSystem || d.Table != "") && !guidForm.MatchString(d.Table):
+		case c.Plan != "" && (d.Use != disks.UseSystem || d.Table != ""):
+			return fmt.Errorf("disk %s: erased, or a new partition table, with a plan that keeps the data", d.Path)
+		case c.Plan == "" && (d.Use == disks.UseSystem || d.Table != "") && !guidForm.MatchString(d.Table):
 			return fmt.Errorf("disk %s: no GUID of a partition table", d.Path)
 		}
 		seen[d.Path] = true
@@ -135,6 +148,16 @@ func (c *CheckedDisks) validate() error {
 	switch {
 	case !text(c.Decision):
 		return errors.New("no hash of a decision")
+	case c.Plan != "" && !planForm.MatchString(c.Plan):
+		return errors.New("no hash of a plan")
+	case (c.Plan != "") != (c.Root != "") || !text(c.Root):
+		return errors.New("a plan and an old root belong together")
+	case c.Plan == "" && len(c.Places) > 0:
+		return errors.New("places to format without a plan")
+	case slices.ContainsFunc(c.Places, func(i disks.Identity) bool {
+		return i.Kind == "" || i.Value == "" || !text(i.Kind) || !text(i.Value)
+	}):
+		return errors.New("a place to format without an identity")
 	case !guidForm.MatchString(c.BootID):
 		return errors.New("no id of a boot")
 	case system == 0:
@@ -155,7 +178,7 @@ func (cp *Checkpoint) Written() *disks.Written {
 	if cp.Disks == nil {
 		return nil
 	}
-	w := &disks.Written{Disks: []disks.DiskRef{}, Tables: []string{}}
+	w := &disks.Written{Disks: []disks.DiskRef{}, Tables: []string{}, Places: slices.Clone(cp.Disks.Places)}
 	for _, d := range cp.Disks.Targets {
 		kind := d.SerialKind
 		if kind == "" {
@@ -179,11 +202,14 @@ func (in *Installation) checkDecision() error {
 		return nil
 	case len(in.Spec.Disks) > 0:
 		return errors.New("install: the specification names disks (Spec.Disks), and so does the decision (Disks): leave those of the specification out")
-	case d.Way != disks.WayErase && d.Way != disks.WayDisks:
-		return fmt.Errorf("%w: a decision of the way %q; this version erases everything (%s), or disk by disk (%s)", ErrNotCovered, clip(d.Way, maxField), disks.WayErase, disks.WayDisks)
+	case d.Way != disks.WayErase && d.Way != disks.WayDisks && d.Way != disks.WayKeep:
+		return fmt.Errorf("%w: a decision of the way %q; this version erases everything (%s), or disk by disk (%s), or replaces the old system alone (%s)", ErrNotCovered, clip(d.Way, maxField), disks.WayErase, disks.WayDisks, disks.WayKeep)
 	}
 	if err := d.Validate(); err != nil {
 		return fmt.Errorf("install: %w", err)
+	}
+	if in.keeps() {
+		return in.checkKeep()
 	}
 	return nil
 }
@@ -209,7 +235,15 @@ func holds(field string, set bool) string {
 // would be lost but what the decision lists, the checkpoint keeps which
 // disks the installer may write to (Checkpoint.Disks); else the step fails
 // with DisksChanged, and the server stays in UMP's rescue system.
-// Installation.Surveyed gets the look either way. Next: RunInstaller.
+// Installation.Surveyed gets the look either way.
+//
+// With a decision of the way keep the installer is fetched then, and makes
+// its plan, which takes 3 minutes at most and writes nothing to a disk; it
+// brings arrays and volume groups up, so a server with closed ones is looked
+// at once more. Installation.Planned gets the plan. The step fails with
+// DisksChanged where the plan has anything that the decision does not say,
+// and with ErrRefused where the installer makes none; else the checkpoint
+// keeps the plan's hash (CheckedDisks.Plan). Next: RunInstaller.
 func CheckDisks(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepCheckDisks
 	if err := in.begin(cp, step); err != nil {
@@ -239,26 +273,18 @@ func CheckDisks(ctx context.Context, in *Installation, cp *Checkpoint) error {
 func (in *Installation) checkDisks(ctx context.Context, c *Client, cp *Checkpoint, step Step) error {
 	name := in.Machine.Name
 	in.say(step, "Looking at the disks of %s: nothing is written.", name)
-	s, err := Survey(ctx, c, disks.Options{Rescue: true})
-	if err != nil {
-		return fmt.Errorf("what is on the disks of %s could not be compared with what was decided: %w", name, err)
-	}
-	if in.Surveyed != nil {
-		in.Surveyed(s)
-	}
 	half := in.half(cp)
-	differences := in.Disks.Check(s, half)
-	var targets *disks.Targets
-	if len(differences) == 0 {
-		targets, differences = in.Disks.Targets(s, half)
-	}
-	if len(differences) > 0 {
-		return &DisksChanged{Server: name, Differences: differences, Survey: s}
+	s, targets, err := in.compareDisks(ctx, c, half)
+	if err != nil {
+		return err
 	}
 	if !guidForm.MatchString(s.Boot) {
 		return fmt.Errorf("UMP's rescue system on %s does not say which boot it is", cp.Address)
 	}
 	out := &CheckedDisks{Decision: in.Disks.Hash(), BootID: s.Boot}
+	if in.keeps() {
+		return in.checkPlan(ctx, c, cp, step, out, s, targets, half)
+	}
 	var system, erased []string
 	tables := earlierTables(s, half)
 	for _, t := range targets.System {
@@ -278,6 +304,67 @@ func (in *Installation) checkDisks(ctx context.Context, c *Client, cp *Checkpoin
 		also = "; erased and not used: " + strings.Join(erased, ", ")
 	}
 	in.say(step, "The disks of %s are as they were decided about: %s goes on %s%s.", name, in.Spec.OS, strings.Join(system, ", "), also)
+	return nil
+}
+
+// compareDisks looks at the disks and compares them with the decision:
+// what it saw, and the disks to write to.
+func (in *Installation) compareDisks(ctx context.Context, c *Client, half *disks.Written) (*disks.Survey, *disks.Targets, error) {
+	name := in.Machine.Name
+	s, err := Survey(ctx, c, disks.Options{Rescue: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("what is on the disks of %s could not be compared with what was decided: %w", name, err)
+	}
+	if in.Surveyed != nil {
+		in.Surveyed(s)
+	}
+	differences := in.Disks.Check(s, half)
+	var targets *disks.Targets
+	if len(differences) == 0 {
+		targets, differences = in.Disks.Targets(s, half)
+	}
+	if len(differences) > 0 {
+		return nil, nil, &DisksChanged{Server: name, Differences: differences, Survey: s}
+	}
+	return s, targets, nil
+}
+
+// checkPlan is checkDisks from the look on, for the way keep: the
+// installer's plan is compared with the decision as well.
+func (in *Installation) checkPlan(ctx context.Context, c *Client, cp *Checkpoint, step Step, out *CheckedDisks, s *disks.Survey, targets *disks.Targets, half *disks.Written) error {
+	name := in.Machine.Name
+	old, ok := in.Disks.Replaced(s, half)
+	if !ok {
+		return fmt.Errorf("the old root of %s was not found", name)
+	}
+	plan, err := in.plan(ctx, c, step, old.Root)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(s.Things, func(t disks.Thing) bool { return t.Inactive }) {
+		// what is in them could not be seen before the installer brought
+		// them up
+		if s, targets, err = in.compareDisks(ctx, c, half); err != nil {
+			return err
+		}
+		if s.Boot != out.BootID {
+			return fmt.Errorf("UMP's rescue system on %s started again while its disks were looked at", cp.Address)
+		}
+	}
+	if differences := in.Disks.Covers(s, plan); len(differences) > 0 {
+		return &DisksChanged{Server: name, Differences: differences, Survey: s}
+	}
+	now, ok := in.Disks.Replaced(s, half)
+	if !ok {
+		return fmt.Errorf("the old root of %s was not found", name)
+	}
+	out.Plan, out.Root, out.Places = plan.Hash, old.Root, now.Places
+	for _, t := range targets.System {
+		out.Targets = append(out.Targets, checkedDisk(t, disks.UseSystem))
+	}
+	cp.Disks = out
+	fitDisks(cp)
+	in.say(step, "The installer's plan for %s is what was decided: it %s, and the rest stays (plan %s).", name, formats(in.Disks), plan.Hash[:12])
 	return nil
 }
 
@@ -334,6 +421,7 @@ func (in *Installation) half(cp *Checkpoint) *disks.Written {
 			}
 		}
 		out.Tables = append(out.Tables, w.Tables...)
+		out.Places = append(out.Places, w.Places...)
 	}
 	if len(out.Disks) == 0 {
 		return nil

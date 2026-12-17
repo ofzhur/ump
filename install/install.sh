@@ -96,7 +96,7 @@
 #
 # What this installer can do, for a program that reads the storage: the
 # same words are in capabilities.json beside it (see README.md).
-# Features: exact-disks writing-begins checked
+# Features: exact-disks writing-begins checked keep-plan
 set -Eeuo pipefail
 # the new system's files as a root shell over SSH makes them, whatever
 # umask the caller has (a PXE machine's runner has 077: /etc/ump would
@@ -859,7 +859,18 @@ def opt($k): (opts | map(select(. == $k or startswith($k + "="))) | .[0]) as $o
 	| if $o == null then null elif $o == $k then "" else $o[($k | length) + 1:] end;
 def with_opt($o): if (opts | index($o)) != null then . else (opts + [$o] | join(",")) end;
 def without_opt($k): opts | map(select((. == $k or startswith($k + "=")) | not)) | join(",") | if . == "" then "defaults" else . end;
-def masked: gsub("(?<k>(^|,)(password|passwd|pass|pw)=)[^,]*"; "\(.k)***");
+# What the plan says of the old tables, which others read: never who logs in to a source, nor an option
+# or a key that is not known to be harmless (a password is in any of them). The survey (survey.sh,
+# mount_table) leaves out the same, and a few words more that only this plan looks at; the new tables are
+# written from what is under private
+def shown_spec: if test("^(/dev/|(PART)?(UUID|LABEL)=)") or (contains("@") | not) then .
+	else (if test("^([0-9A-Za-z+.#-]+:)?//") then capture("^(?<head>([0-9A-Za-z+.#-]+:)?//)").head else "" end) + "\u2026@" + (split("@") | last) end;
+def shown_opts: split(",") | map(if test("^(defaults|rw|ro|noatime|nodiratime|relatime|strictatime|lazytime|nodev|nosuid|noexec|auto|noauto|user|nouser|nofail|_netdev|discard|ssd|inode64|usrquota|grpquota|prjquota|pquota|bind|rbind|loop|sw)$")
+	or test("^(errors|data|subvol|subvolid|compress|compress-force|space_cache|uid|gid|umask|fmask|dmask|mode|size|logbufs|logbsize)=") or startswith("x-systemd.") then . else "\u2026" end) | join(",");
+def shown_crypt_opts: split(",") | map(if . == "" or test("^(luks|plain|tcrypt|bitlk|swap|tmp|discard|nofail|noauto|noearly|_netdev|read-only|readonly|initramfs|verify|headless|same-cpu-crypt|submit-from-crypt-cpus|no-read-workqueue|no-write-workqueue)$")
+	or test("^(cipher|size|hash|offset|skip|sector-size|keyfile-size|keyfile-offset|key-slot|header|tmp|timeout|tries)=") or startswith("x-systemd.") then . else "\u2026" end) | join(",");
+# (the third field of a crypttab may be the word that a keyscript gets)
+def shown_key: if . == "none" or . == "-" or startswith("/") then . else "\u2026" end;
 def size: if . >= 10240 then "\(. / 1024 | floor)G" elif . >= 1024 then "\(. * 10 / 1024 | floor | . / 10)G" else "\(.)M" end;
 # the file systems of the kernel itself and of the network, which have no device here; those of a device the new system mounts for certain
 def pseudo: . as $t | ["tmpfs", "ramfs", "proc", "sysfs", "devpts", "devtmpfs", "debugfs", "tracefs", "securityfs", "configfs", "hugetlbfs", "mqueue", "binfmt_misc", "cgroup", "cgroup2", "efivarfs", "bpf", "fusectl", "pstore", "autofs", "rpc_pipefs", "nfsd"] | index($t) != null;
@@ -1085,7 +1096,7 @@ def plan:
 				note: ("encrypted: opened by the new system as " + $c.name + ", "
 					+ (if $c.key == "file" then "with the key file " + $c.keyfile
 					   elif $c.key == "device" then "with a key from " + $c.keyfile
-					   elif $c.key == "elsewhere" then "with the key file " + $c.keyfile + ", which is not on the old root (nofail)"
+					   elif $c.key == "elsewhere" then "with the key file " + ($c.keyfile | shown_key) + ", which is not on the old root (nofail)"
 					   elif $c.key == "wrong" then "with the key file " + $c.keyfile + ", which does not open it now (nofail)"
 					   else "with a passphrase (nofail)" end))} + (if $c.volatile != "" then {volatile: $c.volatile} else {} end)
 			  else $e + {device: null, action: "drop", note: ("its encrypted volume " + $c.name + " is dropped: " + $c.why)} end;
@@ -1167,7 +1178,7 @@ def plan:
 			  elif $h.action == "esp" then refuse("--format \($mp): the EFI system partition is never formatted (other systems' boot loaders may be on it)")
 			  elif $h.action == "unused" then refuse("--format \($mp): the new system does not use it; it stays as it is")
 			  elif $h.action == "drop" then refuse("--format \($mp): \($h.note)")
-			  elif $h.action == "text" then refuse("--format \($mp): not a volume of this machine (\($h.spec), \($h.type))")
+			  elif $h.action == "text" then refuse("--format \($mp): not a volume of this machine (\($h.spec | shown_spec), \($h.type))")
 			  elif $h.crypt != null or $h.device == null then refuse("--format \($mp): it is encrypted, and the installer opens no encrypted volume")
 			  elif $h.kn == true then refuse("--format \($mp): the old fstab names it by a kernel name (\($h.spec)), which may be another device here (\($h.device): \(what($h.device))): it is not formatted; name it by UUID= or LABEL= in the old /etc/fstab")
 			  elif samefs($h.device; $root.device) then refuse("--format \($mp): \($h.device) is the root's own file system\(if $subroot then ", of which \($mp) is a subvolume" else "" end): it cannot be formatted")
@@ -1206,7 +1217,7 @@ def plan:
 			fate(.spec) as $w
 			| if $w.on == "aside" then .spec_new = $w.path | .source = "aside"
 			  elif $w.on == "kept" then .
-			  else .action = "drop" | .note = "its file \(.spec) was \(if $w.on == "root" then "on the old root" else "on a volume that is formatted" end)" end
+			  else .action = "drop" | .note = "its file \(.spec | shown_spec) was \(if $w.on == "root" then "on the old root" else "on a volume that is formatted" end)" end
 		end)) as $E3
 	| ($C | map(select(.keep and .volatile != ""))) as $Cvol
 
@@ -1291,16 +1302,16 @@ def plan:
 			| {device: .device, filesystem: (if .device != null and (.crypt == null) then (dev(.device).fstype // .type) else .type end), mountpoint: (.to // .mountpoint)}
 			+ (if .device != null then {uuid: (dev(.device).uuid // "")} else {} end)
 			+ {note: (.note // "")}
-			+ (if .action == "text" then {spec: (.spec_new // .spec)} else {} end))]) as $keep
+			+ (if .action == "text" then {spec: (.spec_new // .spec | shown_spec)} else {} end))]) as $keep
 	# what the new system makes anew at every boot, as the old one did: the encrypted swap and /tmp of crypttab
 	| ([$Cvol[] | . as $c | {device: .device, filesystem: (if .volatile == "swap" then "swap" else "-" end), mountpoint: (([$E3[] | select(.crypt == $c.name) | .mountpoint] | .[0]) // "-"),
-		name: .name, source: (.source_new // .source), options: .options, how: .volatile}]) as $volatile
+		name: .name, source: (.source_new // .source | shown_spec), options: (.options | shown_crypt_opts), how: .volatile}]) as $volatile
 	| ([($E3[] | select(.action == "aside") | {device: .device, filesystem: dev(.device).fstype, from: .mountpoint, mountpoint: .to, uuid: (dev(.device).uuid // ""), how: "mounted"}),
 	    (if $keeproot and ($subroot | not) then {device: $root.device, filesystem: $rd.fstype, from: "/", mountpoint: "/old-root-DATE", how: "moved"}
 	     elif $keeproot then {device: $root.device, filesystem: "btrfs", from: $root.subvolume, mountpoint: ($root.subvolume + "-old-DATE"), how: "renamed"} else empty end)]) as $aside
 	| ([$E3[] | select(.action == "unused") | {device: .device, filesystem: (if .device != null then dev(.device).fstype else .type end), mountpoint: .mountpoint}
-		+ (if .device != null then {uuid: (dev(.device).uuid // "")} else {spec: .spec} end) + (if (.note // "") != "" then {note: .note} else {} end)]) as $unused
-	| ([$E3[] | select(.action == "drop") | {spec: .spec, mountpoint: .mountpoint, reason: .note}]) as $dropped
+		+ (if .device != null then {uuid: (dev(.device).uuid // "")} else {spec: (.spec | shown_spec)} end) + (if (.note // "") != "" then {note: .note} else {} end)]) as $unused
+	| ([$E3[] | select(.action == "drop") | {spec: (.spec | shown_spec), mountpoint: .mountpoint, reason: .note}]) as $dropped
 	| ([$root.device, ($esp.device // empty), ($E3[] | select(.action != "drop") | .device // empty), ($C[] | select(.keep) | .device // empty)] | map(fskey(.)) | unique) as $used
 	| ([$devs[].ancestors[]] | unique) as $parents
 	| ([$devs[] | select(.path as $p | ($parents | index($p)) == null and ($used | index(fskey($p))) == null)
@@ -1365,8 +1376,8 @@ def plan:
 		($dropped[] | "\(.spec) (\(.mountpoint)) of the old fstab is dropped: \(.reason)"),
 		($C[] | select(.keep | not) | "\(.name) of the old crypttab is dropped: \(.why)"),
 		($C[] | select(.keep and .kn) | "\(.name) of the old crypttab names \(.source) as the old system's kernel did; here that is \(.device) (\(what(.device)))\(if .source_new != null then ": named \(.source_new) from now on" else "" end)"),
-		($C[] | select(.keep and .nofail and .volatile == "") | "the encrypted volume \(.name) \(if .key == "passphrase" then "asks for a passphrase" elif .key == "wrong" then "is not opened by its key file (\(.keyfile))" elif .key == "elsewhere" then "has its key (\(.keyfile)) outside the old root" else "is a file (\(.source)), which may not be there at boot" end): nofail in crypttab and fstab, so that the new system boots without it; open it after the boot (systemctl start systemd-cryptsetup@\(.name))"),
-		($Cvol[] | "\(.name) of the old crypttab (\(.source_new // .source), \(.volatile)) is made anew at every boot of the new system, as it was by the old one: whatever \(.device) holds then is overwritten"),
+		($C[] | select(.keep and .nofail and .volatile == "") | "the encrypted volume \(.name) \(if .key == "passphrase" then "asks for a passphrase" elif .key == "wrong" then "is not opened by its key file (\(.keyfile))" elif .key == "elsewhere" then "has its key (\(.keyfile | shown_key)) outside the old root" else "is a file (\(.source | shown_spec)), which may not be there at boot" end): nofail in crypttab and fstab, so that the new system boots without it; open it after the boot (systemctl start systemd-cryptsetup@\(.name))"),
+		($Cvol[] | "\(.name) of the old crypttab (\(.source_new // .source | shown_spec), \(.volatile)) is made anew at every boot of the new system, as it was by the old one: whatever \(.device) holds then is overwritten"),
 		(if ($nested | length) > 0 and ($keeproot | not) then "the subvolumes inside the root subvolume go with it: \($nested | join(", "))" else empty end),
 		(if ($topsubs | length) > 0 then "the subvolumes of the old root's btrfs go with it, which is made anew: \($topsubs | join(", "))" else empty end),
 		(if $default.reset and $keeproot then "the root subvolume \($root.subvolume) is the default subvolume of \($root.device): the new \($root.subvolume) becomes the default (the old one, renamed, would be mounted in its place)"
@@ -1382,12 +1393,12 @@ def plan:
 		(if ($otheresp | length) > 0 then "other EFI system partitions (\($otheresp | join(", "))) are left as they are: a firmware that starts from one of them finds the old boot loader" else empty end),
 		(if $esp != null and (($f.esp[$esp.device] // {}).fallback == true) then "EFI/BOOT on the EFI system partition holds a boot loader now, whichever system put it there: the new system's replaces it" else empty end),
 		(if ($loaders | any(ascii_downcase == "efi/systemd")) then "the old system's systemd-boot moves aside with its entries (/loader on the EFI system partition, which another system that starts through it shares)" else empty end),
-		($binds[] | "the source \(.spec) of the bind mount at \(.mountpoint) was \(if .source == "root" then "on the old root" else "on a volume that is formatted" end): the new system gets an empty directory there, so that the mount does not fail\(if .source == "root" and $keeproot then " (the old one is under /old-root-DATE)" else "" end)"),
-		($E3[] | select(.action == "text" and .source == "aside") | "\(.spec) of the entry at \(.mountpoint) is on a volume that is set aside: the entry names \(.spec_new) from now on"),
-		($E3[] | select(.action != "drop" and .unsure == true) | "\(.device // .spec) (\(.mountpoint)) is \(if .device != null then (dev(.device).fstype // "of no file system the installer knows") else .type end), which the new system may not be able to mount: kept with nofail, so that it boots without it"),
-		($E3[] | select(.action == "text" and .type == "zfs" and ($zfson | not)) | "\(.spec) (\(.mountpoint)) is a ZFS dataset, and the new system has no ZFS: kept with nofail"),
-		($E3[] | select(.action == "unused" and .device == null) | "\(.spec) (\(.mountpoint), \(.type)) of the old fstab is not mounted by the new system, whose own \(.mountpoint) is on the root"),
-		($E3[] | select(.action == "text" and .to != null) | "\(.spec) (\(.mountpoint), \(.type)) of the old fstab is mounted at \(.to): the new system's own \(.mountpoint) is on the root"),
+		($binds[] | "the source \(.spec | shown_spec) of the bind mount at \(.mountpoint) was \(if .source == "root" then "on the old root" else "on a volume that is formatted" end): the new system gets an empty directory there, so that the mount does not fail\(if .source == "root" and $keeproot then " (the old one is under /old-root-DATE)" else "" end)"),
+		($E3[] | select(.action == "text" and .source == "aside") | "\(.spec | shown_spec) of the entry at \(.mountpoint) is on a volume that is set aside: the entry names \(.spec_new | shown_spec) from now on"),
+		($E3[] | select(.action != "drop" and .unsure == true) | "\(.device // (.spec | shown_spec)) (\(.mountpoint)) is \(if .device != null then (dev(.device).fstype // "of no file system the installer knows") else .type end), which the new system may not be able to mount: kept with nofail, so that it boots without it"),
+		($E3[] | select(.action == "text" and .type == "zfs" and ($zfson | not)) | "\(.spec | shown_spec) (\(.mountpoint)) is a ZFS dataset, and the new system has no ZFS: kept with nofail"),
+		($E3[] | select(.action == "unused" and .device == null) | "\(.spec | shown_spec) (\(.mountpoint), \(.type)) of the old fstab is not mounted by the new system, whose own \(.mountpoint) is on the root"),
+		($E3[] | select(.action == "text" and .to != null) | "\(.spec | shown_spec) (\(.mountpoint), \(.type)) of the old fstab is mounted at \(.to): the new system's own \(.mountpoint) is on the root"),
 		(if ($live | any(.type == "nfs" or .type == "nfs4" or .type == "cifs" or .type == "smb3")) then "network file systems are kept as the old fstab has them; nfs-common or cifs-utils is installed for them on Ubuntu and Debian" else empty end),
 		(if $keeproot and $bootE == null and (($U.features // "") != "") and ($m.os | test("^(ubuntu-2[02]\\.|debian-1[012]$)")) then "the root file system has the ext4 features \($U.features), which the GRUB of \($m.os) cannot read, and /boot is on it: the new system may not boot" else empty end),
 		($bios.left[] | "\(.) carries GRUB's boot code now and has no place for the new one (\(grubroom(.))): it is left as it is, and a BIOS that starts from it finds the old boot loader"),
@@ -1406,9 +1417,9 @@ def plan:
 	   boot: {esp: ($esp.device // ""), boot: (if $bootE != null then $bootdev else "" end), bios_disks: ($bios.must + $bios.also), bios_optional: $bios.also,
 		disk: ((disks_of($esp.device // $bootdev))[0] // ""), disks: ([$root.device, $bootdev, ($esp.device // empty)] | map(disks_of(.)[]) | unique)},
 	   format: $format, keep: $keep, volatile: $volatile, aside: $aside, unused: $unused, untouched: $untouched, dropped: $dropped, lost: $lost,
-	   crypttab: ($C | map(select(.keep) | {name, device, source: (.source_new // .source), keyfile, options: (if .nofail then (.options | with_opt("nofail")) else .options end)})),
+	   crypttab: ($C | map(select(.keep) | {name, device, source: (.source_new // .source | shown_spec), keyfile: (.keyfile | shown_key), options: (if .nofail then (.options | with_opt("nofail")) else .options end | shown_crypt_opts)})),
 	   packages: $packages, warnings: $warnings,
-	   entries: ($E3 | map({spec, mountpoint, type, options: (.options | masked), device, action})),
+	   entries: ($E3 | map({spec: (.spec | shown_spec), mountpoint, type, options: (.options | shown_opts), device, action})),
 	   private: {entries: $E3, crypttab: $C, keyfiles: ($R.keyfiles // []), hostid: ($R.hostid // ""), zpool_cache: ($R.zpool_cache // false),
 		root_entry: (if ($keeproot or $subroot) and ($rootE | length) == 1 then $rootE[0] else null end),
 		loaders: $loaders,
@@ -2083,13 +2094,15 @@ kd_mdadm_conf() {
 
 # kd_verify_fstab: the new fstab, read by the new system's findmnt: what
 # it finds wrong is a warning (an entry that cannot be mounted stops the
-# boot unless it has nofail); the volumes crypttab opens are not there yet
+# boot unless it has nofail); the volumes crypttab opens are not there
+# yet. A source that somebody logs in to may have the password in it: the
+# mountpoint says which entry it is
 kd_verify_fstab() {
 	local out
 	out="$(in_target findmnt --verify 2>&1 | awk -v skip="$(jq -r '[.private.crypttab[] | select(.keep) | "/dev/mapper/" + .name] | join(" ")' <<< "$kd_plan")" '
 		BEGIN {n = split(skip, s, " "); for (i = 1; i <= n; i++) crypt[s[i]] = 1}
 		/^[^ ]/ {target = $0; next}
-		/\[E\]/ {for (c in crypt) if (index($0, c)) next; print target ":" $0}')" || true
+		/\[E\]/ {for (c in crypt) if (index($0, c)) next; if (index($0, "@")) sub(/: .*/, ""); print target ":" $0}')" || true
 	[ -z "$out" ] || { warn "findmnt --verify finds fault with the new /etc/fstab (an entry that cannot be mounted stops the boot, unless it has nofail):"; printf '%s\n' "$out" | sed 's/^/install.sh:   /' >&2; }
 }
 

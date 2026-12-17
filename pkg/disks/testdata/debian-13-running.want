@@ -2,6 +2,12 @@ word      has-data
 sentence  Debian 13 with data in /var/lib/docker and /data, and a volume group "data" with 5 volumes, btrfs "media" at "/media/photos" and 1 more, at least 1.6 GB used
 look      running, root true, arm64, uefi, up 139
 system    Debian 13 (debian 13) host db-01 root md0 running true
+            mounts md0 at / as ext4 now
+            mounts nvme0n1p1 at /boot as ext4 now
+            mounts nvme0n1p128 at /boot/efi as vfat now
+            mounts data/pg at /var/lib/postgresql as xfs now
+            mounts sdc1 at /media/photos as btrfs subvolume photos now
+            mounts UUID=5e33b3f2-c05b-423a-9b97-144a5fc2ab3b at /srv/vm1 as ext4
 disk      nvme0n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100001 serial-udev=s4gena0m100001 nsid=1 table=2d490390-af03-44ca-ad91-8f8f91ffb7d5
 disk      nvme1n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100002 serial-udev=s4gena0m100002 nsid=1 table=00017a74-a012-49fb-9ced-8c5c0d8c2d3f
 disk      sda: has-data, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000b2 serial-vpd=v1g0bbbb serial-udev=v1g0bbbb table=4af7ee9c-f30c-402e-b8a1-655ab09e9daa
