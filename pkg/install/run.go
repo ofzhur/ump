@@ -62,7 +62,10 @@ import (
 // the first key that lets the administrator in is taken. A record that
 // could not be read leaves the step where it is, and calling again reads
 // it again (Run.RecordUnread), without running the installer again; no
-// key is taken on first use in its place. Next: BootFromDisks.
+// key is taken on first use in its place. With RequireProvedImage, a
+// host key of UMP's rescue system that was pinned without a proof, and
+// that ImageHostKey does not accept either, is refused before anything
+// is sent (ErrNoHostKey). Next: BootFromDisks.
 func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepRunInstaller
 	if err := in.begin(cp, step); err != nil {
@@ -178,6 +181,9 @@ func (r *runner) attached(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := in.checkProved(cp, r.c); err != nil {
+		return err
+	}
 	in.say(step, "UMP's rescue system on %s has no runner for the installer (ump-rescue %s): it runs attached to this connection, and a connection lost meanwhile cannot be reattached.", cp.Address, nonEmpty(cp.ImageVersion, "?"))
 	cp.Run = &InstallerRun{ID: newRunID()}
 	if err := in.started(ctx, cp); err != nil {
@@ -257,6 +263,9 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 			// run's log: the run reached the server and is gone
 			return r.gone(ctx, st)
 		}
+		if err := in.checkProved(cp, r.c); err != nil {
+			return err
+		}
 		// no call read the run's log. Where the rescue system has no run at
 		// all, the start never reached it: it keeps its last run until it
 		// starts anew, and has another host key then. An ended run of
@@ -282,6 +291,9 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 		if err := r.earlier(ctx); err != nil {
 			return err
 		}
+	}
+	if err := in.checkProved(cp, r.c); err != nil {
+		return err
 	}
 	cp.Run = &InstallerRun{ID: newRunID(), Detached: true}
 	if err := in.started(ctx, cp); err != nil {

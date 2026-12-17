@@ -60,6 +60,15 @@ through the provider is needed: the **direct way**, as opposed to the
 `ump server reinstall` installs from there. See [the rescue
 image](../images/rescue/README.md).
 
+UMP's rescue system makes new host keys at its boot. ump knows it by a
+random word that it passes along when it loads the image: the system
+that shows the word at the first login is the one that was loaded, and
+its host key is pinned for the run. One that shows another word is not
+taken; one that shows none is, with a warning. The word is as good as the
+connection it goes through, so on the direct way somebody who broke into
+the running system can stand in for UMP's rescue system. See [host keys
+of rescue systems](keys.md#host-keys-of-rescue-systems).
+
 ## The storage
 
 The **storage** is one base URL that serves everything a server fetches:
@@ -81,8 +90,9 @@ another server's, for the roles that connect the servers (a server can
 be in several, with an address in each); a
 **user** is an account with sudo, groups, a shell and key references; a
 **userdata** entry is a script that runs in the new system before its
-first boot (a declarative configuration later, for the systems that
-take one).
+first boot, or a module for NixOS. [Talos](talos.md) takes neither users
+nor userdata: a file that each installation brings, its machine
+configuration, says what it does.
 Layouts, firewalls and users are named entries in `layouts.yaml`,
 `firewalls.yaml` and `users.yaml`, referred to from profiles by name, or
 written inline in one; networks are named entries in `networks.yaml`,

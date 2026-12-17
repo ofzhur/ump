@@ -557,7 +557,7 @@ func (a *app) verifyUnattended(ctx context.Context, m provider.Machine, oc *prov
 	if err != nil {
 		return nil, err
 	}
-	r := a.route(addr)
+	r := a.route(addr).unpinned()
 	r.knownHosts = file
 	a.setRoute(addr, r)
 	fail := withExit(exitUnreachable, fmt.Errorf("the new system of %s does not answer at %s as %s with UMP's key and the host keys its installation reported; nothing is recorded (the next ump provision tries again)", m.Name, addr, admin))

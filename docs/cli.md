@@ -496,19 +496,24 @@ says what to serve there for a storage of your own.
 `--no-reboot` only arms the provider's rescue system for the next boot,
 `--no-wait` returns right after the reset; both stop at the provider's
 rescue system and print the `ssh` command for later. Rescue systems have
-a fresh host key every boot, so the connections skip host key checks;
-providers that report the host key fingerprints (Hetzner Robot) have
-them printed for comparison. A provider rescue system that does not take
-UMP's key (one that only issues a password) is reported together with
-the commands to load the image by hand. Every wait prints its limit
-(15 minutes unless `wait` in the configuration or `UMP_WAIT` says
-otherwise) and marks each minute waited. Exit status 5 means the server
-did not answer in time: no root access with `--via direct`, or the
-rescue system never came up after the kexec (reset the server with
-`ump server reboot --hard` and look at its console). A rescue kernel
-that crashes reboots by itself after 30 seconds, into the system on the
-disk. [Troubleshooting](troubleshooting.md) says how to find out what
-went wrong without a console.
+a fresh host key every boot. ump takes it at a first login, pins it for
+the run, and checks it where it can: the provider's rescue system by the
+fingerprints the provider reports (Hetzner Robot), UMP's by a word it
+was loaded with. Where nothing reports one (Hetzner Cloud) the plan says
+that the first key is believed ([host keys of rescue
+systems](keys.md#host-keys-of-rescue-systems)). A provider rescue system
+that does not take UMP's key (one that only issues a password) is
+reported together with the commands to load the image by hand. Every
+wait prints its limit (15 minutes unless `wait` in the configuration or
+`UMP_WAIT` says otherwise) and marks each minute waited. Exit status 5
+means the server did not answer in time: no root access with `--via
+direct`, or the rescue system never came up after the kexec (reset the
+server with `ump server reboot --hard` and look at its console). It also
+means that a rescue system is [not the one ump
+expects](troubleshooting.md#a-rescue-system-is-not-the-one-ump-expects).
+A rescue kernel that crashes reboots by itself after 30 seconds, into
+the system on the disk. [Troubleshooting](troubleshooting.md) says how
+to find out what went wrong without a console.
 
 A machine of [`pxe.yaml`](#ump-config-pxe), `pxe/NAME`, has a network
 boot of UMP's rescue system for step 3. ump arms it for the wait and
@@ -567,11 +572,13 @@ fleet with it:
 
 ```console
 $ ump server reinstall web-01
+host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
 Install ubuntu-26.04 on hetzner-cloud/123 (web-01, 203.0.113.10) as web-01? Every disk of the server is erased. Then ump provision runs 00-base on the fleet. [y/N] y
 Checking root access to 203.0.113.10 over SSH ... yes (Ubuntu 24.04.3 LTS).
 Loading the UMP rescue image from https://ump.zhurko.de/dl/rescue on web-01, without the provider's rescue system.
 ...
 Waiting for the UMP rescue system on 203.0.113.10 ... up after 11s (ump-rescue 2026.10.13).
+Its host key SHA256:... is pinned for this run: it has the word it was loaded with.
 Installing ubuntu-26.04 on web-01 as web-01 ...
 Provisioning after the first boot: 00-base on the fleet.
 ==> machine: amd64, BIOS firmware, 2 CPUs, 937 MB RAM
@@ -858,6 +865,12 @@ that means (`There is no rescue system to fall back on: a failed
 installation is yours to recover. FreeBSD cannot be left again from
 here: the next reinstall of this server is the provider's.`).
 
+**Talos** (`--profile talos-1.14`, or a profile of yours with `os:
+talos-...`) is refused before the server is touched (exit status 2):
+this version of ump does not install [Talos](talos.md) yet. A flag that
+sets a field [Talos refuses](profiles.md#talos), such as `--user` or
+`--timezone`, is refused with the reason (exit status 1).
+
 On a machine of `pxe.yaml`, the new system configures the network the
 machine's entry gives (`network`: a static address or DHCP, its DNS),
 not the one the rescue system has, and that may not overlap the
@@ -963,6 +976,7 @@ every new host in it; and no server is locked. Then one table and one question; 
 
 ```console
 $ ump server multiinstall --plan fleet.yaml
+host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
 SERVER   PROVIDER             OS             LAYOUT       HOSTNAME            PRIVATE-IPV4          GROUPS
 web-01   hetzner-cloud/1001   ubuntu-26.04   lvm-linear   web-01              10.0.0.1              common,web
 web-02   hetzner-cloud/1002   ubuntu-26.04   lvm-raid1    web-02              10.0.0.2              common,web
@@ -1518,5 +1532,5 @@ $ ump config firewall create mail --from default
 | 2 | usage or validation error |
 | 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes`; with `--keep-data` also an installer that stopped before anything was written (its status 2: it refused the machine or the plan, or failed before its first write), and a plan `--yes` does not accept: nothing failed, nothing was written |
 | 4 | provider API error, or an account that could not be listed |
-| 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or the connection to it ended while the installer ran, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write |
+| 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or the connection to it ended while the installer ran, or a rescue system showed another host key or another word than ump expects, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write |
 | 6 | provisioning failed: Ansible did not complete; the hosts that failed or were unreachable are named (after a reinstall, the server is installed and recorded) |

@@ -25,10 +25,10 @@ lists names from it in its userdata field (userdata: [ubuntu, web]), or
 carries entries of its own. An entry is a script (type bash) that runs
 as root in the freshly installed system, before its first boot, with
 the network of the rescue system: install packages, drop files, enable
-services. The first use puts the published entry there: ubuntu, which
-does nothing yet. Operating systems that take a declarative
-configuration (cloud-init, Talos, NixOS) will take it here too, as
-other types. docs/userdata.md describes the fields.
+services. For NixOS an entry is a module of its configuration (type
+nix). Talos takes none: what it should do is in its machine
+configuration. The first use puts the published entries there, which do
+nothing yet. docs/userdata.md describes the fields.
 
 On a terminal, create without a name asks for one and for the
 userdata to start from.`,

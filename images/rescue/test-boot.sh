@@ -2,7 +2,8 @@
 # Boot a built rescue image in QEMU and check it over SSH: the setup from
 # the kernel command line, sshd with the injected key, the tools the UMP
 # agent needs, and that no volume group is activated by itself; then the
-# entry by kexec, the installer's runner with a stand-in installer, and a
+# entry by kexec with a word that comes back (what ump checks the new host
+# key by), the installer's runner with a stand-in installer, and a
 # network boot with a boot config in front of the image against a
 # stand-in PXE server. Needs qemu-system-<arch> and
 # ssh-keygen on the host, python3 for the kexec test, python3 and jq for
@@ -135,7 +136,16 @@ if [ "$KEXEC_TEST" = 1 ] && command -v python3 >/dev/null; then
 		ssh "${ssh_opts[@]}" 'mkfs.ext4 -q -F /dev/vda && mkdir -p /var/tmp && mount /dev/vda /var/tmp' || { echo "could not put /var/tmp on the disk"; exit 1; }
 	fi
 	scp -q -i "$WORK/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -P "$PORT" "$HERE/kexec-into-rescue.sh" root@127.0.0.1:/tmp/
-	ssh "${ssh_opts[@]}" "UMP_RESCUE_URL=http://10.0.2.2:$http_port /tmp/kexec-into-rescue.sh -a $ARCH -H ump-rescue-kexec --no-exec" || { echo "kexec-into-rescue.sh failed"; exit 1; }
+	# the word that ump passes on, and the command of its first login that
+	# reads it back (VersionCommand in internal/install/word.go)
+	word="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+	IFS= read -r version_command <<'COMMAND'
+cat /etc/ump-rescue-version; tr ' ' '\n' </proc/cmdline | sed -n 's/^ump\.nonce=\([0-9a-f]\{32\}\)$/word \1/p' | head -n 1
+COMMAND
+	shown="$(ssh "${ssh_opts[@]}" "$version_command")"
+	case "$shown" in ''|*word*) echo "FAILED: the system before shows its version and no word: $shown"; exit 1 ;; esac
+	ssh "${ssh_opts[@]}" "UMP_RESCUE_URL=http://10.0.2.2:$http_port /tmp/kexec-into-rescue.sh -a $ARCH -H ump-rescue-kexec -c ump.nonce=$word --no-exec" 2>&1 | tee "$WORK/entry.log" || { echo "kexec-into-rescue.sh failed"; exit 1; }
+	! grep -q "$word" "$WORK/entry.log" || { echo "FAILED: kexec-into-rescue.sh prints the word"; exit 1; }
 	# the command that replaces the kernel is detached from the session
 	ssh "${ssh_opts[@]}" "nohup sh -c 'sleep 1; kexec -e' >/dev/null 2>&1 </dev/null &" || true
 	sleep 5
@@ -146,6 +156,9 @@ if [ "$KEXEC_TEST" = 1 ] && command -v python3 >/dev/null; then
 		sleep 3
 	done
 	echo "==> back after kexec; checking the carried-over configuration"
+	shown="$(ssh "${ssh_opts[@]}" "$version_command")"
+	[ "$(tail -n +2 <<<"$shown")" = "word $word" ] || { echo "FAILED: the word passed with -c is not shown by the system after the jump: $shown"; exit 1; }
+	echo "word: passed on and shown again, by ump-rescue $(head -n 1 <<<"$shown")"
 	ssh "${ssh_opts[@]}" 'set -e
 echo "hostname: $(hostname)   boot: $(cat /proc/sys/kernel/random/boot_id | cut -c1-8)"
 grep -q "^Address=10.0.2.15/24" /etc/systemd/network/10-ump-static.network && echo "static network file: present"

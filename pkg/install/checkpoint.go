@@ -136,6 +136,12 @@ type Checkpoint struct {
 	// ImageVersion is the version of UMP's rescue system the server
 	// runs, once WaitImage read it.
 	ImageVersion string `json:"image_version,omitempty"`
+	// ImageWord is the SHA-256, in lower-case hex, of the word LoadImage
+	// passed to the entry script: UMP's rescue system shows the word at
+	// its first login, which proves that it is the system that was loaded
+	// (HostKeys.ImageProved). The word itself is kept nowhere. Empty in a
+	// checkpoint of a version before the word.
+	ImageWord string `json:"image_word,omitempty"`
 	// HostKeys are the host keys the installation pinned on its way.
 	HostKeys HostKeys `json:"host_keys,omitzero"`
 	// Rescue is the provider's rescue system, once
@@ -266,8 +272,12 @@ type HostKeys struct {
 	Running string `json:"running,omitempty"`
 	// Rescue is the key of the provider's rescue system.
 	Rescue string `json:"rescue,omitempty"`
-	// Image is the key of UMP's rescue system.
-	Image string `json:"image,omitempty"`
+	// Image is the key of UMP's rescue system. ImageProved says that the
+	// system that showed it has the word it was loaded with
+	// (Checkpoint.ImageWord); else the key is the first that answered, or
+	// the one ImageHostKey accepted.
+	Image       string `json:"image,omitempty"`
+	ImageProved bool   `json:"image_proved,omitempty"`
 	// System is the key of the new system.
 	System string `json:"system,omitempty"`
 }
@@ -319,7 +329,8 @@ func ParseCheckpoint(data []byte) (Checkpoint, error) {
 }
 
 // Validate checks a checkpoint: its format, its step, its phase, its
-// way, that its host keys are keys, its installer's run, and its wipe
+// way, that its host keys are keys and its word's hash is one, its
+// installer's run, and its wipe
 // (MaxWipedDisks at most, each disk once, with a path under /dev and
 // outcomes it knows).
 func (cp Checkpoint) Validate() error {
@@ -336,6 +347,10 @@ func (cp Checkpoint) Validate() error {
 		return fmt.Errorf("%w: phase %s belongs to step %s, not %s", ErrCheckpoint, cp.Phase, StepEnterProviderRescue, cp.Step)
 	case !slices.Contains([]string{"", WayProvider, WayDirect}, cp.Way):
 		return fmt.Errorf("%w: unknown way %q", ErrCheckpoint, cp.Way)
+	case cp.ImageWord != "" && !iinst.IsWordHash(cp.ImageWord):
+		// not shown: a program that kept the word itself here would find it
+		// in its errors
+		return fmt.Errorf("%w: image_word is no SHA-256 in lower-case hex", ErrCheckpoint)
 	}
 	for name, k := range map[string]string{"running": cp.HostKeys.Running, "rescue": cp.HostKeys.Rescue, "image": cp.HostKeys.Image, "system": cp.HostKeys.System} {
 		if k == "" {

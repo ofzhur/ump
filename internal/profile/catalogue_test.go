@@ -18,7 +18,9 @@ import (
 // purpose, each with why. images/upload.sh still publishes their files,
 // so a name finds them; they are not listed, and the CLI does not take
 // them for published ones.
-var unlisted = map[string]string{}
+var unlisted = map[string]string{
+	"talos-1.14": "ump does not install Talos yet, and the index must not offer what cannot be installed",
+}
 
 // repoSets are the repository's files of named entries, as Storage.Sets
 // gives a storage's.
@@ -111,6 +113,9 @@ func TestRepositoryIndex(t *testing.T) {
 			t.Errorf("index.json says of %s: name %q, os %q, family %q, description %q;\nits file says name %q, os %q (family %q), description %q",
 				e.Name, e.Name, e.OS, e.Family, e.Description, p.Name, p.OS, Family(p.OS), p.Description)
 		}
+		if !slices.Equal(e.Needs, Needs(e.Family)) {
+			t.Errorf("index.json says that %s needs %q; its family %s needs %q", e.Name, e.Needs, e.Family, Needs(e.Family))
+		}
 		if len(e.Archs) == 0 {
 			t.Errorf("index.json: %s has no architectures", e.Name)
 		}
@@ -180,6 +185,10 @@ func TestPublishedProfilesResolve(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
+		if Family(p.OS) == "talos" {
+			// no users, no keys and no private network: TestTalosProfile
+			continue
+		}
 		if spec.OS != p.OS || spec.Admin() == "" || spec.Profile.Name != name || spec.Network.Private != nil || spec.Network.PrivateNetworks != nil {
 			t.Errorf("%s: os %s, admin %q, profile %+v, network %+v", name, spec.OS, spec.Admin(), spec.Profile, spec.Network)
 		}
@@ -214,8 +223,29 @@ func TestPublishedProfilesResolve(t *testing.T) {
 	}
 }
 
+// TestPublishedLayoutsForOlderVersions: the published layouts.yaml has
+// only part types that ump v0.11.0 knows. Every version in use downloads
+// that file, and v0.11.0 checks each layout in it when a person saves an
+// edit of any one: one part of a type it does not know, and no edit is
+// saved any more. A layout with a newer type goes into the profile that
+// needs it, as Talos's does.
+func TestPublishedLayoutsForOlderVersions(t *testing.T) {
+	known := []string{"slice", "md", "lvm", "zfs"}
+	layouts := repoSets(t).Layouts
+	if len(layouts) == 0 {
+		t.Fatal("no layouts in layouts.yaml")
+	}
+	for name, l := range layouts {
+		for i, p := range l.Parts {
+			if !slices.Contains(known, p.Type) {
+				t.Errorf("layouts.yaml: layout %s, part %d has the type %q, which v0.11.0 does not know (%s): put the layout into the profile that needs it", name, i+1, p.Type, strings.Join(known, ", "))
+			}
+		}
+	}
+}
+
 func TestParseCatalogue(t *testing.T) {
-	c, err := ParseCatalogue([]byte(`{"profiles": [{"name": "web", "os": "ubuntu-26.04", "family": "image", "archs": ["amd64", "riscv64"], "description": "Web", "since": "later"}],
+	c, err := ParseCatalogue([]byte(`{"profiles": [{"name": "web", "os": "ubuntu-26.04", "family": "image", "archs": ["amd64", "riscv64"], "description": "Web", "needs": ["machine-config", "word-of-a-later-ump"], "since": "later"}],
 		"sets": ["layouts.yaml"], "format": 2}`))
 	if err != nil {
 		t.Fatal(err)
@@ -223,7 +253,7 @@ func TestParseCatalogue(t *testing.T) {
 	if !slices.Equal(c.Names(), []string{"web"}) || c.Builtin {
 		t.Errorf("catalogue %+v", c)
 	}
-	if e, ok := c.Lookup("web"); !ok || e.OS != "ubuntu-26.04" || !slices.Equal(e.Archs, []string{"amd64", "riscv64"}) {
+	if e, ok := c.Lookup("web"); !ok || e.OS != "ubuntu-26.04" || !slices.Equal(e.Archs, []string{"amd64", "riscv64"}) || !slices.Equal(e.Needs, []string{NeedsMachineConfig, "word-of-a-later-ump"}) {
 		t.Errorf("lookup: %+v %v", e, ok)
 	}
 	if _, ok := c.Lookup("db"); ok {
@@ -252,6 +282,8 @@ func TestParseCatalogue(t *testing.T) {
 		{`{"profiles": [{"name": "web", "os": ""}]}`, `profile web: os "" is not an image name`},
 		{`{"profiles": [{"name": "web", "os": "a/b"}]}`, `os "a/b" is not an image name`},
 		{`{"profiles": [{"name": "web", "os": "ubuntu-26.04", "archs": ["x86 64"]}]}`, `"x86 64" is not an architecture`},
+		{`{"profiles": [{"name": "web", "os": "ubuntu-26.04", "needs": ["a file"]}]}`, `needs "a file" is not a word like machine-config`},
+		{`{"profiles": [{"name": "web", "os": "ubuntu-26.04", "needs": "machine-config"}]}`, "not a profile index"},
 		{`{"profiles": [{"name": "web", "os": "ubuntu-26.04", "description": "one\ntwo"}]}`, "more than one line"},
 		{`{"profiles": [], "sets": ["../layouts.yaml"]}`, `"../layouts.yaml" is not a file name`},
 		{`{"profiles": [], "sets": ["layouts.json"]}`, `"layouts.json" is not a file name`},

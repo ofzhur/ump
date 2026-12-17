@@ -15,11 +15,11 @@ stopped:
 | Step | Output | When it fails |
 |---|---|---|
 | Root on the server | `Checking root access ...`, `Going through the provider's rescue system.` | exit 5 with `--via direct`; the provider's rescue system is used otherwise, also for a server that runs FreeBSD, which lets UMP in and cannot make the jump |
-| The provider's rescue system | `Waiting for SSH on ...`, `Provider rescue system reached (...)` | exit 5; the provider's own rescue system did not come up |
+| The provider's rescue system | `Waiting for SSH on ...`, `Provider rescue system reached (...)` | exit 5; the provider's own rescue system did not come up, or it [shows another host key](#a-rescue-system-is-not-the-one-ump-expects) than the provider reported |
 | Loading the UMP rescue image | `==> downloading`, `==> verifying checksums`, `==> memory`, `==> loading` | an error from `kexec-into-rescue.sh`, exit 3 when the memory is too small; the server keeps running what it ran |
 | The jump | `==> booting into the UMP rescue system` | nothing more is printed: see [the rescue system does not answer](#the-rescue-system-does-not-answer) |
-| The UMP rescue system | `Waiting for the UMP rescue system ... up after ...` | exit 5 after the wait (15 minutes by default) |
-| The installation | the installer's `==>` lines | exit 1; the server stays in the rescue system, where you can log in and look. Before the line `==> writing begins` (an installer of v0.11.0 or older, on a storage of your own, has `==> wiping the disks` alone) this run wrote nothing to the disks, and ump's message says so: [the old system can start again](#getting-a-server-back), unless an earlier attempt had come further. After it they may be half-written. A disk it refuses: [what to do](disk-layouts.md#disks-the-installer-refuses) |
+| The UMP rescue system | `Waiting for the UMP rescue system ... up after ...`, `Its host key ... is pinned for this run` | exit 5 after the wait (15 minutes by default); the message says when a UMP rescue system answered that [this run did not load](#a-rescue-system-is-not-the-one-ump-expects) |
+| The installation | the installer's `==>` lines | exit 1; the server stays in the rescue system, where you can log in and look. Before the line `==> writing begins` (an installer of v0.11.0 or older, on a storage of your own, has `==> wiping the disks` alone) this run wrote nothing to the disks, and ump's message says so: [the old system can start again](#getting-a-server-back), unless an earlier attempt had come further. After it they may be half-written. A disk it refuses: [what to do](disk-layouts.md#disks-the-installer-refuses). Exit 5: the connection ended, or [another system answers](#a-rescue-system-is-not-the-one-ump-expects) at the address now |
 | The plan of `--keep-data` | `Keep-data plan for ...`, the installer's FORMAT, KEEP, ... | exit 3: the installer refused the machine ([what to do](keep-data.md#what-is-refused)) or could not make the plan, you refused it, or `--yes` did not take it; exit 1: the plan could not be read back. Nothing was written, and the last line says how the old system starts again ([the way back](keep-data.md#a-no-and-the-way-back)) |
 | The installation of `--keep-data` | `==> keep-data: writing begins` | before that line nothing was written, and the message says so: exit 3. After it exit 1: the old root is gone or moved aside, the volumes the plan keeps hold their data, and the same command again recovers ([after a failure](keep-data.md#after-a-failure)) |
 | FreeBSD: the second rescue system | `==> staged:`, `Rebooting ... into the UMP FreeBSD rescue system`, `Waiting for the UMP FreeBSD rescue system ... up after ...` | exit 5 after the wait: the disks hold that rescue system alone, see [the FreeBSD rescue system does not answer](#the-freebsd-rescue-system-does-not-answer) |
@@ -150,6 +150,80 @@ host blocks for 75 seconds), use `nc -z -G 2 -w 2` when timing.
 Persistent logs are no way out here: the provider's rescue systems lack
 `ramoops`, a Robot reset of an AX server cuts the power (memory is lost), and the
 disks are not to be written while debugging.
+
+## A rescue system is not the one ump expects
+
+ump checks the host key of a rescue system before it sends anything
+there ([host keys of rescue systems](keys.md#host-keys-of-rescue-systems)).
+Three messages with exit code 5 say that the check failed. In all of them
+nothing was sent to that system: no specification, no user, no userdata.
+
+**`the rescue system of web-01 shows the host key SHA256:..., and Hetzner
+Robot reported others (...): nothing was sent to it`.** The provider said
+which host keys its rescue system has, and the system at the address has
+another one. The message names the key in both forms, SHA256 and MD5.
+
+1. The server may have started from its disks again: the reset did not
+   take, or the rescue system was used up by another boot. Compare with
+   the host key you know of the server's own system (`ssh-keygen -F
+   ADDRESS -l`). If it is that one, run the command again.
+2. Another person or another program may have armed the rescue system
+   anew meanwhile, and the fingerprints of this run are out of date. Run
+   the command again when nobody else works on the server.
+3. Otherwise somebody answers in the server's place. Do not log in there.
+   Look at the server through the provider's console, and ask the
+   provider.
+
+`the rescue system of web-01 showed no host key to compare with those
+Hetzner Robot reported` is the same check without an answer: the
+connection ended before the system showed a key, or the system has no
+key of the reported types. Nothing was sent to it. Run the command again.
+When it stays so, go through the points above.
+
+**`the system on 203.0.113.10 was not loaded by this run (it shows another
+word); its host key was not taken`.** A UMP rescue system answers at the
+address, and another run loaded it. The library says `by this
+installation`.
+
+1. Two runs may load the image on the same server, for example from two
+   machines. Let one of them end. `ump server rescue NAME` then connects
+   to the rescue system that runs, with a warning that its host key is
+   believed.
+2. The address may belong to another server now. Look at `ump server
+   list --refresh`.
+3. Otherwise treat it as in the third point above.
+
+**`the system on 203.0.113.10 is not the rescue system this run pinned (it
+shows another host key): nothing was sent to it`.** The rescue system was
+there and its host key checked, and then another system answered at the
+address. Above that line there may be what `ssh` says of it: `REMOTE HOST
+IDENTIFICATION HAS CHANGED`. The file it wants corrected
+(`.../known_hosts-first-...`) is a temporary one of this run and gone by
+now: there is nothing to correct.
+
+1. The server may have left the rescue system: somebody reset it, or its
+   kernel crashed and the server started from its disks again after 30
+   seconds. Compare the host key as in the first point of the first
+   message. If it is the server's own, run the command again.
+2. Otherwise treat it as in the third point there. Do not use `ump ssh
+   --staging` to look: it checks no host key.
+
+A warning is no refusal. `the UMP rescue system on ... shows no word it
+was loaded with` has two causes, and the run goes on with the first host
+key in both:
+
+- **With a storage of your own,** its `kexec-into-rescue.sh` may be an
+  old one that passes no `-c` on. Publish the current script to have the
+  check.
+- **With UMP's storage** (`https://ump.zhurko.de/dl`) the script passes
+  the word on, so another system may have answered. Stop the run and
+  treat it as in the third point of the first message.
+
+`ump needs a temporary directory for the host keys of the rescue system`
+(exit code 1) is about your machine, not the server: ump keeps the keys of
+a run in files, and could not write one. It stopped before it changed
+anything on the server. Make room in the temporary directory, or name
+another one that exists: `TMPDIR=$HOME/tmp ump server reinstall ...`.
 
 ## The FreeBSD rescue system does not answer
 

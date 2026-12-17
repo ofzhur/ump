@@ -165,15 +165,15 @@ func TestCapabilities(t *testing.T) {
 
 func TestCommands(t *testing.T) {
 	keys := []provider.PublicKey{{Data: "ssh-ed25519 AAAA ump"}, {Data: "ssh-ed25519 BBBB it's me"}}
-	entry := EntryCommand("https://ump.example.net/dl/rescue", "web-01", keys, false)
+	entry := EntryCommand("https://ump.example.net/dl/rescue", "web-01", keys, "", false)
 	want := `d=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 https://ump.example.net/dl/rescue/kexec-into-rescue.sh -o "$f"; else wget -q -T 10 -O "$f" https://ump.example.net/dl/rescue/kexec-into-rescue.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" -u https://ump.example.net/dl/rescue -H web-01 -K 'ssh-ed25519 AAAA ump' -K 'ssh-ed25519 BBBB it'\''s me'`
 	if entry != want {
 		t.Errorf("EntryCommand:\n%s\nwant\n%s", entry, want)
 	}
-	if sudo := EntryCommand("https://ump.example.net/dl/rescue", "", nil, true); !strings.HasPrefix(sudo, `sudo -n sh -c 'd=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; `) || strings.Contains(sudo, " -H ") {
+	if sudo := EntryCommand("https://ump.example.net/dl/rescue", "", nil, "", true); !strings.HasPrefix(sudo, `sudo -n sh -c 'd=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; `) || strings.Contains(sudo, " -H ") {
 		t.Errorf("EntryCommand with sudo: %s", sudo)
 	}
-	versioned := EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue/v/2026.12.01", "", nil, false)
+	versioned := EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue/v/2026.12.01", "", nil, "", false)
 	if !strings.Contains(versioned, "curl -fsSL --connect-timeout 10 https://s.example/rescue/kexec-into-rescue.sh -o") || !strings.HasSuffix(versioned, `bash "$f" -u https://s.example/rescue/v/2026.12.01`) {
 		t.Errorf("EntryScriptCommand: %s", versioned)
 	}
@@ -228,7 +228,7 @@ func TestEntryScriptCommandRuns(t *testing.T) {
 	keys := []provider.PublicKey{{Data: "ssh-ed25519 AAAA it's me"}}
 	var seen []string
 	for _, sudo := range []bool{false, true, false} {
-		cmd := exec.Command(sh, "-c", EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue", "web-01", keys, sudo))
+		cmd := exec.Command(sh, "-c", EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue", "web-01", keys, "", sudo))
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmp)
 		out, err := cmd.Output()
 		var exit *exec.ExitError

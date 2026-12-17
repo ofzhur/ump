@@ -289,6 +289,9 @@ func (a *app) planKeep(cmd *cobra.Command, p *installPlan, r installRun) (instal
 	// the plan as JSON; a machine the installer refuses has one too, with
 	// the old systems it found
 	plan, perr := a.readKeepPlan(ctx, p, e)
+	if errors.Is(perr, errOtherSystem) {
+		return result, perr
+	}
 	switch {
 	case code == 2:
 		names := ""
@@ -324,6 +327,8 @@ func (a *app) readKeepPlan(ctx context.Context, p *installPlan, e *installEntry)
 	switch {
 	case err != nil:
 		return nil, err
+	case code == 255 && a.otherSystem(e.addr, errb.String()) != nil:
+		return nil, a.otherSystem(e.addr, errb.String())
 	case code != 0:
 		return nil, errors.New(nonEmpty(strings.TrimSpace(errb.String()), fmt.Sprintf("exit status %d", code)))
 	}

@@ -127,5 +127,5 @@ Machine fields: `provider`, `account`, `id`, `name`, `kind`, `ipv4`,
 | 2 | usage or validation error |
 | 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes` |
 | 4 | provider API error, or an account that could not be listed |
-| 5 | the server did not answer in time (rescue system, the FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or runs FreeBSD and the provider's rescue system is no way |
+| 5 | the server did not answer in time (rescue system, the FreeBSD rescue system of an installation of FreeBSD, reboot, new system), a rescue system showed another host key or word than expected (nothing was sent to it), or the server runs FreeBSD and the provider's rescue system is no way |
 | 6 | provisioning failed: Ansible did not complete; the hosts that failed or were unreachable are named (after a reinstall, the server is installed and recorded) |

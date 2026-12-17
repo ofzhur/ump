@@ -118,6 +118,13 @@ type Options struct {
 	// NoRunner: UMP's rescue system has no runner for the installer, as
 	// images published before it have none.
 	NoRunner bool
+	// NoWord: the entry script passes no word on to UMP's rescue system,
+	// which shows none at its first login, so that nothing proves its host
+	// key (install.HostKeys.ImageProved).
+	NoWord bool
+	// OtherWord: UMP's rescue system shows another word than the one the
+	// entry script was given, as a system somebody else loaded does.
+	OtherWord bool
 	// Entry and Install are the outcomes of the entry script and of the
 	// installer.
 	Entry, Install Outcome
@@ -246,8 +253,10 @@ type Machine struct {
 	rec       *record
 	spec      []byte
 	entries   []string
-	effects   []string
-	fire      []string
+	// word is the one the entry script was given last
+	word    string
+	effects []string
+	fire    []string
 	// inst is what the installer put on the disks
 	inst *installed
 	// last is the program's last record (Record), problems what came
@@ -865,13 +874,23 @@ func (m *Machine) exec(c *Command) result {
 		return m.entry(c)
 	case cmd == iinst.VersionCommand:
 		if !image {
+			// the command's exit status is its last part's
 			fmt.Fprintln(c.Stderr, "cat: /etc/ump-rescue-version: No such file or directory")
-			return result{status: 1}
+			return result{}
 		}
 		m.mu.Lock()
-		v := or(m.opts.ImageVersion, "2026.12.01")
+		v, word := or(m.opts.ImageVersion, "2026.12.01"), m.word
+		if m.opts.OtherWord {
+			word = iinst.NewWord()
+		}
+		if m.opts.NoWord {
+			word = ""
+		}
 		m.mu.Unlock()
 		fmt.Fprintln(c.Stdout, v)
+		if word != "" {
+			fmt.Fprintln(c.Stdout, "word "+word)
+		}
 		return result{}
 	case cmd == iinst.RunnerStatusCommand:
 		fmt.Fprintln(c.Stdout, m.runnerState(image))
@@ -985,11 +1004,15 @@ func (m *Machine) prettyName(system string) string {
 	return os
 }
 
-var keyArg = regexp.MustCompile(`-K '([^']*)'`)
+var (
+	keyArg  = regexp.MustCompile(`-K '([^']*)'`)
+	wordArg = regexp.MustCompile(` -c ump\.nonce=([0-9a-f]{32})( |$)`)
+)
 
 // entry runs the entry script: as its outcome says, it jumps into UMP's
 // rescue system, which takes root's keys of the system it starts from
-// and the -K keys, and makes new host keys.
+// and the -K keys, has the word of -c on its kernel command line, and
+// makes new host keys.
 func (m *Machine) entry(c *Command) result {
 	m.mu.Lock()
 	m.entries = append(m.entries, c.Line)
@@ -1033,6 +1056,10 @@ func (m *Machine) entry(c *Command) result {
 		if pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(match[1])); err == nil {
 			m.allowLocked(SystemImage, "root", pk)
 		}
+	}
+	m.word = ""
+	if match := wordArg.FindStringSubmatch(command); match != nil {
+		m.word = match[1]
 	}
 	m.goDownLocked(SystemImage)
 	m.keys[SystemImage] = hk

@@ -200,6 +200,7 @@ before networkd and sshd and reads the kernel command line:
 | `ump.ip6=2001:db8::2/64,fe80::1` | IPv6 address with prefix, and the gateway |
 | `ump.dns=10.0.0.53,10.0.0.54` | resolvers; without it 1.1.1.1 and 8.8.8.8, also for DHCP interfaces (the lease's resolvers are ignored); `dhcp` for the lease's alone |
 | `ump.boot-mac=aa:bb:cc:dd:ee:ff` | DHCP on that interface alone, the one a network boot came from, with the MAC as the client identifier (as iPXE sends it); the other Ethernet interfaces come up without addresses and are not waited for |
+| `ump.nonce=WORD` | 32 hex digits that ump passes with `-c` for each run of the entry script and reads back from `/proc/cmdline` at its first login: the system that shows them is the one that was loaded, so ump can [take its host key](../../docs/keys.md#host-keys-of-rescue-systems). The image itself does nothing with it |
 | `ump.time=1793613600` | the clock, in seconds since 1970, when it is more than 5 minutes off: a new board's clock is often years behind, and TLS fails then |
 
 Without `ump.ip`, `ump.ip6` and `ump.boot-mac`, every Ethernet interface
@@ -329,6 +330,7 @@ there, and connects once the UMP rescue system answers with its version:
 $ ump server rescue web-01
 Checking root access to 203.0.113.10 over SSH ... no.
 Going through the provider's rescue system.
+host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
 Rescue system enabled for hetzner-cloud/123 (web-01, 203.0.113.10); rebooting into it.
 ...
 Waiting for SSH on 203.0.113.10 ..... up after 35s.
@@ -337,6 +339,7 @@ Provider rescue system reached (Debian GNU/Linux 12 (bookworm)); loading the UMP
 ...
 ==> booting into the UMP rescue system; reconnect as root@203.0.113.10
 Waiting for the UMP rescue system on 203.0.113.10 ... up after 14s (ump-rescue 2026.10.12).
+Its host key SHA256:... is pinned for this run: it has the word it was loaded with.
 Connecting to the UMP rescue system of web-01 as root; exit the shell to return.
 ```
 
@@ -381,9 +384,10 @@ failed, and that a volume group on the disk stays inactive as at boot
 provider rescue system will do: inside the guest it runs
 `kexec-into-rescue.sh` against an HTTP server on the host,
 which downloads and verifies the image, reads the DHCP configuration,
-kexecs with it carried over as static configuration, and checks that
-the new system came up with that address, gateway and DNS, the same
-key and a new boot ID (`KEXEC_TEST=0` skips this). Then the
+kexecs with it carried over as static configuration and with a word
+(`-c ump.nonce=...`), and checks that the new system came up with that
+address, gateway and DNS, the same key, the word and a new boot ID
+(`KEXEC_TEST=0` skips this). Then the
 installer's runner with a stand-in installer (`RUN_TEST=0` skips it):
 a start, a second start refused while the first runs, and once the
 session has ended, the status, the log by offset and the record. Last,

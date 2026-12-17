@@ -2,10 +2,11 @@
 
 A disk layout says how the disks of a server are partitioned and what
 goes on them: partitions, md RAID arrays, LVM volume groups and volumes,
-file systems and mount points, or, for FreeBSD, a ZFS pool. It is
-written once, independent of a particular machine, and applied to
-whatever disks a server has: `first` and regular expressions on the
-device path pick the disks, `rest` takes whatever space there is.
+file systems and mount points, for FreeBSD a ZFS pool, or for Talos its
+own disk image on one whole disk. It is written once, independent of a
+particular machine, and applied to whatever disks a server has: `first`
+and regular expressions on the device path pick the disks, `rest` takes
+whatever space there is.
 
 ```console
 $ ump config disk-layout list
@@ -19,8 +20,10 @@ zfs-mirror    4 (slice,slice,slice,zfs)            ok      FreeBSD, every disk i
 zfs-raidz     4 (slice,slice,slice,zfs)            ok      FreeBSD, every disk in one raidz ZFS pool (one disk may fail); boot partitions and swap on every disk
 ```
 
-The `lvm-*` layouts are for the Linux systems, the `zfs*` ones for
-FreeBSD: [which system takes which](#which-system-takes-which-layout).
+The `lvm-*` layouts are for the Linux systems that ump partitions, the
+`zfs*` ones for FreeBSD: [which system takes
+which](#which-system-takes-which-layout). [Talos](talos.md) has its
+layout [in its profile](#image-taloss-layout).
 
 ## Where layouts live
 
@@ -55,7 +58,9 @@ to use; the others are then left alone: nothing on them is unmounted,
 stopped or written to. The plan says which is which: a disk that no part
 uses and that is erased all the same is `erased, not used`, one that is
 not named `left alone`. Some disks the installer
-[refuses](#disks-the-installer-refuses). `first` is the first disk in
+[refuses](#disks-the-installer-refuses). (The layout of Talos is the
+exception: it is for [one disk](#image-taloss-layout), and the others
+stay as they are.) `first` is the first disk in
 that order of at least 4 GiB, so an NVMe disk when there is one, and
 never a small helper disk such as a Linode's 512 MB swap disk, whatever
 name the kernel gave it on this boot (the first disk when none is that
@@ -101,8 +106,9 @@ refused. [Keeping the data](keep-data.md) has the rules.
 
 ## Parts
 
-A layout is a list of **parts**, applied in order. There are four kinds,
-three for the Linux systems and the fourth for FreeBSD:
+A layout is a list of **parts**, applied in order. There are five kinds,
+three for the Linux systems, the fourth for FreeBSD and the fifth for
+Talos:
 
 - a **slice** makes one partition on every disk its target matches, with
   a file system and a mount point, or as a physical volume of a volume
@@ -114,7 +120,10 @@ three for the Linux systems and the fourth for FreeBSD:
   earlier slice or md part created;
 - a **zfs** part makes a partition on every matching disk and one ZFS
   pool over them, the root of a FreeBSD system. It has fields of its
-  own: [ZFS: FreeBSD's layouts](#zfs-freebsds-layouts).
+  own: [ZFS: FreeBSD's layouts](#zfs-freebsds-layouts);
+- an **image** part is one whole disk with the disk image of Talos,
+  which brings its own partitions. It stands alone in its layout:
+  [Image: Talos's layout](#image-taloss-layout).
 
 | Field | slice | md | lvm |
 |---|---|---|---|
@@ -139,7 +148,8 @@ after the first boot.
 ### Rules
 
 What makes a layout valid, checked by `ump config disk-layout edit` and
-before an installation:
+before an installation (a layout with an image part has [rules of its
+own](#image-taloss-layout)):
 
 - exactly one part is mounted at `/`;
 - when root is on an md array or a logical volume, `/boot` is a slice of
@@ -247,19 +257,57 @@ beside it (`home`, `tmp`, `var/log`, ...). Swap is a plain partition on
 every disk that has the slice, not mirrored; every `efi` partition gets
 FreeBSD's loader, so a mirror starts from whichever disk is left.
 
+## Image: Talos's layout
+
+[Talos](talos.md) comes as a disk image with partitions of its own, and
+it takes a whole disk. Its layout is one **image** part and nothing
+else. The profile [`talos-1.14`](profiles.md#talos) carries it:
+
+```yaml
+disks:
+  parts:
+    - {type: image, target: [first], size: all}
+```
+
+| Field | Meaning |
+|---|---|
+| `type: image` | the part |
+| `target` | one entry: `first`, or a regular expression on the device path that finds one disk |
+| `size` | `all`: the whole disk |
+
+No other field is taken, and no other part: `an image part is the whole
+disk: it stands alone in its layout`. A list of disks is refused, since
+the image goes on one. There is no RAID for it. The disk is erased
+whole, and the other disks stay as they are. `target: ["nvme1n1$"]`
+takes another disk than the first.
+
+No published layout has an image part, because versions of ump up to
+0.11 cannot save layouts beside one. In your own `layouts.yaml` it works
+like any other, under a name you choose, unless an ump of such a version
+uses the same file.
+
+This version of ump reads and checks such a layout, and does not
+install with it yet.
+
 ## Which system takes which layout
 
 | System | Layouts |
 |---|---|
 | Ubuntu, Debian, NixOS, Arch Linux, CachyOS | those of slices, md and lvm parts: `lvm-linear`, `lvm-striped`, `lvm-raid1`, `lvm-example`, and yours |
 | FreeBSD | those with a zfs part: `zfs`, `zfs-mirror`, `zfs-raidz`, and yours |
+| Talos | those with an image part: the one in its profile, and yours |
 
 The other way round is refused before the server is touched, by name:
 `--layout zfs-mirror` for Ubuntu ("layout zfs-mirror is a ZFS layout,
 which only FreeBSD takes"), `--layout lvm-raid1` for FreeBSD ("layout
 lvm-raid1 has md, LVM or Linux file systems, which freebsd-15.1 does
 not take"), and `--os freebsd-15.1` over a profile whose layout is one
-of the others: take the FreeBSD profile instead.
+of the others: take the FreeBSD profile instead. So is a layout that
+partitions for Talos ("layout lvm-linear is for systems that ump
+partitions: Talos partitions its disk itself; its layout is one image
+part (docs/talos.md)"), and one with an image part for any other system
+("layout inline is Talos's own disk image, which only Talos takes"; a
+layout that a profile carries has the name `inline`).
 
 ## The published layouts
 

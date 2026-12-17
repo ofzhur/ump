@@ -548,7 +548,7 @@ func TestZFSLayoutRules(t *testing.T) {
 			t.Errorf("%s in a profile's own layout: %v, want %q", c.name, err, c.want)
 		}
 	}
-	if err := layout("      - {type: raid, target: [first], size: rest, filesystem: ext4, mountpoint: /}\n").Validate(); err == nil || !strings.Contains(err.Error(), `unknown part type "raid" (slice, md, lvm, zfs)`) {
+	if err := layout("      - {type: raid, target: [first], size: rest, filesystem: ext4, mountpoint: /}\n").Validate(); err == nil || !strings.Contains(err.Error(), `unknown part type "raid" (slice, md, lvm, zfs, image)`) {
 		t.Errorf("an unknown type: %v", err)
 	}
 	if len(ZFSRaid) != 4 || ZFSRaid[0] != "stripe" || ZFSRaid[1] != "mirror" || ZFSRaid[5] != "raidz" || ZFSRaid[6] != "raidz2" {
