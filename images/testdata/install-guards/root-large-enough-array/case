@@ -1,0 +1,9 @@
+# and 4 GiB without a mirror
+disk vda 21474836480
+disk vdb 21474836480
+unpacked_mb=1100
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: md, target: [".*"], size: 2G, raid: 0, filesystem: ext4, mountpoint: /}
+END

@@ -40,7 +40,7 @@ TEST_ARCH   ?= $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 IMAGE_VERSION ?= $(shell date -u +%Y.%m.%d)
 CONTAINER  ?= $(shell command -v docker || command -v podman)
 
-.PHONY: all build install test vet fmt fmt-check check scripts-check network-test keep-plan-test freebsd-plan-test freebsd-render-test freebsd-install-test keep-loop-test keep-data-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
+.PHONY: all build install test vet fmt fmt-check check scripts-check network-test install-guards-test disks-test keep-plan-test freebsd-plan-test freebsd-render-test freebsd-install-test keep-loop-test keep-data-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
 
 all: build
 
@@ -73,6 +73,9 @@ scripts-check: ## syntax-check the shell scripts of the rescue images, the insta
 network-test: ## render the network configuration of install.sh for every case and compare it with images/testdata/network (needs bash 4 or later and jq)
 	@images/test-network.sh
 
+install-guards-test: ## what install.sh makes sure of before it writes, for every machine of images/testdata/install-guards: the plan, the refusals, what is released and wiped, how a run ends, which files it asks for, the plans of the published layouts (needs bash 4 or later and jq)
+	@images/test-install-guards.sh
+
 keep-plan-test: ## make the keep-data plan of install.sh for every machine of images/testdata/keep-data and compare; check its guards (needs bash 4 or later and jq)
 	@images/test-keep-plan.sh
 
@@ -82,7 +85,7 @@ freebsd-plan-test: ## plan FreeBSD with install.sh for every machine of images/t
 freebsd-render-test: ## render what install/freebsd/install.sh plans and writes (the disks of a plan found again, the partitions and the pool, rc.conf for every uplink, pf.conf, loader.conf, the record) and compare it with images/testdata/freebsd-render (needs sh and jq)
 	@images/test-freebsd-render.sh
 
-check: fmt-check vet test scripts-check network-test keep-plan-test freebsd-plan-test freebsd-render-test ## gofmt, go vet, the tests, the script syntax checks, the network test, the keep-data plan test, the FreeBSD plan test and the render test of the installer for FreeBSD
+check: fmt-check vet test scripts-check network-test install-guards-test keep-plan-test freebsd-plan-test freebsd-render-test ## gofmt, go vet, the tests, the script syntax checks, the network test, the test of what the installer checks before it writes, the keep-data plan test, the FreeBSD plan test and the render test of the installer for FreeBSD
 
 FUZZTIME ?= 10s
 
@@ -162,6 +165,9 @@ pxe-install-test: ## install a machine of TEST_ARCH unattended in QEMU from ump 
 
 freebsd-install-test: ## install FreeBSD on a machine of TEST_ARCH in QEMU with install/freebsd/install.sh, from the FreeBSD rescue image on staged disks: the refusals, the installation, the new system (LAYOUT=zfs-mirror or zfs-raidz: also without its first disk; PLAN=none, SERIALS=1, LEFT=12, UPLINK=dhcp, AGAIN=1, FIRMWARE=bios on amd64: see the script)
 	images/freebsd/test-install.sh $(TEST_ARCH)
+
+disks-test: ## run install.sh on a machine of TEST_ARCH in QEMU on disks that it has to refuse or to leave alone: a kept array named md0, one disk with two paths, LVM on RAID 1 installed again, a file system without a mount point, an image that is missing, a volume group on a chosen and on a kept disk, a copy of a chosen disk, a dead disk (OS, default debian-13; CASES="no-image two-paths" for some)
+	ARCH=$(TEST_ARCH) images/test-disks.sh $(CASES)
 
 keep-loop-test: ## run the keep-data looks and writes of install.sh on file systems in loop devices: what a look leaves of them, installations that fail half-way and the next ones (as root on Linux; else in a privileged container)
 	CONTAINER=$(CONTAINER) images/test-keep-loop.sh

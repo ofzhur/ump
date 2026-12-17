@@ -1,4 +1,5 @@
 === lvm
+==> writing begins
 ==> keep-data: writing begins
 ==> formatting /dev/mapper/vg0-root (ext4, /)
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -29,6 +30,7 @@ saved for a second attempt: state aside= device=/dev/mapper/vg0-root root=gone s
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === lvm-format
+==> writing begins
 ==> keep-data: writing begins
 ==> formatting /dev/mapper/vg0-root (ext4, /)
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -65,6 +67,7 @@ saved for a second attempt: state aside= device=/dev/mapper/vg0-root root=gone s
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === lvm-keep-root
+==> writing begins
 ==> keep-data: writing begins
 ==> the old system moves into /old-root-20260102-030405 on /dev/mapper/vg0-root
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -97,6 +100,7 @@ saved for a second attempt: state aside=old-root-20260102-030405 device=/dev/map
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === btrfs-subvolumes
+==> writing begins
 ==> keep-data: writing begins
 ==> deleting the old root subvolume @ of /dev/vda2
 kd_write: status 0; it ran:
@@ -121,6 +125,7 @@ saved for a second attempt: state aside= default= device=/dev/vda2 root=gone sta
   fstab: UUID=715fc437-210c-5242-bc49-5a07f9b90747 /.snapshots btrfs subvol=@snapshots 0 0
   fstab: UUID=769B-CE7F /boot/efi vfat umask=0077 0 1
 === btrfs-subvolumes-keep-root
+==> writing begins
 ==> keep-data: writing begins
 ==> the old root subvolume @ is now @-old-20260102-030405
 kd_write: status 0; it ran:
@@ -147,6 +152,7 @@ saved for a second attempt: state aside=@-old-20260102-030405 default= device=/d
   fstab: UUID=715fc437-210c-5242-bc49-5a07f9b90747 /.snapshots btrfs subvol=@snapshots 0 0
   fstab: UUID=769B-CE7F /boot/efi vfat umask=0077 0 1
 === btrfs-default-named
+==> writing begins
 ==> keep-data: writing begins
 ==> the default subvolume of /dev/vda2 is its top while @ is replaced
 ==> deleting the old root subvolume @ of /dev/vda2
@@ -175,6 +181,7 @@ saved for a second attempt: state aside= default=restore device=/dev/vda2 root=g
   fstab: UUID=715fc437-210c-5242-bc49-5a07f9b90747 /.snapshots btrfs subvol=@snapshots 0 0
   fstab: UUID=769B-CE7F /boot/efi vfat umask=0077 0 1
 === md-home-reiserfs
+==> writing begins
 ==> keep-data: writing begins
 ==> formatting /dev/sda2 (ext4, /)
 kd_write: status 0; it ran:
@@ -200,6 +207,7 @@ saved for a second attempt: state aside= device=/dev/sda2 root=gone stamp=202601
   fstab: UUID=dddddddd-0000-4000-8000-000000000002 /var/lib ext3 defaults 0 2
   fstab: UUID=dddddddd-0000-4000-8000-000000000003 /var/cache ext4 defaults 0 2
 === resume
+==> writing begins
 ==> keep-data: writing begins
 ==> formatting /dev/mapper/vg0-root (ext4, /)
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -229,6 +237,7 @@ saved for a second attempt: state aside= device=/dev/mapper/vg0-root root=gone s
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === resume-keep-root
+==> writing begins
 ==> keep-data: writing begins
 ==> what the interrupted installation unpacked moves into /failed-install-20260102-030405 on /dev/mapper/vg0-root (it can be removed)
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -256,6 +265,7 @@ saved for a second attempt: state aside=old-root-20260101-000000 device=/dev/map
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === resume-move
+==> writing begins
 ==> keep-data: writing begins
 ==> the old system moves into /old-root-20260101-000000 on /dev/mapper/vg0-root
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -288,6 +298,7 @@ saved for a second attempt: state aside=old-root-20260101-000000 device=/dev/map
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === resume-ram
+==> writing begins
 ==> keep-data: writing begins
 ==> formatting /dev/mapper/vg0-root (ext4, /)
 ==> formatting /dev/vda2 (ext4, /boot)
@@ -315,6 +326,7 @@ saved for a second attempt: state aside= device=/dev/mapper/vg0-root root=gone s
   fstab: /dev/mapper/vg0-swap none swap sw 0 0
   fstab: tmpfs /tmp tmpfs nosuid,nodev,size=1G 0 0
 === resume-btrfs
+==> writing begins
 ==> keep-data: writing begins
 kd_write: status 0; it ran:
   rm -rf BOX/old BOX/unsaved
@@ -335,6 +347,7 @@ saved for a second attempt: state aside= default= device=/dev/vda2 root=gone sta
   fstab: UUID=715fc437-210c-5242-bc49-5a07f9b90747 /.snapshots btrfs subvol=@snapshots 0 0
   fstab: UUID=769B-CE7F /boot/efi vfat umask=0077 0 1
 === resume-btrfs-keep-root
+==> writing begins
 ==> keep-data: writing begins
 ==> the subvolume @ of the interrupted installation is now @-failed-20260102-030405 (it can be deleted)
 kd_write: status 0; it ran:

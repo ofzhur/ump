@@ -1,0 +1,8 @@
+==> disks (5): /dev/vda (20G SSD), /dev/vdb (20G SSD), /dev/vdc (20G SSD), /dev/vdd (20G SSD), /dev/vde (20G SSD)
+==>   /dev/vda: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest lvm (vg0)
+==>   /dev/vdb: 1: rest lvm (vg0)
+==>   /dev/vdc: 1: rest lvm (vg0)
+==>   /dev/vdd: 1: rest lvm (vg0)
+==>   /dev/vde: 1: rest lvm (vg0)
+==>   vg0/root: 30G raid 5 ext4 at /
+==>   vg0/data: 30G raid 6 ext4 at /data

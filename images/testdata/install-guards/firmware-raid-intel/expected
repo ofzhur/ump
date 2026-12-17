@@ -1,0 +1,3 @@
+install.sh: /dev/sda is a member of a firmware RAID set (isw_raid_member): the installer does not install on those
+install.sh: nothing was written to the disks
+(exit status 2)

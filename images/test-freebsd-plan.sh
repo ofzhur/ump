@@ -71,17 +71,20 @@ section() { awk -v s="# --- $1" 'index($0, s) == 1 && !on {on = 1; next} on && /
 # says whether anything was written
 log() { printf '==> %s\n' "$*"; }
 warn() { echo "install.sh: warning: $*"; }
-eval "$(fn die)"
-[ "$(type -t die)" = function ] || { echo "test-freebsd-plan.sh: no die() in install/install.sh" >&2; exit 2; }
+wrote=0; at_end=""; eval "$(fn die)"; eval "$(fn the_end)"
+[ "$(type -t die)" = function ] && [ "$(type -t the_end)" = function ] || { echo "test-freebsd-plan.sh: no die() or the_end() in install/install.sh" >&2; exit 2; }
 FB="$(section "FreeBSD: ")"
+FACTS="$(section "what lies on the disks")"
 DISKS="$(section "the disks ")"
 PLAN="$(section "the plan: ")"
-[ -n "$FB" ] && [ -n "$DISKS" ] && [ -n "$PLAN" ] || { echo "test-freebsd-plan.sh: install/install.sh lacks its FreeBSD, disks or plan section" >&2; exit 2; }
+[ -n "$FB" ] && [ -n "$FACTS" ] && [ -n "$DISKS" ] && [ -n "$PLAN" ] || { echo "test-freebsd-plan.sh: install/install.sh lacks its FreeBSD section, or one of those about the disks and the plan" >&2; exit 2; }
 # the line that says whether a layout is FreeBSD's
-FBLINE="$(awk '/^fb=0; fb_wrote=0$/ {print; getline; print}' "$INSTALL")"
+FBLINE="$(awk '/^fb=0$/ {print; getline; print}' "$INSTALL")"
 [ -n "$FBLINE" ] || { echo "test-freebsd-plan.sh: install/install.sh does not set fb where it did" >&2; exit 2; }
 eval "$FB"
+eval "$FACTS"
 eval "$(fn print_layout)"
+eval "$(fn fetchable)"
 eval "$(fn fetch_manifest)"
 
 # Whatever could change a disk is a function here that only writes its
@@ -114,7 +117,8 @@ lsblk() {
 }
 blockdev() {
 	case "$1" in
-	--getsize64) jq -r --arg d "$2" '.blockdevices[] | select(.path == $d) | .size' "$CASE/lsblk.json" ;;
+	# (size null: the disk is there and cannot be read)
+	--getsize64) jq -re --arg d "$2" '.blockdevices[] | select(.path == $d) | .size // empty' "$CASE/lsblk.json" ;;
 	--getss) jq -r --arg d "$2" '.blockdevices[] | select(.path == $d) | ."log-sec" // 512' "$CASE/lsblk.json" ;;
 	*) echo "blockdev $*" >> "$CALLS" ;;
 	esac
@@ -127,11 +131,18 @@ fb_fact_resolvers() { echo "$resolvers"; }
 fb_fact_keys() { local i; for ((i = 1; i <= keys; i++)); do echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOiy2Pa5thF4H4bUQ5+xccU90Xt+8VpqYwHR9OKucTe$i key-$i@test"; done; }
 fb_fact_time() { echo 1795708800; }
 fb_fact_was() { if [ -f "$CASE/was$1" ]; then cat "$CASE/was$1"; fi; }
+# (nothing of these disks lies on several: images/test-install-guards.sh
+# has the machines where something does)
+disk_fact_wwid() { jq -r --arg d "$1" '.blockdevices[] | select(.path == $d) | .wwn // ""' "$CASE/lsblk.json"; }
+disk_fact_md() { :; }; disk_fact_arrays() { :; }; disk_fact_pvs() { :; }; disk_fact_btrfs() { :; }
 fb_fact_holds() { if [ -f "$CASE/holds$1.json" ]; then jq -c . "$CASE/holds$1.json"; else echo '[]'; fi; }
 # the storage of a case: the system's manifest, and that of the rescue
-# image it names
+# image it names; of the files it has only the headers are asked for
 curl() {
 	local url="${!#}"
+	case "$1 $url" in
+	"-fsSIL $storage/os/$os/$arch/"*|"-fsSIL $storage/rescue/$rescue/$arch/disk.img.zst") printf 'HTTP/2 200\r\ncontent-length: 95791290\r\n\r\n'; return 0 ;;
+	esac
 	case "$url" in
 	"$storage/os/$os/$arch/manifest.json")
 		jq -n --arg os "$os" --arg family "$family" --arg arch "$arch" --arg rescue "$rescue" --argjson unpacked "$unpacked_mb" '
@@ -219,7 +230,8 @@ run() { # run NAME EXPECTED COMMAND...: the command's output for NAME, side by s
 	(
 		CALLS="$WORK/$name.calls"
 		set +e
-		( set -e; "$@" ) > "$WORK/$name.out" 2>&1
+		# (it ends as the script does: what a refusal says, and its status)
+		( trap 'the_end "$?"' EXIT; set -e; "$@" ) > "$WORK/$name.out" 2>&1
 		rc=$?
 		[ "$rc" = 0 ] || echo "(exit status $rc)" >> "$WORK/$name.out"
 	) &
@@ -278,7 +290,7 @@ guard_stage() {
 	}
 	try() { # try WHAT: make_layout in a shell of its own, and what it called
 		: > "$CALLS"
-		set +e; ( set -e; make_layout ) > "$CALLS.out" 2>&1; rc=$?; set -e
+		set +e; ( trap 'the_end "$?"' EXIT; set -e; make_layout ) > "$CALLS.out" 2>&1; rc=$?; set -e
 		echo "=== $1: status $rc"
 		shown < "$CALLS.out"
 		echo "it ran:"
@@ -286,14 +298,14 @@ guard_stage() {
 		echo "left behind: $(cd "$box" && find . -mindepth 1 | LC_ALL=C sort | paste -sd' ' -)"
 		command rm -rf "$box"; command mkdir -p "$box"
 	}
-	fb_wrote=1
+	wrote=1
 	fb_image_sum="$(printf 'the image' | sha256sum | cut -d' ' -f1)"
 	try "the boot image and the boot config, on every disk of the mirror"
 	[ "$rc" = 0 ] || { echo "  NOT AS IT MUST BE"; return 1; }
 	fb_image_sum=99b4666494b93270957c6705cecdeb0a6396bd5e810e72ca30ca2803ea41cf6c
 	try "a download with another checksum than the manifest's"
 	[ "$rc" = 1 ] && ! grep -q '^sgdisk\|^mount' "$CALLS" || { echo "  NOT AS IT MUST BE"; return 1; }
-	keep=1; kd_wrote=0
+	keep=1; wrote=0
 	try "with --keep-data"
 	[ "$rc" = 2 ] && [ ! -s "$CALLS" ] || { echo "  NOT AS IT MUST BE"; return 1; }
 }

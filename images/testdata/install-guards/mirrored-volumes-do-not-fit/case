@@ -1,0 +1,11 @@
+# raid 1 takes each volume twice: 12 GiB twice is more than the group has
+disk vda 21474836480
+disk vdb 21474836480
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [".*"], size: rest, filesystem: lvm, vg: vg0}
+	- {type: lvm, vg: vg0, name: swap, size: 8G, raid: 0, filesystem: swap}
+	- {type: lvm, vg: vg0, name: root, size: 17G, raid: 1, filesystem: ext4, mountpoint: /}
+	- {type: lvm, vg: vg0, name: data, size: rest, raid: 1, filesystem: ext4, mountpoint: /data}
+END

@@ -243,17 +243,20 @@ var (
 	// storage (the entry script, the installer): it must reach the
 	// storage. Nothing was changed there.
 	ErrFetch = errors.New("the server could not fetch from the storage")
-	// ErrRefused is matched when the installer refused the
-	// specification or the machine (its exit status 2): nothing was
-	// changed, the server stays in UMP's rescue system. It is matched too
+	// ErrRefused is matched when the installer stopped before anything
+	// was written to the disks (its exit status 2): it refused the
+	// specification or the machine, or could not fetch the OS image's
+	// manifest or the image; the server stays in UMP's rescue system. An
+	// exit status 2 after it said that it writes, or after a run that
+	// wrote (Checkpoint.Wrote), matches ErrFailed. It is matched too
 	// when the wipe refused the disks before it changed anything (Wipe);
 	// the server stays in the provider's rescue system. Its text names no
 	// program: the error says which one refused.
 	ErrRefused = errors.New("refused on the server")
 	// ErrFailed is matched when a script on the server failed: the entry
 	// script (also when it could not fetch UMP's rescue image), or a step
-	// of the installer (also when it could not fetch the OS image; the
-	// disks may be written; the server stays in UMP's rescue system). The
+	// of the installer after writing had begun (the disks may be
+	// half-written; the server stays in UMP's rescue system). The
 	// error carries the script's last line, where it wrote one. It is
 	// matched too when UMP's rescue system no longer has the installer's
 	// run this checkpoint started (the disks may be written), and when
@@ -688,9 +691,11 @@ const (
 
 // lineWriter passes what is written to it on line by line: to out as it
 // comes, each "==> " line to progress, and keeps the last lines that are
-// not progress, for an error. It keeps no more of the output than that:
-// whether a line held the jump's marker (marker), a "==> " line
-// (progressed) or an error of the installer ("install.sh:", installer).
+// not progress, for an error (the installer's "nothing was written to
+// the disks" comes after its reason, and is none). It keeps no more of
+// the output than that: whether a line held the jump's marker (marker), a "==> " line
+// (progressed) or an error of the installer ("install.sh:", installer),
+// and whether one said that the installer writes (writing).
 type lineWriter struct {
 	out      io.Writer
 	progress func(string)
@@ -702,7 +707,7 @@ type lineWriter struct {
 	partial []byte
 	tail    []string
 	// what the lines held
-	marker, progressed, installer bool
+	marker, progressed, installer, writing bool
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -742,6 +747,7 @@ func (w *lineWriter) line(l string) {
 	w.marker = w.marker || strings.Contains(l, iinst.BootMarker)
 	w.progressed = w.progressed || strings.Contains(l, "==> ")
 	w.installer = w.installer || strings.Contains(l, "install.sh:")
+	w.writing = w.writing || iinst.WritingBegins(l)
 	l = clip(l, maxShown)
 	if strings.HasPrefix(l, "==> ") {
 		if w.progress != nil {
@@ -749,7 +755,7 @@ func (w *lineWriter) line(l string) {
 		}
 		return
 	}
-	if strings.TrimSpace(l) == "" {
+	if strings.TrimSpace(l) == "" || iinst.NothingWritten(l) {
 		return
 	}
 	w.tail = append(w.tail, l)
@@ -776,12 +782,21 @@ func (w *lineWriter) entry(status int) iinst.EntryResult {
 	return iinst.EntryOutcome(w.marker, w.progressed, status)
 }
 
-// installerResult is what came of the installer, from its lines and its
-// exit status (internal/install.Installer).
-func (w *lineWriter) installerResult(status int) iinst.InstallerResult {
+// installerResult is what came of the installer, from its lines, its
+// exit status (internal/install.Installer), and whether an earlier run
+// wrote to the disks already.
+func (w *lineWriter) installerResult(status int, wrote bool) iinst.InstallerResult {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return iinst.InstallerOutcome(w.progressed || w.installer, status)
+	return iinst.InstallerOutcome(w.progressed || w.installer, wrote || w.writing, status)
+}
+
+// saidWriting says whether a line so far said that the installer writes
+// to the disks from there on (internal/install.WritingBegins).
+func (w *lineWriter) saidWriting() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writing
 }
 
 // clip cuts s to n bytes at most, at a character's start, and marks the

@@ -131,10 +131,10 @@ func (e *testEnv) remoteFreeBSD(argv []string, cmd string, inProviderRescue bool
 		case "before":
 			return plan + "==> fetching the manifest\n", "Connection reset by peer\n", 255, true
 		case "after":
-			return plan + "==> fetching the manifest\n==> releasing the disks\n==> wiping the disks\n", "Connection reset by peer\n", 255, true
+			return plan + "==> fetching the manifest\n==> releasing the disks\n==> writing begins\n==> wiping the disks\n", "Connection reset by peer\n", 255, true
 		}
 		fb.staged = true
-		return plan + "==> fetching the manifest\n==> image freebsd-15.1 version 2026.11.26: FreeBSD 15.1-RELEASE, installed from the UMP FreeBSD rescue system (freebsd-15.1 2026.11.26, 592 MB of memory at least)\n==> releasing the disks\n==> wiping the disks\n==> writing the FreeBSD rescue system to /dev/sda\n==> staged: the UMP FreeBSD rescue system is on the disks, with its boot config; a reboot starts it, and the installation goes on there\n", "", 0, true
+		return plan + "==> fetching the manifest\n==> image freebsd-15.1 version 2026.11.26: FreeBSD 15.1-RELEASE, installed from the UMP FreeBSD rescue system (freebsd-15.1 2026.11.26, 592 MB of memory at least)\n==> releasing the disks\n==> writing begins\n==> wiping the disks\n==> writing the FreeBSD rescue system to /dev/sda\n==> staged: the UMP FreeBSD rescue system is on the disks, with its boot config; a reboot starts it, and the installation goes on there\n", "", 0, true
 	case cmd == "systemctl reboot" && fb.staged && !e.installed:
 		e.reboots++
 		e.apiReboot()
@@ -436,7 +436,7 @@ func TestReinstallFreeBSDStops(t *testing.T) {
 	e.fb = fakeFreeBSD{}
 	e.installExit = 2
 	errOut, code = run()
-	if code != 1 || !strings.HasSuffix(errOut, "ump: the installer refused the specification or the machine (exit status 2, see above); nothing was changed, web-01 stays in the UMP rescue system\n") || e.privateOf("fake/1") != "" || e.reboots != 0 {
+	if code != 1 || !strings.HasSuffix(errOut, "ump: the installer stopped before anything was written to the disks of web-01 (exit status 2, see above); the server stays in the UMP rescue system (ump ssh web-01 --staging)\n") || e.privateOf("fake/1") != "" || e.reboots != 0 {
 		t.Errorf("refused by the first step: code %d, private %q\n%s", code, e.privateOf("fake/1"), errOut)
 	}
 	e.installExit = 0
@@ -474,7 +474,7 @@ func TestReinstallFreeBSDStops(t *testing.T) {
 		msg  string
 	}{
 		{"refused", fakeFreeBSD{exit: 2}, 1, "install.sh: the plan's disk /dev/sdb (10 GiB) is not here\ninstall.sh: nothing was written to the disks\n",
-			"ump: the installer for FreeBSD refused the specification or the machine (exit status 2, see above) and wrote nothing; web-01 stays in the UMP FreeBSD rescue system (ump ssh web-01 --staging): its disks hold that rescue system alone, and the old system is gone; the same reinstall again starts over, through the provider's rescue system\n"},
+			"ump: the installer for FreeBSD stopped before it wrote anything (exit status 2, see above); web-01 stays in the UMP FreeBSD rescue system (ump ssh web-01 --staging): its disks hold that rescue system alone, and the old system is gone; the same reinstall again starts over, through the provider's rescue system\n"},
 		{"failed", fakeFreeBSD{exit: 1}, 1, "install.sh: failed while unpacking base.txz (exit status 1)\n",
 			"ump: the installation on web-01 failed in the UMP FreeBSD rescue system (exit status 1, see above); the server stays there (ump ssh web-01 --staging), and a reboot finds no system on its disks; the same reinstall again starts over, through the provider's rescue system\n"},
 		{"the connection ended", fakeFreeBSD{exit: 255}, 5, "==> releasing the disks\n",

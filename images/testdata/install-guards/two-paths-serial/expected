@@ -1,0 +1,3 @@
+install.sh: /dev/sdc and /dev/sdd are one disk (serial number ZC1A2B33): two paths to it. The installer does not install on multipath disks
+install.sh: nothing was written to the disks
+(exit status 2)

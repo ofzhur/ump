@@ -28,7 +28,8 @@
 # again, at an offset the server has, changes nothing and never shortens
 # the log) and the result (URL/api/v1/report) until the server
 # acknowledges it, and reboots only after that, and only when the
-# installation succeeded. A refusal (exit status 2) writes nothing.
+# installation succeeded. Exit status 2, this script's or install.sh's,
+# means that nothing was written to the disks.
 set -u
 umask 077
 boot=/etc/ump/boot
@@ -349,7 +350,13 @@ run_install() {
 		systemctl reboot
 		return 0
 	fi
-	say "the unattended installation failed (exit status $rc, see $log); the machine stays in the rescue system"
+	# an installer from before it looked at everything first could end with 2
+	# after it wrote; the line says that it began
+	if [ "$rc" = 2 ] && ! grep -qxE '==> (writing begins|keep-data: writing begins|wiping the disks)' "$log"; then
+		say "the unattended installation stopped before anything was written to the disks (exit status 2, see $log); the machine stays in the rescue system"
+	else
+		say "the unattended installation failed (exit status $rc, see $log); the machine stays in the rescue system"
+	fi
 	exit "$rc"
 }
 

@@ -52,9 +52,9 @@ given. In the old system, first:
 - **An xfs root wants a clean shutdown.** After a reset its log holds
   what a read-only look cannot see, the old system is not found, and
   the refusal says so. Then mount it once in the rescue system, which
-  replays the log (`ump ssh NAME --staging`, `mount /dev/vg0/root /mnt;
-  umount /mnt`), and run the command again. An ext4 or btrfs root is
-  read as the disk has it, with a warning.
+  replays the log (`ump ssh NAME --staging`, `vgchange -ay; mount
+  /dev/vg0/root /mnt; umount /mnt`), and run the command again. An ext4
+  or btrfs root is read as the disk has it, with a warning.
 
 The storage must serve this version's installer and a current rescue
 image: an older `install/install.sh` does not know `--keep-data` and
@@ -105,8 +105,9 @@ What differs is the middle:
    makes now has that hash: a disk that changed meanwhile, another
    option, or another image on the storage is a refusal. It formats
    only devices the confirmed plan names, each once, and only while
-   they hold the UUID the plan saw. The line `==> keep-data: writing
-   begins` marks the first write; before it, nothing was changed.
+   they hold the UUID the plan saw. The lines `==> writing begins` and
+   `==> keep-data: writing begins` come right before the first write;
+   until then, nothing was changed.
 7. **The reboot**, the check of the new system, the record and the
    provisioning, as always.
 
@@ -414,8 +415,8 @@ be run again from the rescue system, with other options.
 | Exit status | What happened | The disks |
 |---|---|---|
 | 2 | a check failed before the server was touched | as they were, the old system runs |
-| 3 | a question was answered no, the installer refused the machine or the plan or stopped before its first write, or `--yes` did not take the plan | as they were; the server is in the rescue system, [the way back](#a-no-and-the-way-back) in the last line |
-| 1, `Nothing was written` in the message | the installer could not be fetched, the plan run failed, the plan could not be read back or was not the plan shown, or the installation failed before `writing begins` | as they were; the same |
+| 3 | a question was answered no, the installer stopped before anything was written (it refused the machine or the plan, or failed before its first write), or `--yes` did not take the plan | as they were; the server is in the rescue system, [the way back](#a-no-and-the-way-back) in the last line |
+| 1, `Nothing was written` in the message | the installer could not be fetched, the plan could not be read back or was not the plan shown, or an older installer failed with another status than 2 before its line `==> keep-data: writing begins` | as they were; the same |
 | 1, `after the installer began to write` | the installation failed after `==> keep-data: writing begins` | the old root is gone, or with `--keep-root` moved aside; the volumes the plan keeps hold their data |
 | 5 | the connection ended, or the new system did not answer after the reboot | the message says whether the installer had begun to write |
 

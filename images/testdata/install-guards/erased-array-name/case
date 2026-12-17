@@ -1,0 +1,13 @@
+# an array with the name 0 lies on the disks that are erased, and does not
+# run: its number is free when the new one is made
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk nvme1n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123457 wwid=eui.0025388b01234568
+dev nvme0n1p1 part nvme0n1 fs=linux_raid_member
+dev nvme1n1p1 part nvme1n1 fs=linux_raid_member
+arrays='ARRAY /dev/md/0  level=raid1 metadata=1.2 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41 name=web-01:0
+   devices=/dev/nvme1n1p1,/dev/nvme0n1p1'
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: md, target: [".*"], size: rest, raid: 1, filesystem: ext4, mountpoint: /}
+END

@@ -1,0 +1,3 @@
+install.sh: layout test, part 1 (slice): the btrfs 5a01d5e5-84c2-4a70-a0ee-fd27fe9c4cee is on /dev/sda, which would be erased, and on /dev/sdb, which is left alone: take both, or neither
+install.sh: nothing was written to the disks
+(exit status 2)

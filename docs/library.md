@@ -685,17 +685,17 @@ err = install.Run(ctx, in, &cp)
   script, UMP's rescue image, the installer and the OS image from the
   storage itself, not through the program. A server that cannot fetch
   the entry script or the installer fails with `ErrFetch`; one that
-  cannot fetch UMP's rescue image or the OS image fails with `ErrFailed`,
-  whose message carries the script's last line. Up to the OS image's
-  manifest the disks are untouched (the image itself is fetched after
-  they were partitioned), but the server may be in the provider's
-  rescue system or in UMP's.
+  cannot fetch UMP's rescue image fails with `ErrFailed`, whose message
+  carries the script's last line. The installer asks for the OS image
+  before it writes, and for the files of its own that it needs: one that
+  is not there fails with `ErrRefused`, the disks untouched, and only a
+  download that breaks after that with `ErrFailed`. The server may be in the provider's rescue system or in
+  UMP's then.
 - **It cleans up when it gives up.** A program that gives up before the
-  installer may have written the disks (at a step before
-  `run-installer`, or at `run-installer` with `started` false) calls
-  `LeaveRescue` with `in.RescueEntry()` on the provider's way: it
-  disarms the provider's rescue system where this checkpoint's arm may
-  have gone out and the provider says it is still armed (at some
+  installer may have written the disks (`Checkpoint.MayHaveWritten` is
+  false) calls `LeaveRescue` with `in.RescueEntry()` on the provider's
+  way: it disarms the provider's rescue system where this checkpoint's
+  arm may have gone out and the provider says it is still armed (at some
   providers, OVHcloud's dedicated servers, it stays the boot option
   until disarmed), and records the checkpoint at `done`. Then the
   program resets the server through the provider (`Power.Reboot`),
@@ -770,7 +770,7 @@ stops at the first that fails, the checkpoint saying where.
 | `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; a reset that may have gone out is not sent again |
 | `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
 | `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) and its word, and pins its host key | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
-| `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
+| `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; it is started again, with `wrote` set before, where the server has an ended run of another ID instead and no call read this one's log; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
 | `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
 | `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute) | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
 | `verify` | `Verify` | waits until the new system lets the administrator in, with the host key the installer recorded pinned, and reads its name, its root device and `/etc/ump/install` | waits again; when the wait runs out and UMP's rescue system still answers, the checkpoint goes back to `reboot` |
@@ -792,11 +792,18 @@ The outcomes of the scripts are those of the CLI. The entry script ends
 with the jump, or stops before it: with status 3 when the machine has
 too little memory for the image (`ErrNoMemory`, nothing changed), and
 without a line of its own when the server could not fetch it
-(`ErrFetch`, with the last line the server wrote). The installer's status is 0 when it is done, 2 when it
-refused the specification or the machine (`ErrRefused`, nothing
-changed), 1 (or another after its own lines) when a step failed
-(`ErrFailed`, the disks may be written), and a connection that ended
-during it is `ErrConnectionLost`. A detached run goes on when the
+(`ErrFetch`, with the last line the server wrote). The installer's
+status is 0 when it is done, 2 when it stopped before anything was
+written to the disks
+(`ErrRefused`: it refused the specification or the machine, or could not
+fetch what it needs), 1 (or another after its own lines) when writing
+had begun and the installation failed (`ErrFailed`, the disks may be
+half-written), and a connection that ended during it is
+`ErrConnectionLost`. The status alone is not believed: a storage may
+have an older installer, which could end with 2 after the wipe. A 2
+after its line `==> writing begins`, `==> keep-data: writing begins` or
+`==> wiping the disks` is `ErrFailed`, and so is a 2 of a run after one
+that wrote. A detached run goes on when the
 connection is lost: the step dials again for `Waits.Down`, and then
 returns `ErrConnectionLost`; the next call follows the run. After a
 failure the server stays in UMP's rescue system, and the step runs
@@ -849,6 +856,18 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   a line), `ended`, and `record_unread` (it ended with 0, and its
   record is still to be read: the next call reads it, and runs the
   installer no more).
+- `wrote` says that the installer wrote to the disks, or may have. It is
+  recorded as soon as the installer's line that writing begins is read,
+  also when the run ends in a later call; when a run ended with another
+  status than 2; when UMP's rescue system no longer has the run, or has
+  another one in its place; and when the connection of an attached run
+  broke. It stays, also after `Restart`, which sets it where the
+  installer was started and nobody read the end of its run.
+  `MayHaveWritten` answers from it, from the step and
+  `started`, and from `wipe`, whether the disks may differ from what they
+  were: a program asks that before it starts the old system again. What
+  is not known counts as written. A checkpoint without `wrote` (an older
+  version's) is read by its step.
 - `recorded` is the installer's record of the new system: its
   `host_keys` (one per type) and the `facts` of `/etc/ump/install`,
   which `Verify`'s `system.facts` replace. A key in `recorded` is one
@@ -1259,7 +1278,9 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   arm is used up), else the disks; a boot refuses a few dials first.
 - **`Options`** are the knobs: the image's version, and an image
   without the runner; the outcomes of the entry script and of the
-  installer (refused, failed, a fetch that failed, a lost connection);
+  installer (refused, failed, a fetch that failed, a lost connection),
+  with the lines `install.sh` has for each, `==> writing begins` among
+  those of one that wrote;
   how long a detached run takes; a record without keys; a reset that
   does not take; the running system's port; UMP's rescue system without
   a word (`NoWord`, as an entry script that passes none on leaves it) or
@@ -1318,7 +1339,8 @@ use it as well.
   the installation's steps, the entry into the provider's rescue system
   and the wipe of the disks, and
   **`ErrConnectionLost`**, **`ErrAuth`** and **`ErrOutputTooLong`** from
-  its transport as well. The wipe's are `ErrRefused` (nothing changed),
+  its transport as well. The installer's `ErrRefused` says that nothing
+  was written to the disks. The wipe's are `ErrRefused` (nothing changed),
   `ErrFailed` (signatures left on the disks it names, another exit
   status, or output it cannot read), `ErrConnectionLost` (call again),
   `ErrCheckpoint`, and `ErrAuth` from its login (nothing changed).
@@ -1349,6 +1371,16 @@ way](#host-keys-on-the-way)). A program that sets none of them installs
 as before, with UMP's rescue system checked by its word.
 `install.Start` refuses Talos with `ErrNotCovered`.
 
+Also in `pkg/install`:
+
+- `Checkpoint.Wrote` (`wrote` in the JSON; the format stays 1, and
+  v0.11.0 ignores it) and `Checkpoint.MayHaveWritten`.
+- An installer that ends with status 2 after it wrote, or after a run
+  that wrote, is `ErrFailed`, not `ErrRefused`. `ErrRefused` covers every
+  end before the first write, where v0.11.0 had `ErrFailed` for a
+  manifest that could not be fetched: the installer that the storage
+  serves says so by its status.
+
 In `pkg/profile`:
 
 - `Published.Needs` and the constant `NeedsMachineConfig`;
@@ -1357,4 +1389,7 @@ In `pkg/profile`:
   profile for Talos, and has to refuse a family it does not know;
 - the part type `image` of a `Layout`, and `Layout.IsImage`. The
   published `layouts.yaml` has none, since v0.11.0 and older refuse it:
-  the profile `talos-1.14` holds its layout itself.
+  the profile `talos-1.14` holds its layout itself;
+- `Layout.Validate`, and with it the check of a profile, refuses an
+  `ext4`, `xfs`, `btrfs` or `vfat` part without a mountpoint, which no
+  installer could install.

@@ -169,8 +169,9 @@ reinstall, a reboot, a stop and a rescue ask for confirmation on a
 terminal and require `--yes` without one; ump never prompts when stdin
 is not a terminal but fails with exit code 3 and says what was needed;
 the installer refuses to run outside the UMP rescue system; a layout
-whose targets match no disk, or an array with too few members, stops the
-installation before any disk is touched; `ump server rescue` never takes
+that does not fit the machine's disks, or an image the storage does not
+have, stops the installation before anything is written to a disk, and
+ump says so; `ump server rescue` never takes
 a way in that would erase a machine (only `reinstall` may, on an OVH VPS,
 since it erases the machine anyway). Credentials are references, never
 plaintext in the configuration, and `ump config isp list` never shows

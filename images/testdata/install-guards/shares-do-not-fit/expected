@@ -1,0 +1,3 @@
+install.sh: layout test, part 3 (slice): /dev/vda has 20478 MB for partitions, and those with a size of their own take 20479 MB up to this one
+install.sh: nothing was written to the disks
+(exit status 2)

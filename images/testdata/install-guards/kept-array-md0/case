@@ -1,0 +1,18 @@
+# an array of the disks that are left alone runs as md0: the new one is md1,
+# and the old one is neither stopped nor cleared
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk nvme1n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123457 wwid=eui.0025388b01234568
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+dev sda1 part sda fs=linux_raid_member
+dev sdb1 part sdb fs=linux_raid_member
+dev md0 raid1 sda1,sdb1 fs=ext4
+arrays='ARRAY /dev/md/md0  level=raid1 metadata=1.2 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41
+   devices=/dev/sdb1,/dev/sda1'
+mounts='/dev/md0 /mnt/kept'
+wanted="/dev/nvme0n1 /dev/nvme1n1"; install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: md, target: [".*"], size: rest, raid: 1, filesystem: ext4, mountpoint: /}
+END

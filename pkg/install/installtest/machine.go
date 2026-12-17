@@ -79,10 +79,11 @@ const (
 	Succeed Outcome = ""
 	// Refuse: the entry script stops before the jump, the machine having
 	// too little memory (exit status 3); the installer refuses the
-	// specification (exit status 2). Nothing is changed.
+	// specification before it writes (exit status 2). Nothing is changed.
 	Refuse Outcome = "refuse"
-	// Fail: the entry script fails (exit status 1); the installer fails
-	// after it wrote the disks (exit status 1), which then boot nothing.
+	// Fail: the entry script fails (exit status 1); the installer says
+	// that writing begins and fails after it wrote the disks (exit status
+	// 1), which then boot nothing.
 	Fail Outcome = "fail"
 	// FetchFail: the script or the installer cannot be fetched from the
 	// storage (curl's exit status 22).
@@ -1129,9 +1130,9 @@ func (m *Machine) installedFacts() map[string]string {
 
 // The installer's lines, by its outcome.
 var (
-	linesDone    = []string{"==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
-	linesFailed  = []string{"==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "install.sh: mkfs.ext4 /dev/vg0/root failed"}
-	linesRefused = []string{"==> reading the specification", "install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1)"}
+	linesDone    = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
+	linesFailed  = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "install.sh: mkfs.ext4 /dev/vg0/root failed"}
+	linesRefused = []string{"==> reading the specification", "install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1)", "install.sh: nothing was written to the disks"}
 )
 
 // installAttached runs the installer attached to the session, as UMP's
@@ -1169,7 +1170,7 @@ func (m *Machine) installAttached(c *Command) result {
 		m.mu.Unlock()
 		return result{status: 1}
 	case LoseConnection:
-		writeLines(c, linesDone[:2])
+		writeLines(c, linesDone[:4])
 		m.mu.Lock()
 		m.disks = "broken"
 		m.mu.Unlock()

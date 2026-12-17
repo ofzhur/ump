@@ -401,7 +401,7 @@ wait "$reinstall_pid" && rc=0 || rc=$?
 reinstall_pid=""
 [ "$rc" = 1 ] || { cat "$rlog"; fail "ump server reinstall: exit status $rc, not 1"; }
 check "ump server reinstall: refused, nothing written, nothing recorded, exit status 1" \
-	grep -q 'the installation of pxe-test was refused (exit status 2: /dev/vda has partitions, .*); nothing was written, nothing is recorded' "$rlog"
+	grep -q 'the installation of pxe-test stopped before anything was written to its disks (exit status 2: /dev/vda has partitions, .*); nothing is recorded' "$rlog"
 check "console: the rescue system says why, and stays" grep -q 'the unattended installation is refused: /dev/vda has partitions, .*; nothing was written, the machine stays in the rescue system' "$WORK/serial.log"
 check "the machine is in the rescue system still, with the reason for whoever logs in" gssh 'test -f /etc/ump-rescue-version && grep -q "the unattended installation is refused" /etc/motd'
 check "the outcome: failed, with the arm" jq -e --arg a "$arm" '.arm == $a and .phase == "failed" and .exit == 2' "$outcome_file"

@@ -153,6 +153,15 @@ type Checkpoint struct {
 	DiskBoot bool `json:"disk_boot,omitempty"`
 	// Run is the installer's run, once RunInstaller started one.
 	Run *InstallerRun `json:"run,omitempty"`
+	// Wrote says that the installer wrote to the server's disks, or may
+	// have: it said that writing begins (recorded when the line is read),
+	// its run ended with another status than 2, or nothing says how far it
+	// came (UMP's rescue system no longer has the run, the connection of
+	// an attached run broke, or Restart started the step over before the
+	// run's end was read). It stays: a later run that stops before
+	// it writes makes the disks no better. MayHaveWritten reads it; so
+	// does an installer's end with status 2, which is a failure then.
+	Wrote bool `json:"wrote,omitempty"`
 	// Recorded is what the installer recorded of the new system, once
 	// RunInstaller read its record: HostKeys.System is pinned from it
 	// where it holds host keys.
@@ -396,8 +405,13 @@ func (d WipedDisk) disk() iinst.WipeDisk {
 // Restart starts the checkpoint's step over: its side effect is taken
 // not to have happened. Call it only when you know that it did not, or
 // that it may run again (a reset that the provider refused, a server
-// that a person reset by hand meanwhile).
+// that a person reset by hand meanwhile). What was written stays written:
+// Wrote is left as it is, and set where the installer was started and
+// nobody read its end, since it may have written meanwhile.
 func (cp *Checkpoint) Restart() {
+	if cp.Step == StepRunInstaller && cp.Started {
+		cp.Wrote = true
+	}
 	cp.Started = false
 	cp.Phase = ""
 }

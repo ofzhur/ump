@@ -46,10 +46,16 @@ import (
 // installer still runs there (ErrStillRunning) and otherwise runs it
 // again, which starts over.
 //
-// The installer's exit status says what came of it: 0 done, 2 refused
-// with nothing changed (ErrRefused), another a failed step (ErrFailed);
-// a connection that ended is ErrConnectionLost, and a rescue system that
-// could not fetch the installer fails with ErrFetch. Once it is done,
+// The installer's exit status says what came of it: 0 done, 2 nothing
+// written to the disks (ErrRefused), another a failure after writing had
+// begun (ErrFailed); a connection that ended is ErrConnectionLost, and a
+// rescue system that could not fetch the installer fails with ErrFetch.
+// A 2 is not believed where the installer said that it writes, as one
+// older than that rule could end, nor after a run that wrote: it is
+// ErrFailed then, and the disks may be half-written. Checkpoint.Wrote
+// records that the disks were written, or may have been, as soon as it
+// is known, and Checkpoint.MayHaveWritten says whether the old system
+// may be started again. Once the installer is done,
 // the installer's record of the new system is read (Checkpoint.Recorded)
 // and its host key pinned for Verify (HostKeys.System); a record without
 // keys leaves the key to Verify: SystemHostKey checks it where set, else
@@ -142,7 +148,8 @@ func (r *runner) state(ctx context.Context) (iinst.RunState, error) {
 
 // earlier checks, for a step that resumes after its record, that no
 // installer of an earlier run still runs there (ErrStillRunning): the
-// earlier run is over, and the installer runs again.
+// earlier run is over, and the installer runs again. How far that run
+// came nobody read, so it may have written (Checkpoint.Wrote).
 func (r *runner) earlier(ctx context.Context) error {
 	in, cp := r.in, r.cp
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -157,6 +164,7 @@ func (r *runner) earlier(ctx context.Context) error {
 	if status == 0 {
 		return fmt.Errorf("%w in UMP's rescue system on %s, an earlier run's: resume once it ended", ErrStillRunning, cp.Address)
 	}
+	cp.Wrote = true
 	in.say(StepRunInstaller, "The installer of an earlier run on %s is over; it runs again, from the start.", cp.Address)
 	return nil
 }
@@ -186,30 +194,52 @@ func (r *runner) attached(ctx context.Context) error {
 	status, err := r.c.Run(ctx, iinst.InstallerCommand(spec.Storage, in.keys(), "", iinst.RecordArgs()), bytes.NewReader(r.data), lw, lw)
 	lw.flush()
 	if err != nil {
+		if ctx.Err() != nil {
+			// the session's end ended the installer, wherever it was
+			cp.Wrote = true
+			return errors.Join(err, in.record(context.WithoutCancel(ctx), cp))
+		}
 		if !errors.Is(err, ErrConnectionLost) {
 			return err
 		}
 		status = 255
 	}
 	var failed error
-	switch lw.installerResult(status) {
+	switch lw.installerResult(status, cp.Wrote) {
 	case iinst.InstallerDone:
-		cp.Run.Ended = true
+		cp.Run.Ended, cp.Wrote = true, true
 		in.say(step, "%s is installed on %s.", spec.OS, in.Machine.Name)
 		return r.recorded(ctx)
 	case iinst.InstallerLost:
-		return fmt.Errorf("%w: the connection to %s ended during the installation; the server is in UMP's rescue system, and its disks may be written", ErrConnectionLost, cp.Address)
+		cp.Wrote = true
+		return errors.Join(fmt.Errorf("%w: the connection to %s ended during the installation; the server is in UMP's rescue system, and its disks may be written", ErrConnectionLost, cp.Address), in.record(ctx, cp))
 	case iinst.InstallerFailed:
-		cp.Run.Ended = true
-		return errors.Join(fmt.Errorf("%w: the installation on %s failed (exit status %d)%s; the server stays in UMP's rescue system", ErrFailed, in.Machine.Name, status, lw.last()), in.record(ctx, cp))
+		cp.Run.Ended, cp.Wrote = true, true
+		return errors.Join(r.failure(status, lw.last()), in.record(ctx, cp))
 	case iinst.InstallerMissing:
 		failed = fmt.Errorf("%w: %s could not fetch the installer from %s/install/install.sh (exit status %d); the server must reach the storage", ErrFetch, cp.Address, spec.Storage, status)
 	default:
-		failed = fmt.Errorf("%w: the installer refused the specification or the machine (exit status 2)%s; nothing was changed, the server stays in UMP's rescue system", ErrRefused, lw.last())
+		failed = r.refusal(lw.last())
 	}
 	// nothing was written: the step may run again
 	cp.Started, cp.Run.Ended = false, true
 	return errors.Join(failed, in.record(ctx, cp))
+}
+
+// refusal is the error of a run that ended before it wrote anything
+// (exit status 2); reason is its last line, as lineWriter.last has it.
+func (r *runner) refusal(reason string) error {
+	return fmt.Errorf("%w: the installer stopped before anything was written to the disks (exit status 2)%s; the server stays in UMP's rescue system", ErrRefused, reason)
+}
+
+// failure is the error of a run that ended with another status, or with
+// 2 where the disks were written all the same.
+func (r *runner) failure(status int, reason string) error {
+	half := ""
+	if status == 2 {
+		half = "; the disks may be half-written"
+	}
+	return fmt.Errorf("%w: the installation on %s failed (exit status %d)%s%s; the server stays in UMP's rescue system", ErrFailed, r.in.Machine.Name, status, reason, half)
 }
 
 // detached runs the installer through the runner, or follows the run
@@ -233,12 +263,25 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 			// run's log: the run reached the server and is gone
 			return r.gone(ctx, st)
 		}
-		// none, or an ended run of another ID: the start never reached the
-		// server
 		if err := in.checkProved(cp, r.c); err != nil {
 			return err
 		}
-		in.say(step, "The start of the installer's run %s never reached %s; it is started now.", run.ID, cp.Address)
+		// no call read the run's log. Where the rescue system has no run at
+		// all, the start never reached it: it keeps its last run until it
+		// starts anew, and has another host key then. An ended run of
+		// another ID may have been there before this one's start was lost, or
+		// have taken this one's place once it ended: the disks may be
+		// written, which is recorded before the start, for a program that
+		// ends before it reads the new run's end
+		if st.ID == "" {
+			in.say(step, "The start of the installer's run %s never reached %s; it is started now.", run.ID, cp.Address)
+			return r.start(ctx)
+		}
+		cp.Wrote = true
+		if err := in.record(ctx, cp); err != nil {
+			return err
+		}
+		in.say(step, "UMP's rescue system on %s has the ended run %s, and not the installer's run %s; it is started now.", cp.Address, st.ID, run.ID)
 		return r.start(ctx)
 	}
 	if st.Running {
@@ -333,7 +376,7 @@ func (r *runner) follow(ctx context.Context) error {
 		case err == nil:
 			lost = time.Time{}
 		case ctx.Err() != nil:
-			return ctx.Err()
+			return r.leave(ctx)
 		default:
 			r.drop()
 			if lost.IsZero() {
@@ -347,10 +390,17 @@ func (r *runner) follow(ctx context.Context) error {
 		if !until.IsZero() && !time.Now().Before(until) {
 			return errors.Join(fmt.Errorf("%w: the installer's run %s on %s goes on after %s; calling again follows it", ErrWaited, run.ID, cp.Address, fmtWait(in.Waits.Installer)), r.recordOffset(ctx))
 		}
-		if err := sleep(ctx, w.Poll); err != nil {
-			return err
+		if sleep(ctx, w.Poll) != nil {
+			return r.leave(ctx)
 		}
 	}
+}
+
+// leave ends a follow whose ctx ended: how far the log was read is
+// recorded all the same. A call that follows knows by it that the run
+// reached the server, should another one have taken its place by then.
+func (r *runner) leave(ctx context.Context) error {
+	return errors.Join(ctx.Err(), r.recordOffset(context.WithoutCancel(ctx)))
 }
 
 // recordOffset records how far the log was read, at the end of a line.
@@ -378,9 +428,11 @@ func (r *runner) connect(ctx context.Context) error {
 	return nil
 }
 
-// look reads the run's status, then its log; once the run ended, the
-// whole log: end is then the outcome, which after status 0 reads the
-// record (recorded). An error is the connection's.
+// look reads the run's status, then its log, and records when the
+// installer said that it writes; once the run ended, the whole log: end
+// is then the outcome, which after status 0 reads the record
+// (recorded). An error is the connection's; end is an error of the
+// checkpoint's record too, which ends the call as everywhere.
 func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, err error) {
 	in, run := r.in, r.cp.Run
 	if err := r.connect(ctx); err != nil {
@@ -397,18 +449,25 @@ func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, er
 		}, nil
 	}
 	ended := !st.Running
-	if err := r.readLog(ctx, lw, ended); err != nil {
+	err = r.readLog(ctx, lw, ended)
+	if err == nil && ended {
+		lw.flush()
+	}
+	// (also of a log that broke off: what came before is read)
+	if nerr := r.noteWriting(ctx, lw); nerr != nil {
+		return func() error { return nerr }, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	if !ended {
 		return nil, nil
 	}
-	lw.flush()
 	if st.Status != 0 {
 		return func() error { return r.ended(ctx, st.Status, lw) }, nil
 	}
 	return func() error {
-		run.Ended, run.Offset = true, r.offset
+		run.Ended, run.Offset, r.cp.Wrote = true, r.offset, true
 		in.say(StepRunInstaller, "%s is installed on %s.", r.spec.OS, in.Machine.Name)
 		return r.recorded(ctx)
 	}, nil
@@ -419,14 +478,16 @@ func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, er
 // ended. The run reached the server, so the disks may be written.
 func (r *runner) gone(ctx context.Context, st iinst.RunState) error {
 	in, cp, run := r.in, r.cp, r.cp.Run
-	run.Ended = true
+	run.Ended, cp.Wrote = true, true
 	return errors.Join(fmt.Errorf("%w: UMP's rescue system on %s no longer has the installer's run %s (it says %s); the disks may be written", ErrFailed, cp.Address, run.ID, st), in.record(ctx, cp))
 }
 
 // ended takes the outcome of a run that ended with a status other than
-// 0: 2 is a refusal, with nothing changed, any other a failure. Its
-// reason is the last line of the log that was not progress, also where
-// an earlier call read it.
+// 0: 2 says that nothing was written, any other is a failure after
+// writing had begun; so is 2 where the disks were written all the same
+// (Checkpoint.Wrote: the run said that it writes, or an earlier one
+// did). Its reason is the last line of the log that was not progress,
+// also where an earlier call read it.
 func (r *runner) ended(ctx context.Context, status int, lw *lineWriter) error {
 	in, cp, run := r.in, r.cp, r.cp.Run
 	run.Ended, run.Offset = true, r.offset
@@ -434,11 +495,12 @@ func (r *runner) ended(ctx context.Context, status int, lw *lineWriter) error {
 	if reason == "" {
 		reason = r.readBefore(ctx)
 	}
-	if status == 2 {
+	if status == 2 && !cp.Wrote && !r.wroteBefore(ctx) {
 		cp.Started = false
-		return errors.Join(fmt.Errorf("%w: the installer refused the specification or the machine (exit status 2)%s; nothing was changed, the server stays in UMP's rescue system", ErrRefused, reason), in.record(ctx, cp))
+		return errors.Join(r.refusal(reason), in.record(ctx, cp))
 	}
-	return errors.Join(fmt.Errorf("%w: the installation on %s failed (exit status %d)%s; the server stays in UMP's rescue system", ErrFailed, in.Machine.Name, status, reason), in.record(ctx, cp))
+	cp.Wrote = true
+	return errors.Join(r.failure(status, reason), in.record(ctx, cp))
 }
 
 // readBack is how much of the log before this call readBefore reads.

@@ -1,0 +1,9 @@
+# on an array
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk nvme1n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123457 wwid=eui.0025388b01234568
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: md, target: [".*"], size: 20G, raid: 1, filesystem: btrfs}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

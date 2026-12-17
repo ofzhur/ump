@@ -1,0 +1,3 @@
+install.sh: layout test, part 4 (slice): nothing is left of /dev/vdb for the part that takes the rest: the others take 2046 MB of its 2046 MB
+install.sh: nothing was written to the disks
+(exit status 2)

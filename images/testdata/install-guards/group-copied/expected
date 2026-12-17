@@ -1,0 +1,5 @@
+==> disks (2): /dev/nvme0n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000), /dev/sda (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest lvm (new)
+==>   /dev/sda: 1: rest lvm (new)
+==>   /dev/sdb: left alone (4 TB)
+==>   new/root: rest linear ext4 at /

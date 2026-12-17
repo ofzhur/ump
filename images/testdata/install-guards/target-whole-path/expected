@@ -1,0 +1,26 @@
+==> disks (2): /dev/sda (3T HDD sata ST4000NM0035-1V4107), /dev/sdaa (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/sda: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: 100G ext4 at /, 4: rest xfs at /data
+==>   /dev/sdaa: erased, not used
+==>   /dev/sdab: left alone (4 TB)
+    rm -rf /run/ump-keep-data
+==> releasing the disks
+    kill_chrooted 
+==> writing begins
+==> wiping the disks
+    sgdisk --zap-all /dev/sda
+    wipefs -af /dev/sda
+    dd if=/dev/zero of=/dev/sda bs=1M count=2 conv=notrunc status=none
+    wipefs -af /dev/sdaa1
+    sgdisk --zap-all /dev/sdaa
+    wipefs -af /dev/sdaa
+    dd if=/dev/zero of=/dev/sdaa bs=1M count=2 conv=notrunc status=none
+    partprobe /dev/sda /dev/sdaa
+    pvscan --cache
+==> partitioning
+    sgdisk -n 1:0:+512M -t 1:ef00 -c 1:efi -n 2:0:+1G -t 2:8300 -c 2:ext4 -n 3:0:+100G -t 3:8300 -c 3:ext4 -n 4:0:0 -t 4:8300 -c 4:xfs /dev/sda
+    partprobe /dev/sda /dev/sdaa
+==> file systems
+    mkfs.vfat -F 32 /dev/sda1
+    mkfs.ext4 -q -F -O ^orphan_file,^metadata_csum_seed /dev/sda2
+    mkfs.ext4 -q -F -O ^orphan_file,^metadata_csum_seed /dev/sda3
+    mkfs.xfs -f -q /dev/sda4

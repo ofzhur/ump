@@ -1,0 +1,52 @@
+=== image
+==> fetching the manifest
+asked for: https://ump.example.net/dl/os/image/amd64/rootfs.tar.zst
+==> image image version 2026.12.16, kernel 6.12, 1100 MB unpacked
+status 0
+=== nixos
+==> fetching the manifest
+asked for: https://releases.example.net/nix.tar.xz
+fetched: https://ump.example.net/dl/install/nixos/ump.nix
+fetched: https://ump.example.net/dl/install/motd.sh
+fetched: https://ump.example.net/dl/install/bashrc.sh
+==> image nixos: NixOS from the channel nixos-25.11, installed with nixos-install
+status 0
+=== nixos, without https://ump.example.net/dl/install/nixos/ump.nix
+==> fetching the manifest
+asked for: https://releases.example.net/nix.tar.xz
+fetched: https://ump.example.net/dl/install/nixos/ump.nix
+curl: (22) The requested URL returned error: 404
+install.sh: cannot fetch https://ump.example.net/dl/install/nixos/ump.nix
+status 2
+=== nixos, without https://ump.example.net/dl/install/motd.sh
+==> fetching the manifest
+asked for: https://releases.example.net/nix.tar.xz
+fetched: https://ump.example.net/dl/install/nixos/ump.nix
+fetched: https://ump.example.net/dl/install/motd.sh
+curl: (22) The requested URL returned error: 404
+install.sh: cannot fetch https://ump.example.net/dl/install/motd.sh
+status 2
+=== nixos, without https://ump.example.net/dl/install/bashrc.sh
+==> fetching the manifest
+asked for: https://releases.example.net/nix.tar.xz
+fetched: https://ump.example.net/dl/install/nixos/ump.nix
+fetched: https://ump.example.net/dl/install/motd.sh
+fetched: https://ump.example.net/dl/install/bashrc.sh
+curl: (22) The requested URL returned error: 404
+install.sh: cannot fetch https://ump.example.net/dl/install/bashrc.sh
+status 2
+=== arch
+==> fetching the manifest
+asked for: https://mirror.example.net/arch/bootstrap.tar.zst
+==> image arch: Arch Linux from https://mirror.example.net/arch (bootstrap 2026.12.01), installed with pacstrap
+status 0
+=== arch (cachyos)
+==> fetching the manifest
+asked for: https://mirror.example.net/arch/bootstrap.tar.zst
+asked for: https://mirror.example.net/cachyos/keyring.pkg.tar.zst
+==> image arch (cachyos): CachyOS from https://mirror.example.net/cachyos over Arch Linux from https://mirror.example.net/arch (bootstrap 2026.12.01), installed with pacstrap
+==> CachyOS is experimental in UMP: not for production unless you know what you are doing (docs/oses.md#cachyos)
+status 0
+=== freebsd, the manifest of its rescue image
+{"system": "freebsd"}
+status 0

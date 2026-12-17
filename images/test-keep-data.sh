@@ -46,7 +46,7 @@
 #              more with --keep-root
 #   resume     an installation with --format /var that fails after the
 #              root, /boot (named by its label) and /var were formatted
-#              (the image is not there), and a second one that finds the
+#              (the image breaks off), and a second one that finds the
 #              old system's fstab where the first left it, and /boot and
 #              /var by the UUIDs the first wrote down
 #   refusals   an encrypted root, no EFI system partition, two old
@@ -118,11 +118,13 @@ share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
 code="$WORK/code.fd"; cp "$share/$fw" "$code"; [ "$ARCH" = arm64 ] && truncate -s 64M "$code"
 
 # the storage: the images and the installer's files; broken/ has the
-# manifests alone, for an installation that fails at the download
+# manifests and archives that break off, for an installation that fails
+# at the download (an image that is not there is refused before that)
 for o in "$OS" "$OLD_OS"; do
 	mkdir -p "$WORK/storage/os/$o/$ARCH" "$WORK/storage/broken/os/$o/$ARCH"
 	cp "$HERE/base/out/$o/$ARCH/manifest.json" "$WORK/storage/os/$o/$ARCH/"
 	cp "$HERE/base/out/$o/$ARCH/manifest.json" "$WORK/storage/broken/os/$o/$ARCH/"
+	head -c 1000000 "$HERE/base/out/$o/$ARCH/rootfs.tar.zst" > "$WORK/storage/broken/os/$o/$ARCH/rootfs.tar.zst"
 	ln -sf "$(cd "$HERE/base/out/$o/$ARCH" && pwd -P)/rootfs.tar.zst" "$WORK/storage/os/$o/$ARCH/rootfs.tar.zst"
 done
 mkdir -p "$WORK/storage/install" "$WORK/storage/broken/install"
@@ -600,7 +602,7 @@ SETUP
 	r 'jq -e "(.resumed != true) and ([.format[] | \"\(.device) \(.mountpoint)\"] == [\"/dev/vda3 /\", \"/dev/vda2 /boot\", \"/dev/vda5 /var\"]) and (.aside == [])" /tmp/plan.json' >/dev/null || fail "the first plan does not format the root, /boot and /var"
 	hash="$(r 'jq -r .hash /tmp/plan.json')"
 	r "bash /tmp/install.sh --spec /tmp/spec.json --keep-data --format /var --confirm $hash" > "$WORK/install.log" 2>&1 || rc=$?
-	[ "$rc" = 1 ] && grep -q "keep-data: writing begins" "$WORK/install.log" || { tail "$WORK/install.log"; fail "the installation without an image did not fail after its first write (status $rc)"; }
+	[ "$rc" = 1 ] && grep -q "keep-data: writing begins" "$WORK/install.log" || { tail "$WORK/install.log"; fail "the installation from an image that breaks off did not fail after its first write (status $rc)"; }
 	r 'mount -o ro /dev/vda3 /mnt && [ -s /mnt/.ump-keep-data/etc/fstab ] && [ -s /mnt/.ump-keep-data/plan.json ] && [ "$(wc -l < /mnt/.ump-keep-data/formats)" = 2 ] && (cd /mnt/.ump-keep-data && sha256sum -c --status SHA256SUMS); rc=$?; umount /mnt; exit $rc' \
 		|| fail "the failed attempt did not leave the old fstab, its plan and the new UUIDs of /boot and /var on the new root"
 	echo "the first attempt failed after the root, /boot and /var were formatted (status 1); the old fstab, the plan and the UUIDs it gave are on the new root"

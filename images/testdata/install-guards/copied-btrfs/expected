@@ -1,0 +1,3 @@
+==> disks (1): /dev/sda (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/sda: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest ext4 at /
+==>   /dev/sdb: left alone (4 TB)

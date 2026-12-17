@@ -27,7 +27,7 @@ import (
 
 // The installer's lines as installtest plays them.
 var (
-	installedLines = []string{"==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
+	installedLines = []string{"==> writing begins", "==> wiping the disks", "==> partitioning /dev/nvme0n1", "==> unpacking the OS image", "==> installing the boot loader", "==> done"}
 	installedLog   = strings.Join(installedLines, "\n") + "\n"
 )
 
@@ -240,7 +240,7 @@ func TestRunInstallerResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	other.Started, other.Run = true, &InstallerRun{ID: "mine", Detached: true}
-	if err := RunInstaller(ctx, r.in, &other); err != nil || other.Run.ID != "mine" || !strings.Contains(r.lines(), "run mine never reached") || r.count("install") != 2 {
+	if err := RunInstaller(ctx, r.in, &other); err != nil || other.Run.ID != "mine" || !strings.Contains(r.lines(), "has the ended run "+cp.Run.ID+", and not the installer's run mine; it is started now.") || r.count("install") != 2 {
 		t.Errorf("an earlier run's end: %v, %+v\n%s", err, other.Run, r.lines())
 	}
 
@@ -720,6 +720,7 @@ func TestLargestCheckpoint(t *testing.T) {
 			Rescue:       &Rescue{HostKeyFingerprints: fps, RegisteredKeys: registered, WasUp: true, Armed: true},
 			DiskBoot:     true,
 			Run:          &InstallerRun{ID: strings.Repeat("r", 64), Detached: true, Offset: 1 << 40, Ended: true, RecordUnread: true},
+			Wrote:        true,
 			Recorded:     &Recorded{HostKeys: recorded},
 		}
 		f(&cp)

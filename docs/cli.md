@@ -695,9 +695,10 @@ inventory would have the old one.
 `--dry-run` makes the checks, brings the server into the rescue system,
 prints the installer's plan (machine, every partition, array and volume
 per disk, network, users, userdata, firewall) and the playbooks, and
-leaves it there without touching a disk or the inventory; a layout whose
-targets match no disk, or a raid level with too few members, stops there
-too. `--no-reboot` installs, records the installation and leaves the
+leaves it there without touching a disk or the inventory; a layout that
+[does not fit the disks](disk-layouts.md#rules) stops there too. (Whether
+the storage has the image, and whether the root can hold it, only the
+installation itself checks, before it writes.) `--no-reboot` installs, records the installation and leaves the
 server in the rescue system, not provisioned: `ump provision --hosts
 HOSTNAME` after the reboot (when ump is the inventory, the server is in
 it already). `-o json` prints the result (the profile and layout, the
@@ -706,11 +707,19 @@ the inventory, `private_networks` with `private_network` and
 `private_address` of the first, `playbooks`,
 `provisioned`, and `provision`, the result of `ump provision`).
 
-Exit status 1 means the installer failed (its output says where; the
-server stays in the rescue system, `ump ssh REF --staging` gets there),
-5 that the new system did not answer after the reboot (look at the
-server's console), 6 that the provisioning did not complete: the server
-is installed and recorded; fix what Ansible reports about the hosts it
+Exit status 1 means that the installation failed; the server stays in
+the rescue system, `ump ssh REF --staging` gets there. The installer's
+output says why, and its own exit status what became of the disks: 0
+done; 2 nothing was written; 1 writing had begun. After a 2 ump says
+`the installer stopped before anything was written to the disks of
+REF`: this run left them as they were, and the old system is there
+still, unless an earlier attempt had begun to write. Every other failure
+of the installer may have left them half-written; an older installer that ends
+with 2 after it said that it wipes the disks is such a failure too. Exit
+status 5 means that the new system did not answer after the reboot
+(look at the server's console), 6 that the provisioning did not
+complete: the server is installed and recorded; fix what Ansible reports
+about the hosts it
 names and run `ump provision`. The server is provisioned when its own
 line of the recap has nothing failed or unreachable, also in a run that
 failed on other hosts (`provisioned: true`, exit status 6 still).
@@ -759,20 +768,20 @@ or `--format` without it, and a profile whose OS is NixOS, Arch Linux,
 CachyOS or FreeBSD. The way into the rescue system is never a provider's own
 reinstall with a stock Linux, which erases the disks: where that would
 be the only way, the running system must let UMP in (exit status 5
-otherwise, nothing changed). A plan that is declined, a machine or a
-plan the installer refuses (its exit status 2) and an installer that
-stops before its first write leave the disks as they were: exit status
-3, the server in the rescue system, its private addresses given back,
-and a line that says how the old system starts again (`ump server
+otherwise, nothing changed). A plan that is declined and an installer
+that stops before anything was written, whatever the reason (its exit
+status 2), leave the disks as they were: exit status 3, the server in
+the rescue system, its private addresses given back, and a line that
+says how the old system starts again (`ump server
 unrescue REF --reboot` where the provider's rescue system is still the
 boot option, `ump server reboot REF --hard` where it is not, both when
 the provider does not say, a reboot from within the rescue system
 where the provider has no power control). What fails with nothing
 written is exit status 1 with the same line: an installer that could
-not be fetched, a plan run that failed, a plan file that cannot be
-read back or is not the plan that was shown, an installation that
-fails before the installer's line `==> keep-data: writing begins`. An
-installation that fails after that line is exit status 1 too: the old
+not be fetched, a plan file that cannot be read back or is not the plan
+that was shown, and an older installer that failed before its line `==>
+keep-data: writing begins` with another status than 2. An installation
+that fails after that line is exit status 1 too: the old
 root is gone or moved aside, the volumes the plan keeps hold their
 data, and the same command again recovers, with a new plan and a new
 question. The state records the installation with `layout:
@@ -831,10 +840,10 @@ ump says names what they hold then:
   prints the boot log the FreeBSD rescue system left on a disk, when it
   came as far as its network, also with `--dry-run`
   ([troubleshooting](troubleshooting.md#the-freebsd-rescue-system-does-not-answer)).
-- **The installer for FreeBSD refuses** (its exit status 2; ump's 1):
-  it wrote nothing, and the server stays in the FreeBSD rescue system,
-  whose image is all the disks hold. `ump ssh REF --staging` gets
-  there.
+- **The installer for FreeBSD stops before it writes** (its exit status
+  2; ump's 1): nothing more was written, and the server stays in the
+  FreeBSD rescue system, whose image is all the disks hold. `ump ssh REF
+  --staging` gets there.
 - **The installer for FreeBSD fails** (its exit status 1; ump's 1), or
   **the connection to it ends** (ump's 5): the server stays in the
   FreeBSD rescue system, and a reboot finds no system on its disks.
@@ -1519,9 +1528,9 @@ $ ump config firewall create mail --from default
 | Code | Meaning |
 |---|---|
 | 0 | success |
-| 1 | generic error, including a failed installation (the server stays in the rescue system; with FreeBSD that is the UMP FreeBSD rescue system once the first step staged it, and the message says what the disks hold). With `--keep-data` the message says whether the installer began to write: after it did, the old root is gone or moved aside and the volumes the plan keeps hold their data; nothing was written when the installer could not be fetched, the plan run failed (an installer status other than 0 and 2), the plan file could not be read back, was a refusal, or had no hash or not the hash the installer printed, or the run that installs failed before the installer's line `==> keep-data: writing begins` |
+| 1 | generic error, including a failed installation (the server stays in the rescue system; with FreeBSD that is the UMP FreeBSD rescue system once the first step staged it, and the message says what the disks hold). The message says when the installer stopped before anything was written to the disks (its own status 2). With `--keep-data` it says whether the installer began to write: after it did, the old root is gone or moved aside and the volumes the plan keeps hold their data; nothing was written when the installer could not be fetched, the plan file could not be read back, was a refusal, or had no hash or not the hash the installer printed, or an older installer failed with another status than 2 before its line `==> keep-data: writing begins` |
 | 2 | usage or validation error |
-| 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes`; with `--keep-data` also a machine or plan the installer refused or an installer that stopped by itself before its first write (its status 2), and a plan `--yes` does not accept: nothing failed, nothing was written |
+| 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes`; with `--keep-data` also an installer that stopped before anything was written (its status 2: it refused the machine or the plan, or failed before its first write), and a plan `--yes` does not accept: nothing failed, nothing was written |
 | 4 | provider API error, or an account that could not be listed |
 | 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or the connection to it ended while the installer ran, or a rescue system showed another host key or another word than ump expects, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write |
 | 6 | provisioning failed: Ansible did not complete; the hosts that failed or were unreachable are named (after a reinstall, the server is installed and recorded) |

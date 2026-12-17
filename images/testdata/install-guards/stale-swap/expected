@@ -1,0 +1,5 @@
+==> disks (1): /dev/nvme0n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest ext4 at /
+install.sh: swap of an earlier attempt is still active (/.ump-install-swap) and keeps a disk busy; reboot the rescue system (ump server rescue with a reboot) and run the installation again
+install.sh: nothing was written to the disks
+(exit status 2)

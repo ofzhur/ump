@@ -25,6 +25,16 @@ ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
 # C.UTF-8 is built into glibc; no locale package is needed
 printf 'LANG=C.UTF-8\n' > /etc/default/locale
 
+# No volume group is activated by itself at boot: an active volume can write
+# to its disks before anybody chose what happens to them (a RAID volume
+# that syncs, a snapshot that merges). A command that names the group still
+# activates it: vgchange -ay, as install.sh does to keep data.
+cat > /etc/lvm/lvmlocal.conf <<'LVM'
+activation {
+	auto_activation_volume_list = []
+}
+LVM
+
 # Dependencies that the rescue system has no use for: xfsprogs pulls in
 # Python for xfs_scrub_all, the kernel package pulls in initramfs-tools
 # (this system is the initramfs). They are removed behind dpkg's back,

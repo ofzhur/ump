@@ -1,0 +1,46 @@
+=== there: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== there, of unknown size: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== behind a redirect: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== HEAD refused: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== HEAD refused and no ranges: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== HEAD says empty, and it is not: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== missing: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (HTTP 404)
+=== forbidden behind a redirect: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (HTTP 403)
+=== empty: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (HTTP 200, an empty file)
+=== HEAD never answered: status 0
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+=== headers, and then nothing: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (HTTP 200, curl: (28) Operation timed out after 120002 milliseconds with 0 out of 299108461 bytes received)
+=== a certificate that is not trusted: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (curl: (60) SSL certificate problem: self-signed certificate)
+=== the same behind a redirect: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (HTTP 302, curl: (60) SSL certificate problem: self-signed certificate)
+=== no server: status 2
+curl -fsSIL --connect-timeout 10 --max-time 30 https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D HEADERS https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst
+install.sh: the image cannot be fetched from https://ump.example.net/dl/os/debian-13/amd64/rootfs.tar.zst (curl: (7) Failed to connect to ump.example.net port 443 after 2 ms: Could not connect to server)
