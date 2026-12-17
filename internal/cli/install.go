@@ -826,6 +826,9 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	}
 	a.warnNoRescue(m, prov)
 	a.warnPreflight(ctx, m, prov)
+	if !o.unattended {
+		a.noteBelieved(m, prov, o.via)
+	}
 	// the hostname is no group of another server in the state
 	if err := checkStateGroups(doc, hostname, m.Ref(), "give another --hostname"); err != nil {
 		return err
@@ -1175,7 +1178,9 @@ const installerSpec = inst.SpecPath
 // runInstaller fetches the installer from the storage and runs it in the
 // rescue system, with the specification on its stdin and args after
 // --spec; first is a shell command that runs before it. What it prints
-// goes to stderr as it comes, and comes back with its exit status.
+// goes to stderr as it comes, and comes back with its exit status. A
+// connection that ssh refused, since another system answers than the one
+// that is pinned, is an error (otherSystem).
 func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry, args []string, first string) (int, string, error) {
 	// the keys go into the rescue system too, so that it stays reachable
 	// with them while the installation runs
@@ -1184,7 +1189,11 @@ func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry,
 	var buf bytes.Buffer
 	w := io.MultiWriter(a.stderr, &buf)
 	code, err := a.sshExec(ctx, argv, bytes.NewReader(p.specJSON), w, w)
-	return code, buf.String(), err
+	out := buf.String()
+	if err == nil && code == 255 && !installerRan(out) {
+		err = a.otherSystem(e.addr, out)
+	}
+	return code, out, err
 }
 
 // installerRan says that the output is the installer's: a line of its

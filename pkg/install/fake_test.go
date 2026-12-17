@@ -18,6 +18,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -254,8 +255,10 @@ type machine struct {
 	keys map[string]map[string][]string
 	// what the scripts do; entry "marker" says the jump and drops the
 	// connection without one (the old system goes on), "sudo" is a sudo
-	// that asks a password for the script
-	entry        string // "", "noscript", "memory", "fail", "nojump", "lost", "marker", "sudo"
+	// that asks a password for the script, "prints" prints the kernel
+	// command line on both streams, in parts, and then jumps,
+	// "prints-fail" prints it on stderr and fails
+	entry        string // "", "noscript", "memory", "fail", "nojump", "lost", "marker", "sudo", "prints", "prints-fail"
 	install      string // "", "refuse", "fail", "missing", "lost", "fail4"
 	stillRunning bool
 	sshReboot    string // "", "fail"
@@ -283,6 +286,9 @@ type machine struct {
 	effects []string
 	entries []string
 	spec    []byte
+	// word is the one the entry script was given last, which UMP's rescue
+	// system shows at its first login
+	word string
 	// recorded is the last checkpoint the installation recorded, for the
 	// check that a side effect comes after a record that says so
 	recorded *Checkpoint
@@ -433,7 +439,10 @@ func (m *machine) count(name string) int {
 	return n
 }
 
-var keyArg = regexp.MustCompile(`-K '([^']*)'`)
+var (
+	keyArg  = regexp.MustCompile(`-K '([^']*)'`)
+	wordArg = regexp.MustCompile(` -c ump\.nonce=([0-9a-f]{32})( |$)`)
+)
 
 func (m *machine) handle(s *session) outcome {
 	m.mu.Lock()
@@ -474,10 +483,17 @@ func (m *machine) handle(s *session) outcome {
 		return outcome{status: 1}
 	case cmd == iinst.VersionCommand:
 		if state != stImage {
+			// the command's exit status is its last part's
 			fmt.Fprintln(s.stderr, "cat: /etc/ump-rescue-version: No such file or directory")
-			return outcome{status: 1}
+			return outcome{}
 		}
+		m.mu.Lock()
+		word := m.word
+		m.mu.Unlock()
 		fmt.Fprintln(s.stdout, m.version)
+		if word != "" {
+			fmt.Fprintln(s.stdout, "word "+word)
+		}
 		return outcome{}
 	case cmd == installerRunning:
 		if m.stillRunning {
@@ -516,6 +532,30 @@ func (m *machine) handle(s *session) outcome {
 	return outcome{status: 127}
 }
 
+// unsudo is the command that sudo runs, or the command itself.
+func unsudo(command string) string {
+	if rest, ok := strings.CutPrefix(command, "sudo -n sh -c '"); ok {
+		return strings.ReplaceAll(strings.TrimSuffix(rest, "'"), `'\''`, "'")
+	}
+	return command
+}
+
+// noWords checks that no word given to an entry script appears in text,
+// what an installation wrote.
+func noWords(t *testing.T, entries []string, text string) {
+	t.Helper()
+	for _, e := range entries {
+		match := wordArg.FindStringSubmatch(unsudo(e))
+		if match == nil {
+			t.Errorf("an entry script was given no word: %s", e)
+			continue
+		}
+		if strings.Contains(text, match[1]) {
+			t.Errorf("the word of an entry script appears in what the installation wrote")
+		}
+	}
+}
+
 func (m *machine) entryScript(s *session) outcome {
 	m.mu.Lock()
 	m.entries = append(m.entries, s.command)
@@ -547,6 +587,26 @@ func (m *machine) entryScript(s *session) outcome {
 	case "sudo":
 		fmt.Fprintln(s.stderr, "sudo: a password is required")
 		return outcome{status: 1}
+	case "prints", "prints-fail":
+		match := wordArg.FindStringSubmatch(unsudo(s.command))
+		if match == nil {
+			m.t.Errorf("entry script without a word: %s", s.command)
+			return outcome{status: 1}
+		}
+		streams := []io.Writer{s.stdout, s.stderr}
+		if mode == "prints-fail" {
+			streams = streams[1:]
+		}
+		for _, w := range streams {
+			fmt.Fprintf(w, "==> cmdline: ump.nonce=%s panic=30\nkexec --command-line='ump.nonce=%s", match[1], match[1][:10])
+			// the rest in a packet of its own
+			time.Sleep(20 * time.Millisecond)
+			fmt.Fprintf(w, "%s panic=30'\n", match[1][10:])
+		}
+		if mode == "prints-fail" {
+			fmt.Fprintf(s.stderr, "kexec_load failed: ump.nonce=%s", match[1])
+			return outcome{status: 1}
+		}
 	}
 	fmt.Fprint(s.stdout, "==> downloading the rescue image for amd64\n==> verifying checksums\n==> memory: 4096 MB, the image needs 1400 MB\n"+iinst.BootMarker+"; reconnect as root@"+machineIP+"\n")
 	m.mu.Lock()
@@ -558,10 +618,7 @@ func (m *machine) entryScript(s *session) outcome {
 		pk, _ := ssh.ParsePublicKey([]byte(k))
 		m.allowLocked(stImage, "root", pk)
 	}
-	command := s.command
-	if rest, ok := strings.CutPrefix(command, "sudo -n sh -c '"); ok {
-		command = strings.ReplaceAll(strings.TrimSuffix(rest, "'"), `'\''`, "'")
-	}
+	command := unsudo(s.command)
 	for _, match := range keyArg.FindAllStringSubmatch(command, -1) {
 		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(match[1]))
 		if err != nil {
@@ -569,6 +626,10 @@ func (m *machine) entryScript(s *session) outcome {
 			continue
 		}
 		m.allowLocked(stImage, "root", pk)
+	}
+	m.word = ""
+	if match := wordArg.FindStringSubmatch(command); match != nil {
+		m.word = match[1]
 	}
 	m.newHostKeysLocked(stImage)
 	m.goDownLocked(stImage, 2)
@@ -914,8 +975,8 @@ func (s *setup) last() Checkpoint {
 	return s.records[len(s.records)-1]
 }
 
-// noSecrets checks that the planted password and the installation's
-// private key appear nowhere the installation wrote.
+// noSecrets checks that the planted password and the words of the entry
+// scripts appear nowhere the installation wrote.
 func (s *setup) noSecrets(errs ...error) {
 	s.t.Helper()
 	s.mu.Lock()
@@ -935,4 +996,8 @@ func (s *setup) noSecrets(errs ...error) {
 	if strings.Contains(all.String(), plantedPassword) {
 		s.t.Errorf("the planted password appears in what the installation wrote")
 	}
+	s.m.mu.Lock()
+	entries := slices.Clone(s.m.entries)
+	s.m.mu.Unlock()
+	noWords(s.t, entries, all.String())
 }

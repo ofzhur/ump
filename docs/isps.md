@@ -41,8 +41,10 @@ real server of any provider has been installed with FreeBSD yet.
   `in process`), and a cancelled server shows `cancelled`.
 - Rescue: UMP's key (and `--ssh-key` files) must be registered at the
   account; the provider registers keys it does not know by fingerprint,
-  then arms the rescue system and resets the server. Robot prints the
-  rescue system's host key fingerprints, and ump shows them.
+  then arms the rescue system and resets the server. Robot reports the
+  rescue system's host key fingerprints; ump shows them, and sends
+  nothing to a rescue system that has [another
+  key](keys.md#host-keys-of-rescue-systems).
 - Power: `reboot` asks the system to reboot (ACPI), `--hard` is a
   hardware reset, `--power-cycle` cuts the power; a server that is
   switched off is switched on instead, because a reset does nothing

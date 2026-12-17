@@ -356,6 +356,47 @@ func TestRunner(t *testing.T) {
 	}
 }
 
+// TestWordOfTheEntry: UMP's rescue system answers with the word the
+// entry script was given, with none, or with another, as the options
+// say.
+func TestWordOfTheEntry(t *testing.T) {
+	m := start(t, Options{})
+	key := newKey(t)
+	m.Allow(SystemRunning, "root", key.PublicKey())
+	c, err := login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemRunning)), ssh.KeyAlgoED25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// no UMP rescue system: cat's error alone, and the exit status says
+	// nothing
+	if out, status := run(t, c, iinst.VersionCommand, nil); out != "cat: /etc/ump-rescue-version: No such file or directory\n" || status != 0 {
+		t.Errorf("the running system: %q %d", out, status)
+	}
+	word := iinst.NewWord()
+	keys := []provider.PublicKey{{Data: line(key.PublicKey())}}
+	run(t, c, iinst.EntryCommand("https://example.net/rescue", "web-01", keys, iinst.WordCmdline(word), true), nil)
+	for m.System() != SystemImage {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if c, err = login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemImage)), ssh.KeyAlgoED25519); err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []struct {
+		none, other bool
+		want        func(word string) bool
+	}{
+		{false, false, func(w string) bool { return w == word }},
+		{true, false, func(w string) bool { return w == "" }},
+		{false, true, func(w string) bool { return w != "" && w != word }},
+	} {
+		m.Configure(func(opts *Options) { opts.NoWord, opts.OtherWord = o.none, o.other })
+		out, _ := run(t, c, iinst.VersionCommand, nil)
+		if version, got := iinst.ParseVersion(out); version != "2026.12.01" || !o.want(got) {
+			t.Errorf("%+v: %q", o, out)
+		}
+	}
+}
+
 func TestNoRunner(t *testing.T) {
 	m := start(t, Options{NoRunner: true, ImageVersion: "2026.10.01"})
 	c := image(t, m, newKey(t))

@@ -153,11 +153,13 @@ runs in (step 8); until you have one, `--no-provision` installs only.
 
 ```console
 $ ump server reinstall web-01 --dry-run --no-provision
+host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
 Bring hetzner-cloud/234567 (web-01, 198.51.100.22) into the rescue system and show the installation plan for ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default)? (dry run: nothing is erased) [y/N]: y
 Checking root access to 198.51.100.22 over SSH ... no (tried root, ump).
 Going through the provider's rescue system.
 ...
 Waiting for the UMP rescue system on 198.51.100.22 (up to 15m) .... up after 14s (ump-rescue 2026.10.13).
+Its host key SHA256:... is pinned for this run: it has the word it was loaded with.
 Installation plan for ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on web-01:
 ==> machine: amd64, BIOS firmware, 2 CPUs, 3915 MB RAM
 ==> image: ubuntu-26.04 for amd64 from https://ump.zhurko.de/dl/os/ubuntu-26.04/amd64 (profile ubuntu-26.04, layout lvm-linear)
@@ -180,10 +182,13 @@ the network, users, userdata and firewall. The server stays there until
 you reboot it; `ump server unrescue web-01 --reboot` boots the old system
 again ([other ways](keep-data.md#a-no-and-the-way-back) where the
 provider has no rescue system), and a real installation continues from
-the rescue system as it is.
+the rescue system as it is. It then warns that it believes that system's
+host key, because an earlier run loaded it ([host keys of rescue
+systems](keys.md#host-keys-of-rescue-systems)).
 
 ```console
 $ ump server reinstall web-01 --no-provision
+host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
 Install ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on hetzner-cloud/234567 (web-01, 198.51.100.22) as web-01? Every disk of the server is erased. [y/N]: y
 ...
 Installing ubuntu-26.04 (profile ubuntu-26.04 from ~/.config/ump/profiles/ubuntu-26.04.yaml, layout lvm-linear, private address 10.0.0.1 in default) on web-01 as web-01 ...
