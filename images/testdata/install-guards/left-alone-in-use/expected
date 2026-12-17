@@ -1,0 +1,31 @@
+==> disks (1): /dev/sda (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/sda: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest ext4 at /
+==>   /dev/sdaa: left alone (4 TB)
+    rm -rf /run/ump-keep-data
+==> releasing the disks
+    kill_chrooted 
+    swapoff /dev/sda3
+    swapoff /mnt/a/swapfile
+    umount -l /mnt/old 1
+    umount -l /mnt/a
+    vgchange -an -S vg_uuid=sshkfP-OG3B-ARR2-aUBd-HHkm-uNCQ-LdOOBP
+    dmsetup remove forgotten
+==> writing begins
+==> wiping the disks
+    wipefs -af /dev/sda1
+    wipefs -af /dev/sda2
+    wipefs -af /dev/mapper/old-root
+    wipefs -af /dev/mapper/forgotten
+    wipefs -af /dev/sda3
+    sgdisk --zap-all /dev/sda
+    wipefs -af /dev/sda
+    dd if=/dev/zero of=/dev/sda bs=1M count=2 conv=notrunc status=none
+    partprobe /dev/sda
+    pvscan --cache
+==> partitioning
+    sgdisk -n 1:0:+512M -t 1:ef00 -c 1:efi -n 2:0:+1G -t 2:8300 -c 2:ext4 -n 3:0:0 -t 3:8300 -c 3:ext4 /dev/sda
+    partprobe /dev/sda
+==> file systems
+    mkfs.vfat -F 32 /dev/sda1
+    mkfs.ext4 -q -F -O ^orphan_file,^metadata_csum_seed /dev/sda2
+    mkfs.ext4 -q -F -O ^orphan_file,^metadata_csum_seed /dev/sda3

@@ -1,0 +1,3 @@
+install.sh: layout test, part 1 (slice): the RAID array md0 is on /dev/sda, which would be erased, and on /dev/sdb, which is left alone: take both, or neither
+install.sh: nothing was written to the disks
+(exit status 2)

@@ -51,7 +51,11 @@ removable media, a RAM or loop device, or attached over USB (an install
 medium, virtual media), and orders them NVMe first, then the rest by
 name. **Every one of them is erased**, whether a part targets it or not,
 unless `ump server reinstall --disks /dev/sda,/dev/sdb` names the disks
-to use; the others are then left alone. `first` is the first disk in
+to use; the others are then left alone: nothing on them is unmounted,
+stopped or written to. The plan says which is which: a disk that no part
+uses and that is erased all the same is `erased, not used`, one that is
+not named `left alone`. Some disks the installer
+[refuses](#disks-the-installer-refuses). `first` is the first disk in
 that order of at least 4 GiB, so an NVMe disk when there is one, and
 never a small helper disk such as a Linode's 512 MB swap disk, whatever
 name the kernel gave it on this boot (the first disk when none is that
@@ -66,6 +70,21 @@ disks under the same names (`nvme.*` and `sd.*` are Linux's device
 paths, also in a layout for FreeBSD), and made by the installer for
 FreeBSD, which finds each disk of the plan again by its serial number
 and size ([ZFS: FreeBSD's layouts](#zfs-freebsds-layouts)).
+
+### Disks the installer refuses
+
+The installer stops before anything is written when one of the disks it
+is to use is one of these. `--disks` with the other disks of the server
+is a way past each of them.
+
+| The disk | What to do |
+|---|---|
+| **cannot be read** (`/dev/sda cannot be read`): it is dead, or the machine lost it | name the other disks with `--disks`; have the disk replaced |
+| has **two paths** (`/dev/sdc and /dev/sdd are one disk`), or is a member of a multipath device: the machine sees one disk twice, and a layout would use it twice | the installer does not install on such disks; name local ones |
+| is a member of a **RAID set of the firmware** (`isw_raid_member`, Intel's; `ddf_raid_member`) | when the set is in use, dissolve it in the firmware's setup first. Often it is left over from an earlier use of the disks: log in to the rescue system (`ump ssh NAME --staging`), stop what it found of the set (`mdadm --stop --scan`) and clear each of its disks (`wipefs -a /dev/sda`). Either way what is on these disks is lost |
+
+Two disks of one size with the same serial number count as two paths to
+one, unless each has a WWID of its own, as most disks have.
 
 ## Without a layout: keeping the data
 
@@ -99,20 +118,22 @@ three for the Linux systems and the fourth for FreeBSD:
 
 | Field | slice | md | lvm |
 |---|---|---|---|
-| `target` | the disks: `first` (the first disk of at least 4 GiB), or a regular expression on the device path (`nvme.*`, `sd.*`, `.*`); a list, each disk once | same | |
+| `target` | the disks: `first` (the first disk of at least 4 GiB), a whole device path (`/dev/sda`: that disk alone), or a regular expression on the device path (`nvme.*`, `sd.*`, `.*`); a list, each disk once | same | |
 | `index` | the partition number, 1–128 (default: the next free one). The published layouts put the boot partitions at 127 and 128 on every disk, so the data partitions start at 1 | | |
 | `size` | `1M`, `512M`, `1G`, `8G` (also `K`, `T`), `20%` of the disk, or `rest` | the member partition on each disk, same forms | `8G`, `20%` of the volume group, or `rest` |
 | `raid` | | the md level: 0, 1, 4, 5, 6, 10 | 0 (striped over the physical volumes), 1 (mirrored), 5, 6, 10; absent: linear |
 | `filesystem` | `ext4`, `xfs`, `btrfs`, `vfat`, `swap`, `efi`, `bios`, `lvm` (a physical volume of `vg`), `none` | same, except `efi` and `bios` | `ext4`, `xfs`, `btrfs`, `swap` |
-| `mountpoint` | where it is mounted; `efi` needs `/boot/efi`; none for `swap`, `bios`, `lvm`, `none` | same | same |
+| `mountpoint` | where it is mounted; `ext4`, `xfs`, `btrfs` and `vfat` need one, `efi` needs `/boot/efi`; none for `swap`, `bios`, `lvm`, `none` | same | same |
 | `vg` | the volume group this physical volume joins (`filesystem: lvm`) | same | the volume group of the volume |
 | `name` | | | the volume's name (`vg0/root`) |
 | `label` | a file system label | same | same |
 
 Sizes are binary units. At most one part takes the `rest` of a disk, and
 it is made last so that the fixed sizes come first. md arrays get
-metadata 1.2; a striped (`raid: 0`) volume over a single physical volume
-becomes linear. Mirrored and parity volumes synchronise in the background
+metadata 1.2 and numbers that no other array of the machine has (`md0`
+when that is free; the plan shows them); a striped (`raid: 0`) volume
+over a single physical volume becomes linear. Mirrored and parity
+volumes synchronise in the background
 after the first boot.
 
 ### Rules
@@ -125,19 +146,47 @@ before an installation:
   its own: the boot loader reads plain partitions only, never LVM or md;
 - an `efi` part has `mountpoint: /boot/efi`; `efi` and `bios` are
   slices, never on md, and never a logical volume;
+- an `ext4`, `xfs`, `btrfs` or `vfat` part has a mountpoint;
 - a `slice` or `md` part has a target; an `md` part has a raid level;
 - a part with `filesystem: lvm` names its `vg`; an `lvm` part names a
   `vg` that an earlier part created, and a `name`;
 - no mount point is used twice.
 
-What the installer checks against the machine, before any disk is
-touched: a target matches at least one disk (a layout on `nvme.*` stops
-on a machine without NVMe); an md level, an lvm raid level or a pool's
-raid level has enough members; only one part takes the rest of a disk; a
-UEFI machine has an `efi` part and a BIOS machine on amd64 a `bios`
-part. GRUB goes on the
-EFI removable path (so the firmware's boot order, with the provider's
-network boot first, stays as it is) and, on amd64, into the BIOS boot
+What the installer checks against the machine, before anything is
+written to a disk:
+
+- a target matches at least one disk (a layout on `nvme.*` stops on a
+  machine without NVMe);
+- an md level, an lvm raid level or a pool's raid level has enough
+  members;
+- the partitions of a disk fit on it, and the volumes of a group in it,
+  with what their raid levels cost; only one part takes the rest of a
+  disk, and something is left for it;
+- the root can hold twice the unpacked system, whatever size the layout
+  gives it;
+- a UEFI machine has an `efi` part and a BIOS machine on amd64 a `bios`
+  part;
+- with `--disks`: no volume group, RAID array or btrfs lies on a disk
+  that is used and on one that is left alone (`the volume group data is
+  on /dev/sdb, which would be erased, and on /dev/sdc, which is left
+  alone: take both, or neither`), and a new volume group does not have
+  the name of one on a disk that is left alone, nor of one on a copy of a
+  disk that is used;
+- no disk that is used is one of those [the installer
+  refuses](#disks-the-installer-refuses);
+- the storage has the system's image.
+
+`--dry-run` makes all of these checks but two: whether the storage has
+the image, and whether the root can hold it, only the installation
+itself looks at, right before it writes.
+
+What stops there leaves the disks as they were, and ump says so. LVM's
+own space and rounding are not counted: a layout that fits but for a
+few megabytes can still fail when its volumes are made.
+
+GRUB goes on the EFI removable path (so the firmware's boot order, with
+the provider's network boot first, stays as it is) and, on amd64, into
+the BIOS boot
 partition of every disk that has one, so every such disk boots either
 way.
 
@@ -444,5 +493,9 @@ zfs-nvme-mirror:
 
 Targets are regular expressions on the whole device path, so `sd[b-z]`
 matches `/dev/sdb` to `/dev/sdz` and `first` is the first disk however
-it is named. Mind that a target can match a disk twice over two parts
-that both take `rest`; the installer stops there.
+it is named. An expression has no end of its own: `sda` also matches
+`/dev/sdaa`, on a machine with that many disks. A target that is a whole
+path, `/dev/sda`, is no expression and means that disk alone (so
+`/dev/nvme` is none; `/dev/nvme.*` is every NVMe disk). Mind that
+a target can match a disk twice over two parts that both take `rest`;
+the installer stops there.

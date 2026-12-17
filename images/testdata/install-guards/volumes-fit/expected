@@ -1,0 +1,4 @@
+==> disks (1): /dev/vda (20G SSD)
+==>   /dev/vda: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest lvm (vg0)
+==>   vg0/root: 10G linear ext4 at /
+==>   vg0/data: 8700M linear ext4 at /data

@@ -1,0 +1,3 @@
+install.sh: layout test, part 5 (lvm): nothing is left of the volume group vg0 for data: root, before it, takes the rest
+install.sh: nothing was written to the disks
+(exit status 2)

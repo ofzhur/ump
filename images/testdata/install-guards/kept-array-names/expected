@@ -1,0 +1,8 @@
+==> disks (2): /dev/nvme0n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000), /dev/nvme1n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: 4G md1 member, 4: 20G md3 member, 5: rest md5 member
+==>   /dev/nvme1n1: 1: 4G md1 member, 2: 20G md3 member, 3: rest md5 member
+==>   /dev/sda: left alone (4 TB)
+==>   /dev/sdb: left alone (4 TB)
+==>   md1: raid 1 over /dev/nvme0n1 /dev/nvme1n1 , swap
+==>   md3: raid 1 over /dev/nvme0n1 /dev/nvme1n1 , ext4 at /
+==>   md5: raid 0 over /dev/nvme0n1 /dev/nvme1n1 , xfs at /data

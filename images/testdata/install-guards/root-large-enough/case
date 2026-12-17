@@ -1,0 +1,9 @@
+# 2 GiB hold 1024 MB twice
+disk vda 21474836480
+unpacked_mb=1024
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [".*"], size: rest, filesystem: lvm, vg: vg0}
+	- {type: lvm, vg: vg0, name: root, size: 2G, filesystem: ext4, mountpoint: /}
+END

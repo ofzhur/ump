@@ -3,9 +3,10 @@
 # (github.com/ofzhur/ump) describes the fields.
 #
 #   slice  a partition on every disk the target matches (first: the first
-#          disk, NVMe before others; a regular expression on the device
-#          path otherwise), with a size, a file system (or lvm with a vg,
-#          efi, bios, swap, none) and a mountpoint
+#          disk, NVMe before others; a whole path, /dev/sda: that disk
+#          alone; a regular expression on the device path otherwise), with
+#          a size, a file system (or lvm with a vg, efi, bios, swap, none)
+#          and a mountpoint, which ext4, xfs, btrfs and vfat need
 #   md     one md array over a partition of that size on every matching
 #          disk, with a raid level, then a file system or lvm
 #   lvm    a logical volume in a volume group: size, raid (0 striped, 1,

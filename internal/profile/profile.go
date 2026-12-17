@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -609,7 +610,7 @@ func (p *Part) validateZFS(at string) error {
 		return fmt.Errorf("%s: size %q is not like 1M, 512M, 1G, 20%% or rest", at, p.Size)
 	}
 	if len(p.Target) == 0 {
-		return fmt.Errorf("%s: no target (first, or a regular expression on the disk path)", at)
+		return fmt.Errorf("%s: no target (first, a disk path, or a regular expression on it)", at)
 	}
 	for _, t := range p.Target {
 		if t == "first" {
@@ -662,6 +663,18 @@ func (l *Layout) validateZFSLayout() error {
 		}
 	}
 	return nil
+}
+
+// article is the article of a file system that is made to be mounted;
+// empty for any other use of a part.
+func article(filesystem string) string {
+	switch filesystem {
+	case "ext4", "xfs":
+		return "an"
+	case "btrfs", "vfat":
+		return "a"
+	}
+	return ""
 }
 
 // Validate checks a layout: types, sizes, file systems, mountpoints, the
@@ -719,6 +732,11 @@ func (l *Layout) Validate() error {
 		if p.Filesystem == "efi" && p.Mountpoint == "" {
 			return fmt.Errorf("%s: an efi part needs mountpoint /boot/efi", at)
 		}
+		if a := article(p.Filesystem); a != "" && p.Mountpoint == "" && slices.Contains([]string{"slice", "md", "lvm"}, p.Type) && !l.IsZFS() {
+			// (none is a partition for later; beside a zfs part it has no
+			// place at all)
+			return fmt.Errorf("%s: %s %s part needs a mountpoint", at, a, p.Filesystem)
+		}
 		if p.Filesystem == "lvm" {
 			if p.VG == "" || !vgName.MatchString(p.VG) {
 				return fmt.Errorf("%s: a part with filesystem lvm needs the vg it joins", at)
@@ -728,7 +746,7 @@ func (l *Layout) Validate() error {
 		switch p.Type {
 		case "slice", "md":
 			if len(p.Target) == 0 {
-				return fmt.Errorf("%s: no target (first, or a regular expression on the disk path)", at)
+				return fmt.Errorf("%s: no target (first, a disk path, or a regular expression on it)", at)
 			}
 			for _, t := range p.Target {
 				if t == "first" {

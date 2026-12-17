@@ -1,0 +1,8 @@
+# the root of 2 GiB, and an image of 1100 MB, which needs twice that
+disk vda 21474836480
+unpacked_mb=1100
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: 2G, filesystem: ext4, mountpoint: /}
+END

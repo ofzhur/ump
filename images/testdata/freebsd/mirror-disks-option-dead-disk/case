@@ -1,0 +1,4 @@
+# one of the disks that are left alone is dead: there, and not to be read;
+# it is not in the plan for FreeBSD's installer, which takes no disk that
+# the plan does not have
+layout=zfs-mirror; wanted="/dev/nvme0n1 /dev/nvme1n1"

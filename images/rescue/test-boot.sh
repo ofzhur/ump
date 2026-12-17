@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Boot a built rescue image in QEMU and check it over SSH: the setup from
 # the kernel command line, sshd with the injected key, the tools the UMP
-# agent needs; then the entry by kexec, the installer's runner with a
-# stand-in installer, and a network boot with a boot config in front of
-# the image against a stand-in PXE server. Needs qemu-system-<arch> and
+# agent needs, and that no volume group is activated by itself; then the
+# entry by kexec, the installer's runner with a stand-in installer, and a
+# network boot with a boot config in front of the image against a
+# stand-in PXE server. Needs qemu-system-<arch> and
 # ssh-keygen on the host, python3 for the kexec test, python3 and jq for
 # the network boot.
 #
@@ -100,6 +101,21 @@ echo "sshd: $(systemctl is-active ssh)   setup: $(systemctl is-active ump-rescue
 systemctl --failed --no-legend | sed "s/^/failed unit: /"
 echo "firmware dirs: $(ls /lib/firmware | wc -l)   modules: $(find /lib/modules -name "*.ko*" | wc -l)"
 '
+# No volume group may come up by itself (finish.sh): vgchange -aay is what
+# udev runs when it sees one. A command that activates it, vgchange -ay as
+# install.sh runs it to keep data, still does. The disk is empty again
+# afterwards.
+ssh "${ssh_opts[@]}" 'bash -s' <<'CHECK'
+ok() { local what="$1"; shift; if "$@" >/dev/null; then echo "$what"; else echo "FAILED: $what"; exit 1; fi; }
+volume() { lvs --noheadings -o lv_name,lv_active ump_test | xargs; }
+ok "lvm: auto_activation_volume_list is empty" [ "$(lvmconfig activation/auto_activation_volume_list)" = "auto_activation_volume_list=[]" ]
+{ pvcreate -q -ff -y /dev/vda && vgcreate -q ump_test /dev/vda && lvcreate -q -y -W n -L 64M -n data ump_test && vgchange -q -an ump_test; } >/dev/null || { echo "FAILED: no volume group for the test"; exit 1; }
+vgchange -q -aay ump_test >/dev/null 2>&1
+ok "lvm: the activation of a boot leaves a volume alone" [ "$(volume)" = data ]
+vgchange -q -ay ump_test >/dev/null 2>&1
+ok "lvm: vgchange -ay activates it" [ "$(volume)" = "data active" ]
+{ vgchange -q -an ump_test && vgremove -q -f ump_test && pvremove -q /dev/vda; } >/dev/null || { echo "FAILED: the volume group of the test stays"; exit 1; }
+CHECK
 # The real entry path: inside the guest, kexec-into-rescue.sh fetches the
 # image from this host, verifies it, carries the network configuration
 # over and kexecs into it; afterwards the static configuration must be

@@ -1,0 +1,3 @@
+install.sh: /dev/sdc is a path of the multipath device /dev/mapper/mpatha: the installer does not install on multipath disks
+install.sh: nothing was written to the disks
+(exit status 2)

@@ -30,6 +30,7 @@
 #                                          (and packages-source.tar, when a package in it asks for its source)
 #   rescue/freebsd-<release>/v/<version>/<arch>/...                    (kept for rollbacks)
 #   install/install.sh, install/nixos/ump.nix, install/motd.sh, install/bashrc.sh
+#   install/capabilities.json              what install.sh can do (install/README.md; uploaded after it)
 #   install/freebsd/install.sh             the installer for FreeBSD
 #   profiles/ubuntu-26.04.yaml, ... , profiles/layouts.yaml, profiles/firewalls.yaml, profiles/networks.yaml, profiles/users.yaml, profiles/userdata.yaml
 #   profiles/index.json                    the published profiles and the named files (profiles/index.json
@@ -339,6 +340,9 @@ for w in "${what[@]}"; do
 		put "$HERE/../install/nixos/ump.nix" install/nixos/ump.nix
 		put "$HERE/../install/motd.sh" install/motd.sh
 		put "$HERE/../install/bashrc.sh" install/bashrc.sh
+		# (what install.sh can do goes up after it: a reader never sees a
+		# word that the script beside it does not keep yet)
+		put "$HERE/../install/capabilities.json" install/capabilities.json
 		put "$HERE/../install/get.sh" get.sh
 		built=1
 		;;

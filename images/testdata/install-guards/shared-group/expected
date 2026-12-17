@@ -1,0 +1,3 @@
+install.sh: layout test, part 4 (slice): the volume group data is on /dev/sdb, which would be erased, and on /dev/sdc, which is left alone: take both, or neither
+install.sh: nothing was written to the disks
+(exit status 2)

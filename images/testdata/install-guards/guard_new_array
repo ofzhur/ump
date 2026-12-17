@@ -1,0 +1,6 @@
+    wipefs -af /dev/md0
+    vgchange -an -S vg_uuid=aBcDeF-0000-1111-2222-3333-4444-555555
+    dmsetup remove vg0-root
+    wipefs -af /dev/md0
+--- an array with nothing on it
+    wipefs -af /dev/md0

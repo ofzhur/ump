@@ -1,0 +1,16 @@
+# the same copy, and a new volume group with another name: a copy is no part
+# of the group on the chosen disk, and the installation goes on
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+groups='  ldsXoY-fWYQ-EMxW-mLxe-gIoU-01uo-UXayEq|vg0|/dev/sda'
+copies='  |/dev/nvme0n1|
+  vg0|/dev/sda|
+  vg0|/dev/sdb|duplicate'
+wanted="/dev/nvme0n1 /dev/sda"
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [".*"], size: rest, filesystem: lvm, vg: new}
+	- {type: lvm, vg: new, name: root, size: rest, filesystem: ext4, mountpoint: /}
+END

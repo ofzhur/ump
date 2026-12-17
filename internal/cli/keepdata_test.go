@@ -73,7 +73,7 @@ func (e *testEnv) keepInstaller(addr, cmd string) (stdout, stderr string, code i
 		name = e.keepDrift
 	}
 	text, file, refused := keepFixture(e.t, name)
-	const unwritten = "install.sh: keep-data: nothing was written to the disks\n"
+	const unwritten = "install.sh: nothing was written to the disks\n"
 	out := "==> machine: arm64, UEFI firmware, 2 CPUs, 3915 MB RAM\n==> keep-data: looking for the old system (read-only: nothing is written)\n"
 	if planning {
 		if !strings.Contains(cmd, "rm -f /tmp/ump-keep-data.json; cat > /tmp/ump-install.json && ") {
@@ -117,10 +117,10 @@ func (e *testEnv) keepInstaller(addr, cmd string) (stdout, stderr string, code i
 	case e.keepExit != 0 && e.keepBefore:
 		return out, "install.sh: line 1502: mount exited with status 32\n", e.keepExit
 	case e.keepExit != 0:
-		return out + "==> keep-data: writing begins\n", "install.sh: line 2301: tar exited with status 2\n", e.keepExit
+		return out + "==> writing begins\n==> keep-data: writing begins\n", "install.sh: line 2301: tar exited with status 2\n", e.keepExit
 	}
 	e.installed = true
-	return out + "==> keep-data: writing begins\n==> installed: ubuntu-26.04 2026.10.12 (kernel 7.0.0-39-generic) as web-01, root on /dev/mapper/vg0-root (10240 MB; keep-data: 2 formatted, 4 kept, 1 aside, 0 untouched); reboot to start it\n", "", 0
+	return out + "==> writing begins\n==> keep-data: writing begins\n==> installed: ubuntu-26.04 2026.10.12 (kernel 7.0.0-39-generic) as web-01, root on /dev/mapper/vg0-root (10240 MB; keep-data: 2 formatted, 4 kept, 1 aside, 0 untouched); reboot to start it\n", "", 0
 }
 
 // keepRuns are the installer's arguments after the specification in the
@@ -473,7 +473,7 @@ func TestKeepDataYes(t *testing.T) {
 		}
 		for _, want := range []string{
 			"install.sh: keep-data: refused: several old systems are on this machine: /dev/sda2 (Debian GNU/Linux 12 (bookworm)), /dev/sda3 (CentOS Linux 7 (Core)); --root DEVICE names the one to replace\n",
-			"ump: the installer refused to keep the data of web-01 (exit status 2, see above). --root names the old system to replace: /dev/sda2 (Debian GNU/Linux 12 (bookworm), one), /dev/sda3 (CentOS Linux 7 (Core), two). Nothing was written to the disks of web-01, which stays in the UMP rescue system (ump ssh web-01 --staging); ump server unrescue web-01 --reboot starts the old system again\n",
+			"ump: the installer made no plan that keeps the data of web-01 (exit status 2, see above). --root names the old system to replace: /dev/sda2 (Debian GNU/Linux 12 (bookworm), one), /dev/sda3 (CentOS Linux 7 (Core), two). Nothing was written to the disks of web-01, which stays in the UMP rescue system (ump ssh web-01 --staging); ump server unrescue web-01 --reboot starts the old system again\n",
 		} {
 			if !strings.Contains(errOut, want) {
 				t.Errorf("%v, several systems: %q lacks %q", args, errOut, want)
@@ -491,7 +491,7 @@ func TestKeepDataYes(t *testing.T) {
 	resetFakePower()
 	e.keepCase = "luks-root"
 	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--keep-data", "--yes", "--no-provision", "--account", "one")
-	if code != exitAborted || !strings.Contains(errOut, "install.sh: keep-data: refused: ") || !strings.Contains(errOut, "ump: the installer refused to keep the data of web-01 (exit status 2, see above). Nothing was written to the disks of web-01") {
+	if code != exitAborted || !strings.Contains(errOut, "install.sh: keep-data: refused: ") || !strings.Contains(errOut, "ump: the installer made no plan that keeps the data of web-01 (exit status 2, see above). Nothing was written to the disks of web-01") {
 		t.Errorf("encrypted root: code %d, %q", code, errOut)
 	}
 }
@@ -708,7 +708,7 @@ func TestKeepDataMultiinstall(t *testing.T) {
 	order, e.installs = nil, nil
 	e.keepCaseAt = map[string]string{"203.0.113.11": "two-systems"}
 	out, errOut, code = e.run("", false, "server", "multiinstall", "web-01", "db-01", "--keep-data", "--parallel", "1", "--yes", "--no-provision", "--account", "one", "-o", "json")
-	if code != exitGeneric || !strings.Contains(errOut, "Keep-data plans for web-01, db-01, 1 at a time ...\n") || !strings.Contains(errOut, "[db-01] ump: the installer refused to keep the data of db-01 (exit status 2, see above). --root names the old system to replace: /dev/sda2 (Debian GNU/Linux 12 (bookworm), one), /dev/sda3 (CentOS Linux 7 (Core), two). Nothing was written to the disks of db-01") || !strings.Contains(errOut, "ump: the installation failed on db-01, see above\n") {
+	if code != exitGeneric || !strings.Contains(errOut, "Keep-data plans for web-01, db-01, 1 at a time ...\n") || !strings.Contains(errOut, "[db-01] ump: the installer made no plan that keeps the data of db-01 (exit status 2, see above). --root names the old system to replace: /dev/sda2 (Debian GNU/Linux 12 (bookworm), one), /dev/sda3 (CentOS Linux 7 (Core), two). Nothing was written to the disks of db-01") || !strings.Contains(errOut, "ump: the installation failed on db-01, see above\n") {
 		t.Errorf("one refused: code %d, %q", code, errOut)
 	}
 	if strings.Contains(errOut, "[y/N]") {
@@ -731,7 +731,7 @@ func TestKeepDataMultiinstall(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Servers) != 2 {
 		t.Fatalf("json: %v\n%s", err, out)
 	}
-	if w, d := res.Servers[0], res.Servers[1]; !w.Installed || w.Layout != "keep-data" || w.KeepData == nil || w.KeepData.Hash != hash || d.Installed || d.KeepData != nil || !strings.HasPrefix(d.Reason, "the installer refused to keep the data of db-01") {
+	if w, d := res.Servers[0], res.Servers[1]; !w.Installed || w.Layout != "keep-data" || w.KeepData == nil || w.KeepData.Hash != hash || d.Installed || d.KeepData != nil || !strings.HasPrefix(d.Reason, "the installer made no plan that keeps the data of db-01") {
 		t.Errorf("result: %+v", res.Servers)
 	}
 	if st := e.readState(); strings.Contains(st, "10.0.0.2") || !strings.Contains(st, "layout: keep-data\n") {

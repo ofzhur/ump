@@ -182,6 +182,13 @@ installation, recorded but not provisioned (ump provision --hosts
 HOSTNAME after the reboot). Asks for confirmation on a terminal;
 without one, --yes is required.
 
+The installer checks before it writes: that the layout fits the disks,
+that nothing a layout erases lies on a disk --disks leaves alone too (a
+volume group, a RAID array), that the storage has the image. Where it
+stops then, ump says that nothing was written to the disks; an
+installation that fails later may leave them half-written (exit status 1
+both; docs/disk-layouts.md).
+
 --keep-data replaces the old system and keeps its data
 (docs/keep-data.md): no disk is wiped or partitioned, and the profile's
 layout is not applied. After the first question the server goes into the
@@ -205,11 +212,10 @@ system the installer found by itself, or knows where --root names it,
 and that keeps what an earlier plan of a failed installation kept;
 --dry-run stops after the plan. Not with --layout, --disks or
 --unattended, and with the Ubuntu and Debian images alone (exit status
-2). A plan that is declined and an installer that refuses write nothing,
-and ump says how the old system starts again (exit status 3); so does a
-plan or an installation that fails before the installer began to write
-(exit status 1). One that fails after it (exit status 1 too; the
-installer's line "keep-data: writing begins" tells them apart) leaves
+2). A plan that is declined and an installer that stops before it writes
+leave the disks as they were, and ump says how the old system starts
+again (exit status 3). An installation that fails after the installer
+began to write (exit status 1; its line "writing begins" marks it) leaves
 the old root gone or moved aside and the volumes the plan keeps with
 their data, and the same command again plans from what the installer
 saved of the old system. The state records the layout keep-data.
@@ -1082,9 +1088,9 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 	if err != nil {
 		return result, nil, err
 	}
-	// the installer ends with 1 (a failed step) or 2 (a bad specification
-	// or environment) and says so; anything else without a line of it is
-	// the fetch that failed
+	// the installer ends with 1 (a failure after writing had begun) or 2
+	// (nothing was written) and says why; anything else without a line of
+	// it is the fetch that failed
 	ran := installerRan(out)
 	result.written = !r.dryRun && (code == 0 || code == 255 && ran)
 	if p.spec.Layout.IsZFS() {
@@ -1099,7 +1105,7 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 	case inst.InstallerMissing:
 		return result, nil, a.noInstaller(p, e, code)
 	case inst.InstallerRefused:
-		return result, nil, fmt.Errorf("the installer refused the specification or the machine (exit status 2, see above); nothing was changed, %s stays in the UMP rescue system", m.Name)
+		return result, nil, fmt.Errorf("the installer stopped before anything was written to the disks of %s (exit status 2, see above); the server stays in the UMP rescue system (%s)", m.Name, e.staging)
 	case inst.InstallerFailed:
 		return result, nil, fmt.Errorf("the installation on %s failed (exit status %d, see above); the server stays in the UMP rescue system (%s)", m.Name, code, e.staging)
 	}

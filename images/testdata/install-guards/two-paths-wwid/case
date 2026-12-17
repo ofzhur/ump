@@ -1,0 +1,10 @@
+# one disk with two paths, by its WWID; the serial numbers differ by what the
+# controllers put before them
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk sdc 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B33 wwid=naa.5000c500a1b2c3d3
+disk sdd 4000787030016 tran=fc rota=1 serial=P2-ZC1A2B33 wwid=naa.5000c500a1b2c3d3
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

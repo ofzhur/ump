@@ -29,6 +29,6 @@ it ran:
 left behind: ./conf ./conf/authorized_keys ./conf/cmdline ./conf/mnt ./conf/plan.json
 === with --keep-data: status 2
 install.sh: keep-data: no layout is made
-install.sh: keep-data: nothing was written to the disks
+install.sh: nothing was written to the disks
 it ran:
 left behind: 

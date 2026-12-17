@@ -79,16 +79,62 @@
 #                    of the machine it runs on)
 #   --dry-run        print the plan and stop before touching a disk
 #
-# Exit status: 0 done; 1 a failed step; 2 refused (usage, the environment).
-# With --keep-data 2 is every end before the first write: nothing was
-# changed; 1 every failure after it. For FreeBSD likewise: 2 before the
-# disks are wiped, 1 after; 0 says that its rescue system is on the disks
-# (the last line is "==> staged: ..." instead of "==> installed: ...").
+# Exit status, with a layout, with --keep-data and for FreeBSD alike: 0
+# done; 2 nothing was written to the disks (a refusal, or a failure before
+# the first write); 1 writing had begun, and the installation failed. The
+# line "==> writing begins" comes right before the first write. (For
+# FreeBSD 0 says that its rescue system is on the disks: the last line is
+# "==> staged: ..." instead of "==> installed: ...".)
+#
+# What this installer can do, for a program that reads the storage: the
+# same words are in capabilities.json beside it (see README.md).
+# Features: exact-disks writing-begins
 set -Eeuo pipefail
 # the new system's files as a root shell over SSH makes them, whatever
 # umask the caller has (a PXE machine's runner has 077: /etc/ump would
 # be root's alone)
 umask 022
+
+log() { printf '==> %s\n' "$*"; }
+# wrote: 1 from the first write on; only writing_begins sets it
+wrote=0
+# writing_begins: called right before the first command that changes a
+# byte on a disk. Before it the disks are released only: unmounted, swap
+# off, volume groups deactivated. (The variable first: a run that ends
+# between the two counts as one that wrote.)
+writing_begins() {
+	[ "$wrote" = 0 ] || return 0
+	wrote=1
+	log "writing begins"
+}
+# the_end STATUS: the end of every run, whatever ended it. at_end names
+# the function that undoes what the run has mounted, once there is one.
+# The status says what became of the disks, not which command failed: a
+# tar that ends with 2 after the wipe is no refusal. Where nothing was
+# written the last line says so, whatever the end was
+at_end=""
+the_end() {
+	trap - EXIT
+	trap '' HUP INT TERM PIPE
+	set +e
+	[ -z "$at_end" ] || "$at_end"
+	[ "$1" != 0 ] || exit 0
+	[ "$wrote" = 0 ] || exit 1
+	echo "install.sh: nothing was written to the disks" >&2
+	exit 2
+}
+die() {
+	dying=1; echo "install.sh: $*" >&2
+	[ "$wrote" = 0 ] || exit 1
+	exit 2
+}
+trap 'the_end "$?"' EXIT
+# (where no trap is set for a signal, bash ends by the signal itself after
+# the_end, and the caller does not see the status)
+trap 'die "stopped by a signal (SIGHUP)"' HUP
+trap 'die "stopped by a signal (SIGINT)"' INT
+trap 'die "stopped by a signal (SIGTERM)"' TERM
+trap 'exit 1' PIPE
 
 spec_file=""
 storage="${UMP_STORAGE:-}"
@@ -152,23 +198,13 @@ for t in jq lsblk sgdisk wipefs partprobe udevadm blockdev pvcreate vgcreate lvc
 done
 command -v mdadm >/dev/null || echo "install.sh: warning: mdadm is missing; old md arrays cannot be stopped and md parts cannot be made" >&2
 
-log() { printf '==> %s\n' "$*"; }
-# (keep-data: before the first write a failure is a refusal, status 2:
-# nothing was changed; FreeBSD, whose installation goes on in another
-# system: the same before the disks are wiped)
-die() {
-	dying=1; echo "install.sh: $*" >&2
-	if [ "${keep:-0}" = 1 ] && [ "${kd_wrote:-0}" = 0 ]; then echo "install.sh: keep-data: nothing was written to the disks" >&2; exit 2; fi
-	if [ "${fb:-0}" = 1 ] && [ "${fb_wrote:-0}" = 0 ]; then echo "install.sh: nothing was written to the disks" >&2; exit 2; fi
-	exit 1
-}
 # a command that fails under set -e names its line, so that a failure is
 # never silent (die says why on its own); set -E carries this into
 # functions, and only the main shell speaks, not a command substitution
 # whose status the caller looks at
 trap 'rc=$?; [ "$rc" = 0 ] || [ -n "${dying:-}" ] || [ "$BASHPID" != "$$" ] || echo "install.sh: failed at line $LINENO (exit status $rc)" >&2' ERR
 warn() { echo "install.sh: warning: $*" >&2; }
-# (a function, for images/test-freebsd-plan.sh, whose disks are none)
+# (a function, for images/test-freebsd-plan.sh and images/test-install-guards.sh, whose disks are none)
 is_block() { [ -b "$1" ]; }
 TARGET=/mnt/target
 
@@ -230,9 +266,8 @@ fi
 [ "$keep" = 1 ] || jq -e '.layout.parts | length > 0' >/dev/null <<< "$spec" || die "the layout has no parts"
 # a layout with a zfs part is FreeBSD's (fb): root on a ZFS pool, which
 # the installer for FreeBSD makes in the UMP FreeBSD rescue system; this
-# run plans it and puts that system on the disks. fb_wrote is 1 from the
-# wipe on: before it, a refusal has changed nothing
-fb=0; fb_wrote=0
+# run plans it and puts that system on the disks
+fb=0
 if [ "$keep" = 0 ] && jq -e '[.layout.parts[] | select(.type == "zfs")] | length > 0' >/dev/null <<< "$spec"; then fb=1; fi
 jq -e '.users | length > 0' >/dev/null <<< "$spec" || die "the specification names no users"
 profile_name="$(s .profile.name)"
@@ -482,7 +517,6 @@ KD_DIR=/run/ump-keep-data
 KD_LOOK="$KD_DIR/look"
 KD_MARK=.ump-keep-data   # at the top of the root's file system: what an interrupted installation saved
 KD_STAMP=""     # the date in the names of what is set aside, when writing begins
-kd_wrote=0      # 1 from the first write on: before it, a refusal has changed nothing
 
 # kd_look DEV FSTYPE [OPTIONS]: DEV read-only at $KD_LOOK, without the
 # journal: a look must not change the device. The device itself is
@@ -1536,18 +1570,6 @@ kd_cleanup() {
 	return 0
 }
 
-# kd_exit CLEANUP STATUS: the end of a keep-data run, whatever ended it:
-# 0 is the new system installed, 2 nothing written (a refusal, or a
-# failure before the first write), 1 a failure after writing began
-kd_exit() {
-	trap - EXIT
-	set +e
-	"$1"
-	[ "$2" != 0 ] || exit 0
-	[ "$kd_wrote" = 1 ] || exit 2
-	exit 1
-}
-
 # kd_detect: the plan into kd_plan; a refusal ends the run with status 2,
 # after the plan file (--plan) got it
 kd_detect() {
@@ -1571,7 +1593,6 @@ kd_detect() {
 		[ -n "$(jq -r '.refused // empty' <<< "$kd_plan" 2>/dev/null)" ] || die "keep-data: the machine's storage could not be read"
 		if [ -n "$plan_file" ]; then kd_public > "$plan_file"; fi
 		echo "install.sh: keep-data: refused: $(jq -r .refused <<< "$kd_plan")" >&2
-		echo "install.sh: keep-data: nothing was written to the disks" >&2
 		exit 2 ;;
 	2) exit 2 ;;
 	*) die "keep-data: the machine's storage could not be read (status $rc)" ;;
@@ -1584,7 +1605,6 @@ kd_confirmed() {
 	hash="$(jq -r .hash <<< "$kd_plan")"
 	if [ "$confirm" != "$hash" ]; then
 		echo "install.sh: keep-data: refused: the plan (above, $hash) is not the one that was confirmed ($confirm): the disks, the options or the image on the storage changed since; look at it again and confirm it" >&2
-		echo "install.sh: keep-data: nothing was written to the disks" >&2
 		exit 2
 	fi
 }
@@ -1727,8 +1747,9 @@ kd_write() {
 	dev="$(jq -r .root.device <<< "$kd_plan")"; sub="$(jq -r .root.subvolume <<< "$kd_plan")"; fs="$(jq -r '.root.was // ""' <<< "$kd_plan")"
 	# the default subvolume that the new root subvolume is to be: this plan's word, or the first attempt's
 	dflt="$(kd_state "$old" default)"; [ "$(jq -r .private.default.restore <<< "$kd_plan")" != true ] || dflt=restore
+	writing_begins
+	# (the line readers knew before every way had the one above)
 	log "keep-data: writing begins"
-	kd_wrote=1
 	for p in $(jq -r '.private.rw[]' <<< "$kd_plan"); do
 		mdadm --readwrite "$p" >/dev/null 2>&1 || true
 		[ "$(blockdev --getro "$p" 2>/dev/null)" != 1 ] || die "keep-data: the array $p stays read-only (mdadm --readwrite $p)"
@@ -2124,7 +2145,7 @@ fb_fact_resolvers() { { awk '$1 == "nameserver" && $2 !~ /%/ && $2 !~ /^127\./ {
 # fb_fact_keys: root's authorized_keys here, without comments and blank lines
 fb_fact_keys() { { grep -v '^[[:space:]]*#' /root/.ssh/authorized_keys 2>/dev/null || true; } | { grep '[^[:space:]]' || true; }; }
 fb_fact_time() { date +%s; }
-fb_fact_fetch() { curl -fsSL "$1"; }
+fb_fact_fetch() { curl -fsSL --connect-timeout 30 --max-time 120 "$1"; }
 # fb_fact_was DISK: what an earlier attempt left on DISK: nothing where
 # no partition has the label umpboot; else that partition's path, and
 # after it the boot log the FreeBSD rescue system wrote there
@@ -2316,12 +2337,14 @@ fb_pool_mb() {
 # number, the one that takes the rest last; none for a disk no part of
 # the layout matches, which stays empty); left are the other disks of
 # the machine, those --disks leaves alone, which the installer for
-# FreeBSD must not take for one of the plan's.
+# FreeBSD must not take for one of the plan's. One of those that cannot
+# be read has no size to be known by, and is left out: a disk FreeBSD
+# finds beside the plan's it leaves alone too.
 fb_plan() {
 	local d i f pass order parts ds='[]' left='[]'
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
-		f="$(fb_fact_disk "$d")"
+		f="$(fb_fact_disk "$d" 2>/dev/null)" || continue
 		left="$(jq -c --arg n "$d" --argjson f "$f" '. + [{name: $n, size: $f.size, serial: $f.serial}]' <<< "$left")"
 	done < <(fb_left)
 	for d in "${disks[@]}"; do
@@ -2420,13 +2443,382 @@ fb_manifest() {
 	# the pool must hold twice the system, as a root file system must
 	need=$(( ${unpacked_mb:-0} * 2 )); have="$(fb_pool_mb)"
 	[ "$have" -ge "$need" ] || die "the pool $Z_POOL would hold about $have MB, too little for $os ($unpacked_mb MB unpacked)"
+	# (the boot image is fetched here, the rest by the installer for FreeBSD)
+	fetchable "$fb_rescue_url/disk.img.zst"
+	for k in base.txz kernel.txz packages.tar; do fetchable "$image_url/$k"; done
+}
+
+# --- what lies on the disks: facts, and what the plan must not do -------
+
+# Functions only, which images/test-install-guards.sh runs on machines of
+# its own. A layout erases the chosen disks (disks) and no other: what
+# lies on both kinds, what would collide with a disk that is left alone,
+# and what cannot fit is found here, before anything is written. What the
+# machine holds comes through the disk_fact_ functions and lsblk alone,
+# and they only read.
+
+# disk_fact_wwid DISK: the world wide identifier of a disk as the kernel
+# has it (naa.5000c500a1b2c3d4, eui.0025388b01234567); nothing where it
+# has none
+disk_fact_wwid() {
+	local n
+	n="$(lsblk -dnr -o KNAME "$1" 2>/dev/null | head -n 1)"; n="${n//\//!}"
+	[ -n "$n" ] || return 0
+	{ cat "/sys/block/$n/wwid" 2>/dev/null || cat "/sys/block/$n/device/wwid" 2>/dev/null || true; } | head -n 1 | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//'
+}
+# disk_fact_running: the arrays the kernel runs, one per line, inactive
+# ones too
+disk_fact_running() { awk '/^md/ {print "/dev/" $1}' /proc/mdstat 2>/dev/null || true; }
+# disk_fact_md: the md devices there are, one per line: those, and what
+# /dev has beside them
+disk_fact_md() {
+	local f
+	for f in /dev/md[0-9]*; do [ ! -e "$f" ] || echo "$f"; done
+	disk_fact_running
+}
+# disk_fact_mounts: what is mounted, one per line: the device and where,
+# the deepest first. Where is as the kernel writes it, on one line and
+# without a blank: \040 stands for one
+disk_fact_mounts() { awk '$1 ~ /^\/dev\// {print $1, $2}' /proc/mounts | sort -k2 -r; }
+# disk_fact_swaps: what is swapped to, one per line: the device it is on
+# (its own, or that of a file's file system; - where that is not found:
+# unmounted under the file), and its name
+disk_fact_swaps() {
+	local name type dev
+	{ tail -n +2 /proc/swaps 2>/dev/null || true; } | while read -r name type _; do
+		name="${name//\\040/ }"; dev="$name"
+		[ "$type" != file ] || dev="$({ df --output=source "$name" 2>/dev/null || true; } | tail -n +2)"
+		printf '%s %s\n' "${dev:--}" "$name"
+	done
+}
+# disk_fact_maps: the device mapper's devices, one per line: the device and its name
+disk_fact_maps() {
+	local dm
+	for dm in /sys/block/dm-*; do [ ! -e "$dm/dm/name" ] || echo "/dev/${dm##*/} $(cat "$dm/dm/name")"; done
+}
+# disk_fact_arrays: the arrays whose members' superblocks are on a disk,
+# running or not, one per line, with | between: the UUID, the device
+# mdadm would give it, the name in the superblock, the members. The name
+# is whatever wrote the disk put there, also a |, a "UUID=" or a new line:
+# it must not hide an array, or a member. Hence a UUID by its form, the
+# members from the line that begins with them, and an array that has
+# members but no UUID to be read goes by its members
+disk_fact_arrays() {
+	command -v mdadm >/dev/null || return 0
+	{ mdadm --examine --scan --verbose 2>/dev/null || true; } | awk '
+		function word(s) { gsub(/[|[:cntrl:]]/, "_", s); return s }
+		function out(   id) {
+			id = uuid != "" ? uuid : members; gsub(/ /, ",", id)
+			if (id != "") printf "%s|%s|%s|%s\n", id, dev, name, members
+			uuid = dev = name = members = ""
+		}
+		$1 == "ARRAY" {out(); if ($2 ~ /^\//) dev = word($2)}
+		$1 ~ /^devices=/ {members = word(substr($1, 9)); gsub(/,/, " ", members); next}
+		{for (i = 1; i <= NF; i++) {
+			if (uuid == "" && $i ~ /^UUID=[0-9a-f]+:[0-9a-f:]+$/) uuid = substr($i, 6)
+			# (in quotes: one with blanks, which the device has without)
+			if (name == "" && $i ~ /^name=[^"\047]/) name = word(substr($i, 6))
+		}}
+		END {out()}'
+}
+# disk_fact_pvs: the physical volumes of volume groups, one per line, with
+# | between: the group's UUID and name, and the device
+disk_fact_pvs() {
+	{ pvs --noheadings --separator '|' -o vg_uuid,vg_name,pv_name 2>/dev/null || true; } | sed -n 's/^ *//; /^[^|]/p'
+}
+# disk_fact_pv_copies: the physical volumes that LVM leaves out of those,
+# because another device has the same one (a copy of a whole disk), one per
+# line, with | between: the group's name, and the device
+disk_fact_pv_copies() {
+	{ pvs -a --noheadings --separator '|' -o vg_name,pv_name,pv_duplicate 2>/dev/null || true; } | sed -n 's/^ *//; s/|duplicate *$//p'
+}
+# disk_fact_btrfs: the devices with a btrfs on them, one per line, with
+# | between: the file system's UUID, the device's own in it, the device
+disk_fact_btrfs() {
+	local path fs uuid
+	{ lsblk -nr -o PATH,FSTYPE,UUID 2>/dev/null || true; } | sort -u | while read -r path fs uuid; do
+		[ "$fs" = btrfs ] && [ -n "$uuid" ] || continue
+		printf '%s|%s|%s\n' "$uuid" "$(blkid -o value -s UUID_SUB "$path" 2>/dev/null || true)" "$path"
+	done
+}
+# disks_under DEVICE: the whole disks a device lies on, one per line, as
+# the kernel has them (an inactive array has no size, and lsblk leaves it
+# out without -a)
+disks_under() { { lsblk -asnr -o PATH,TYPE "$1" 2>/dev/null || true; } | awk '$2 == "disk" {print $1}' | sort -u; }
+
+# chosen DISK: the installation erases it. (The specification may call a
+# disk by another name than the kernel's, /dev/disk/by-id/...: chosen_disks
+# has the kernel's.)
+chosen_disks=""
+chosen() { case " $chosen_disks " in *" $1 "*) return 0 ;; esac; return 1; }
+# busy_swaps: the swap that has to be off before the chosen disks are
+# erased, one per line: what lies on one of them, and what nothing tells
+# the disk of
+busy_swaps() {
+	local src name x on
+	disk_fact_swaps | while read -r src name; do
+		on="$(disks_under "$src")"
+		[ -n "$on" ] || { echo "$name"; continue; }
+		for x in $on; do if chosen "$x"; then echo "$name"; break; fi; done
+	done
+}
+# all_chosen DISK...: there is one, and all of them are erased
+all_chosen() { local d; [ $# -gt 0 ] || return 1; for d in "$@"; do chosen "$d" || return 1; done; }
+
+# on_disks: what lies on disks and can lie on several, one per line, with
+# | between: its kind, its UUID, its name, and the disks it lies on
+on_disks() {
+	local id dev name members path x
+	disk_fact_pvs | while IFS='|' read -r id name path; do
+		for x in $(disks_under "$path"); do echo "volume group|$id|$name|$x"; done
+	done | on_disks_join
+	disk_fact_arrays | while IFS='|' read -r id dev name members; do
+		[ -n "$name" ] || { name="${dev#/dev/}"; name="${name#md/}"; name="${name:-$id}"; }
+		for path in $members; do
+			for x in $(disks_under "$path"); do echo "RAID array|$id|$name|$x"; done
+		done
+	done | on_disks_join
+	# (the copy of a disk is no second device of its file system: there the
+	# device's own UUID is the same too)
+	disk_fact_btrfs | awk -F '|' '$2 == "" || !seen[$1, $2]++' | while IFS='|' read -r id name path; do
+		for x in $(disks_under "$path"); do echo "btrfs|$id|$id|$x"; done
+	done | on_disks_join
+}
+# on_disks_join: one line for all lines of a kind and UUID, with every disk once
+on_disks_join() {
+	awk -F '|' -v OFS='|' '
+		{k = $1 OFS $2; if (!(k in what)) {order[++n] = k; what[k] = k OFS $3}}
+		!seen[k, $4]++ {on[k] = on[k] (on[k] == "" ? "" : " ") $4}
+		END {for (i = 1; i <= n; i++) print what[order[i]], on[order[i]]}'
+}
+
+# and_list WORD...: a, b and c
+and_list() { printf '%s\n' "$@" | awk '{w[NR] = $0} END {for (i = 1; i <= NR; i++) printf "%s%s", (i == 1 ? "" : i == NR ? " and " : ", "), w[i]}'; }
+# human_size BYTES: a size as a disk's maker writes it (4 TB, 3.8 TB, 480 GB)
+human_size() {
+	local t=$(($1 * 10)) u
+	for u in B kB MB GB TB PB; do
+		[ "$t" -ge 9995 ] && [ "$u" != PB ] || break
+		t=$(((t + 500) / 1000))
+	done
+	if [ "$t" -ge 100 ] || [ $((t % 10)) = 0 ]; then echo "$(((t + 5) / 10)) $u"; else echo "$((t / 10)).$((t % 10)) $u"; fi
+}
+
+# says_nothing SERIAL: a serial number that names no disk: none, one
+# character over and over, or what a maker leaves in where nobody filled
+# one in
+says_nothing() {
+	local s="${1,,}"
+	s="${s//[^a-z0-9]/}"
+	[ -n "$s" ] || return 0
+	[ -n "${s//${s:0:1}/}" ] || return 0
+	case "$s" in
+	na|none|null|unknown|default|defaultstring|notspecified|notavailable|notapplicable|tobefilledbyoem|serial|serialnumber|sn|123456789|1234567890|0123456789|12345678|01234567|123456789012|0123456789abcdef) return 0 ;;
+	esac
+	return 1
+}
+
+# check_chosen: each chosen disk is one this installer can erase by itself:
+# no path of a multipath device, no member of a firmware RAID set, and no
+# disk that the machine has twice. Two paths to one disk look like two
+# disks, and an installation over both ends after the wipe
+check_chosen() {
+	local d x i j path type fs a b why
+	local -a all=()
+	local -A given=() wwid=() serial=() size=() kind=()
+	chosen_disks=""
+	for d in "${disks[@]}"; do
+		while read -r path type fs; do
+			[ "$type" != mpath ] || die "$d is a path of the multipath device $path: the installer does not install on multipath disks"
+			case "$type:$fs" in
+			disk:mpath_member) die "$d is a path to a multipath disk (mpath_member): the installer does not install on multipath disks" ;;
+			disk:isw_raid_member|disk:ddf_raid_member) die "$d is a member of a firmware RAID set ($fs): the installer does not install on those" ;;
+			esac
+		done < <(lsblk -nr -o PATH,TYPE,FSTYPE "$d")
+		x="$(lsblk -dnr -o PATH "$d" | head -n 1)"; [ -n "$x" ] || x="$d"
+		[ -z "${given[$x]:-}" ] || [ "${given[$x]}" = "$d" ] || die "${given[$x]} and $d are one disk ($x): name each disk once"
+		chosen "$x" || { chosen_disks="$chosen_disks $x"; all+=("$x"); given[$x]="$d"; }
+	done
+	for d in "${all_disks[@]}"; do chosen "$d" || all+=("$d"); done
+	for d in "${all[@]}"; do
+		wwid[$d]="$(disk_fact_wwid "$d")"
+		kind[$d]=""; case "${wwid[$d]}" in *.*) kind[$d]="${wwid[$d]%%.*}" ;; esac
+		! says_nothing "${wwid[$d]#"${kind[$d]}"}" || wwid[$d]=""
+		serial[$d]="$(lsblk -dn -o SERIAL "$d" 2>/dev/null | head -n 1 | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+		! says_nothing "${serial[$d]}" || serial[$d]=""
+		# (a dead disk is often why the others are named)
+		size[$d]="$(disk_bytes "$d" 2>/dev/null)" || size[$d]=""
+		[ -n "${size[$d]}" ] || ! chosen "$d" || die "$d cannot be read: it is dead, or the machine lost it. Name the disks to install on without it (--disks)"
+	done
+	for i in "${!all[@]}"; do
+		a="${all[$i]}"
+		chosen "$a" || continue
+		for j in "${!all[@]}"; do
+			b="${all[$j]}"; why=""
+			[ "$j" -gt "$i" ] || continue
+			if [ -n "${wwid[$a]}" ] && [ "${wwid[$a]}" = "${wwid[$b]}" ]; then
+				why="${wwid[$a]}"
+			elif [ -n "${serial[$a]}" ] && [ "${serial[$a]}" = "${serial[$b]}" ] && [ "${size[$a]}" = "${size[$b]}" ]; then
+				# (the namespaces of one NVMe drive and the volumes of one RAID
+				# controller have one serial number and a WWID each)
+				[ -n "${wwid[$a]}" ] && [ -n "${wwid[$b]}" ] && [ "${kind[$a]}" = "${kind[$b]}" ] || why="serial number ${serial[$a]}"
+			fi
+			[ -z "$why" ] || die "$a and $b are one disk ($why): two paths to it. The installer does not install on multipath disks"
+		done
+	done
+}
+
+# md_taken: the numbers a new array does not get, one per line: those of
+# the md devices there are, and those that arrays on disks that are left
+# alone have as a name in their superblocks (host:0, /dev/md/md0): mdadm
+# --create refuses a name that another array has, when the disks are wiped
+# already
+md_taken() {
+	local id dev name members path x
+	{
+		disk_fact_md
+		disk_fact_arrays | while IFS='|' read -r id dev name members; do
+			for path in $members; do
+				for x in $(disks_under "$path"); do chosen "$x" || { printf '%s\n' "$dev" "$name"; continue 3; }; done
+			done
+		done
+	} | sed -n 's|^.*:||; s|^/dev/||; s|^md/||; s|^md||; s|p[0-9][0-9]*$||; s|^0*\([0-9]\)|\1|; /^[0-9][0-9]*$/p' | sort -un
+}
+
+# check_left: the disks that are left alone stay whole: nothing lies on
+# one of them and on a chosen disk; and a new volume group has no name
+# that a group on one of them has
+check_left() {
+	local kind id name on d i at vg
+	local -a gone left
+	while IFS='|' read -r kind id name on; do
+		gone=(); left=()
+		for d in $on; do if chosen "$d"; then gone+=("$d"); else left+=("$d"); fi; done
+		[ ${#left[@]} -gt 0 ] || continue
+		if [ ${#gone[@]} -gt 0 ]; then
+			die "$(part_on "${gone[0]}"): the $kind $name is on $(and_list "${gone[@]}"), which would be erased, and on $(and_list "${left[@]}"), which $([ ${#left[@]} = 1 ] && echo is || echo are) left alone: take $([ $((${#gone[@]} + ${#left[@]})) = 2 ] && echo "both, or neither" || echo "all of them, or none")"
+		fi
+		[ "$kind" = "volume group" ] || continue
+		for vg in "${!VG_AT[@]}"; do
+			[ "$vg" != "$name" ] || die "${VG_AT[$vg]}: a volume group $vg is on $(and_list "${left[@]}"), which $([ ${#left[@]} = 1 ] && echo is || echo are) left alone: give the new one another name"
+		done
+	done < <(on_disks)
+	# (the group of a copy, too: LVM sees it once the chosen disk is wiped.
+	# It is no group on both disks: each has all of it)
+	while IFS='|' read -r name d; do
+		[ -n "$name" ] && [ -n "${VG_AT[$name]:-}" ] || continue
+		for i in $(disks_under "$d"); do
+			chosen "$i" || die "${VG_AT[$name]}: a volume group $name is on $i, which is left alone: give the new one another name"
+		done
+	done < <(disk_fact_pv_copies)
+}
+# part_on DISK: the first part of the layout on a disk, for a message; the
+# layout, where none is (the disk is erased all the same)
+part_on() {
+	local i
+	for i in "${!P_DISK[@]}"; do [ "${P_DISK[$i]}" != "$1" ] || { printf '%s' "${P_AT[$i]}"; return 0; }; done
+	printf 'layout %s' "$layout_name"
+}
+
+# check_sizes: the parts with a size of their own fit on their disk, the
+# volumes in their group, and something is left for the one that takes the
+# rest. Plain sums of what there is at most: where LVM and md take some for
+# themselves, or round, the layout passes, and the tool that makes it has
+# the last word. P_MOST, M_MOST and L_MOST are what each can have at most,
+# in bytes; a group is counted in extents of 4 MiB, LVM's default
+check_sizes() {
+	local d i j k size fixed rest least most n min sum vg cost take ext=4194304
+	local -A room=() used=() full=()
+	P_MOST=(); M_MOST=(); L_MOST=()
+	for d in "${disks[@]}"; do
+		# the first MiB and the second partition table at the end
+		size=$(( $(disk_bytes "$d") - 1048576 - 16896 )); fixed=0; rest=""
+		for i in "${!P_DISK[@]}"; do
+			[ "${P_DISK[$i]}" = "$d" ] || continue
+			case "${P_SIZE[$i]}" in
+			rest|all|100%) rest="$i"; continue ;;
+			*%) P_MOST[$i]=$(( $(disk_bytes "$d") / 100 * ${P_SIZE[$i]%\%} / 1048576 * 1048576 )) ;;
+			*) P_MOST[$i]="$(fb_bytes "${P_SIZE[$i]}")" ;;
+			esac
+			fixed=$(( fixed + P_MOST[i] ))
+			[ "$fixed" -le "$size" ] || die "${P_AT[$i]}: $d has $((size / 1048576)) MB for partitions, and those with a size of their own take $((fixed / 1048576)) MB up to this one"
+		done
+		[ -n "$rest" ] || continue
+		P_MOST[$rest]=$((size - fixed))
+		# (LVM takes no physical volume under 2 MiB)
+		least=1; [ "${P_FS[$rest]}" != lvm ] || least=2097152
+		[ $((size - fixed)) -ge "$least" ] || die "${P_AT[$rest]}: nothing is left of $d for the part that takes the rest: the others take $((fixed / 1048576)) MB of its $((size / 1048576)) MB"
+	done
+	for j in "${!M_LEVEL[@]}"; do
+		n=0; min=0; sum=0
+		for i in "${!P_DISK[@]}"; do
+			[ "${P_MD[$i]}" = "$j" ] || continue
+			n=$((n + 1)); sum=$((sum + P_MOST[i]))
+			if [ "$n" = 1 ] || [ "${P_MOST[$i]}" -lt "$min" ]; then min="${P_MOST[$i]}"; fi
+		done
+		case "${M_LEVEL[$j]}" in
+		1) M_MOST[$j]="$min" ;;
+		4|5) M_MOST[$j]=$((min * (n - 1))) ;;
+		6) M_MOST[$j]=$((min * (n - 2))) ;;
+		10) M_MOST[$j]=$((min * n / 2)) ;;
+		*) M_MOST[$j]="$sum" ;;
+		esac
+	done
+	# (a physical volume keeps its first MiB for itself)
+	for i in "${!P_DISK[@]}"; do
+		[ "${P_FS[$i]}" != lvm ] || { vg="${P_VG[$i]}"; [ "${P_MOST[$i]}" -lt 1048576 ] || room[$vg]=$(( ${room[$vg]:-0} + (P_MOST[i] - 1048576) / ext )); }
+	done
+	for j in "${!M_LEVEL[@]}"; do
+		[ "${M_FS[$j]}" != lvm ] || { vg="${M_VG[$j]}"; [ "${M_MOST[$j]}" -lt 1048576 ] || room[$vg]=$(( ${room[$vg]:-0} + (M_MOST[j] - 1048576) / ext )); }
+	done
+	for k in "${!L_VG[@]}"; do
+		vg="${L_VG[$k]}"; most="${room[$vg]:-0}"; n="${VG_NPV[$vg]}"
+		[ -z "${full[$vg]:-}" ] || die "${L_AT[$k]}: nothing is left of the volume group $vg for ${L_NAME[$k]}: ${full[$vg]}, before it, takes the rest"
+		# what a volume takes of its group for each 100 of its own
+		case "${L_RAID[$k]}" in
+		1|10) cost=200 ;;
+		5) cost=$((100 * n / (n - 1))) ;;
+		6) cost=$((100 * n / (n - 2))) ;;
+		*) cost=100 ;;
+		esac
+		case "${L_SIZE[$k]}" in
+		rest|all|100%)
+			[ $((most - ${used[$vg]:-0})) -ge $((cost / 100)) ] || die "${L_AT[$k]}: nothing is left of the volume group $vg for ${L_NAME[$k]}, which takes the rest: the others take all of its $((most * 4)) MB"
+			L_MOST[$k]=$(( (most - ${used[$vg]:-0}) * 100 / cost * ext ))
+			# (a raid level may leave a part of an uneven disk)
+			[ "${L_RAID[$k]}" != none ] || full[$vg]="${L_NAME[$k]}"
+			;;
+		*%)
+			# (LVM takes a share as a limit: it gives what there is)
+			L_MOST[$k]=$(( most * ${L_SIZE[$k]%\%} / 100 * ext ))
+			;;
+		*)
+			take=$(( ($(fb_bytes "${L_SIZE[$k]}") + ext - 1) / ext ))
+			L_MOST[$k]=$((take * ext))
+			used[$vg]=$(( ${used[$vg]:-0} + take * cost / 100 ))
+			[ "${used[$vg]}" -le "$most" ] || die "${L_AT[$k]}: the volume group $vg has $((most * 4)) MB, and the volumes with a size of their own take $((${used[$vg]} * 4)) MB up to ${L_NAME[$k]}, with what their raid levels cost"
+			;;
+		esac
+	done
+}
+
+# check_root: the root holds twice the image, as it must: what its size in
+# the plan can be at most (the new file system is measured again)
+check_root() {
+	local i at="" most=0
+	[ -n "${unpacked_mb:-}" ] || return 0
+	# (a slice on several disks: one of them becomes the root)
+	for i in "${!P_DISK[@]}"; do [ "${P_MOUNT[$i]}" != / ] || [ "${P_MOST[$i]}" -lt "$most" ] || { at="${P_AT[$i]}"; most="${P_MOST[$i]}"; }; done
+	for i in "${!M_LEVEL[@]}"; do [ "${M_MOUNT[$i]}" != / ] || { at="${M_AT[$i]}"; most="${M_MOST[$i]}"; }; done
+	for i in "${!L_VG[@]}"; do [ "${L_MOUNT[$i]}" != / ] || { at="${L_AT[$i]}"; most="${L_MOST[$i]}"; }; done
+	[ -n "$at" ] || return 0
+	[ $((most / 1048576)) -ge $((unpacked_mb * 2)) ] || die "$at: the root gets $((most / 1048576)) MB at most, and $os needs $((unpacked_mb * 2)) MB: twice its $unpacked_mb MB unpacked"
 }
 
 # --- the disks ---------------------------------------------------------
 
-# keep-data: however the run ends from here on, its status says whether
-# anything was written (kd_exit)
-[ "$keep" = 0 ] || trap 'rc=$?; kd_exit kd_cleanup "$rc"' EXIT
+# (keep-data looks at the old system's file systems: none stays mounted)
+[ "$keep" = 0 ] || at_end=kd_cleanup
 
 # whole block devices that are not removable media, RAM or loop devices,
 # and not on USB (an install medium or virtual media)
@@ -2461,7 +2853,7 @@ fi
 # boot; the first disk when none is that big
 boot_disk="${disks[0]}"
 for d in "${disks[@]}"; do
-	if [ "$(blockdev --getsize64 "$d")" -ge $((4 * 1024 * 1024 * 1024)) ]; then boot_disk="$d"; break; fi
+	if [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge $((4 * 1024 * 1024 * 1024)) ]; then boot_disk="$d"; break; fi
 done
 describe_disk() {
 	local size rota tran model
@@ -2474,15 +2866,16 @@ disk_bytes() { blockdev --getsize64 "$1"; }
 # --- the plan: every partition, array and volume, before anything is touched ---
 
 # partitions: one entry per planned partition
-P_DISK=(); P_INDEX=(); P_SIZE=(); P_FS=(); P_MOUNT=(); P_LABEL=(); P_VG=(); P_MD=(); P_DEV=()
+P_DISK=(); P_INDEX=(); P_SIZE=(); P_FS=(); P_MOUNT=(); P_LABEL=(); P_VG=(); P_MD=(); P_DEV=(); P_AT=(); P_MOST=()
 # md arrays
-M_LEVEL=(); M_FS=(); M_MOUNT=(); M_LABEL=(); M_VG=(); M_DEV=()
+M_LEVEL=(); M_FS=(); M_MOUNT=(); M_LABEL=(); M_VG=(); M_DEV=(); M_AT=(); M_MOST=()
 # logical volumes
-L_VG=(); L_NAME=(); L_SIZE=(); L_RAID=(); L_FS=(); L_MOUNT=(); L_LABEL=(); L_DEV=()
+L_VG=(); L_NAME=(); L_SIZE=(); L_RAID=(); L_FS=(); L_MOUNT=(); L_LABEL=(); L_DEV=(); L_AT=(); L_MOST=()
 # the ZFS pool of a zfs part (FreeBSD's root): its name (the part's name), how its disks are joined (by the part's raid level), where it is mounted
 Z_POOL=""; Z_VDEV=""; Z_MOUNT=""
 declare -A VG_PVS=()        # volume group -> physical volume devices
 declare -A VG_NPV=()        # volume group -> number of physical volumes
+declare -A VG_AT=()         # volume group -> the first part that joins it, for messages (P_AT, M_AT and L_AT: each one's part)
 declare -A DISK_REST=()     # disk -> 1 when a partition takes the rest
 
 match_disks() { # match_disks TARGETS_JSON -> the matching disks, in order, once each
@@ -2491,6 +2884,9 @@ match_disks() { # match_disks TARGETS_JSON -> the matching disks, in order, once
 		[ -n "$t" ] || continue
 		for d in "${disks[@]}"; do
 			if [ "$t" = first ]; then [ "$d" = "$boot_disk" ] || continue
+			# (a whole path is that disk: as a pattern, which has no end,
+			# /dev/sda is /dev/sdaa too)
+			elif [[ "$t" =~ ^/dev/[A-Za-z0-9]+$ ]]; then [ "$d" = "$t" ] || continue
 			else [[ "$d" =~ $t ]] || continue; fi
 			case " ${out[*]:-} " in *" $d "*) ;; *) out+=("$d") ;; esac
 		done
@@ -2514,7 +2910,7 @@ plan_partition() { # plan_partition DISK INDEX SIZE FS MOUNT LABEL VG MD
 		[ -z "${DISK_REST[$1]:-}" ] || die "two parts take the rest of $1"
 		DISK_REST[$1]=1 ;;
 	esac
-	P_DISK+=("$1"); P_INDEX+=("$2"); P_SIZE+=("$3"); P_FS+=("$4"); P_MOUNT+=("$5"); P_LABEL+=("$6"); P_VG+=("$7"); P_MD+=("$8"); P_DEV+=("")
+	P_DISK+=("$1"); P_INDEX+=("$2"); P_SIZE+=("$3"); P_FS+=("$4"); P_MOUNT+=("$5"); P_LABEL+=("$6"); P_VG+=("$7"); P_MD+=("$8"); P_DEV+=(""); P_AT+=("$at")
 }
 min_members() { # min_members LEVEL KIND(md|lvm)
 	case "$2:$1" in
@@ -2528,6 +2924,9 @@ min_members() { # min_members LEVEL KIND(md|lvm)
 # that applies the layout; --keep-data calls none of them)
 plan_layout() {
 [ "$fb" = 0 ] || fb_check_layout
+check_chosen
+# the numbers of the new arrays: those that nothing has
+md_used=" $(md_taken | paste -sd' ' -) "; md_next=0
 nparts="$(jq '.layout.parts | length' <<< "$spec")"
 for ((n = 0; n < nparts; n++)); do
 	part="$(jq -c ".layout.parts[$n]" <<< "$spec")"
@@ -2535,6 +2934,13 @@ for ((n = 0; n < nparts; n++)); do
 	type="$(f .type)"; size="$(f .size)"; fs="$(f .filesystem)"; mount="$(f .mountpoint)"; label="$(f .label)"; vg="$(f .vg)"
 	raid="$(jq -r '.raid // "none"' <<< "$part")"
 	at="layout $layout_name, part $((n + 1)) ($type)"
+	[ "$fs" != lvm ] || [ -n "${VG_AT[$vg]:-}" ] || VG_AT[$vg]="$at"
+	case "$type:$fs" in
+	slice:ext4|slice:xfs|slice:btrfs|slice:vfat|md:ext4|md:xfs|md:btrfs|md:vfat|lvm:ext4|lvm:xfs|lvm:btrfs|lvm:vfat)
+		[ -n "$mount" ] || die "$at: $(case "$fs" in ext4|xfs) echo an ;; *) echo a ;; esac) $fs part needs a mountpoint" ;;
+	slice:efi)
+		[ -n "$mount" ] || [ "$fb" = 1 ] || die "$at: an efi part needs mountpoint /boot/efi" ;;
+	esac
 	case "$type" in
 	slice|md)
 		mapfile -t targets < <(match_disks "$(jq -c '.target // []' <<< "$part")")
@@ -2549,13 +2955,15 @@ for ((n = 0; n < nparts; n++)); do
 			need="$(min_members "$raid" md)"
 			[ ${#targets[@]} -ge "$need" ] || die "$at: raid $raid needs $need disks, ${#targets[@]} match"
 			j=${#M_LEVEL[@]}
-			M_LEVEL+=("$raid"); M_FS+=("$fs"); M_MOUNT+=("$mount"); M_LABEL+=("$label"); M_VG+=("$vg"); M_DEV+=("/dev/md$j")
+			while case "$md_used" in *" $md_next "*) true ;; *) false ;; esac; do md_next=$((md_next + 1)); done
+			M_LEVEL+=("$raid"); M_FS+=("$fs"); M_MOUNT+=("$mount"); M_LABEL+=("$label"); M_VG+=("$vg"); M_DEV+=("/dev/md$md_next"); M_AT+=("$at")
+			md_next=$((md_next + 1))
 			for d in "${targets[@]}"; do plan_partition "$d" "$(next_index "$d")" "$size" "md" "" "" "" "$j"; done
 		fi
 		;;
 	lvm)
 		name="$(f .name)"
-		L_VG+=("$vg"); L_NAME+=("$name"); L_SIZE+=("$size"); L_RAID+=("$raid"); L_FS+=("$fs"); L_MOUNT+=("$mount"); L_LABEL+=("$label"); L_DEV+=("/dev/$vg/$name")
+		L_VG+=("$vg"); L_NAME+=("$name"); L_SIZE+=("$size"); L_RAID+=("$raid"); L_FS+=("$fs"); L_MOUNT+=("$mount"); L_LABEL+=("$label"); L_DEV+=("/dev/$vg/$name"); L_AT+=("$at")
 		;;
 	zfs)
 		# a partition on every matching disk and one pool over them, which
@@ -2578,12 +2986,12 @@ done
 for i in "${!P_DISK[@]}"; do [ "${P_FS[$i]}" = lvm ] && VG_NPV[${P_VG[$i]}]=$(( ${VG_NPV[${P_VG[$i]}]:-0} + 1 )); done
 for j in "${!M_LEVEL[@]}"; do [ "${M_FS[$j]}" = lvm ] && VG_NPV[${M_VG[$j]}]=$(( ${VG_NPV[${M_VG[$j]}]:-0} + 1 )); done
 for k in "${!L_VG[@]}"; do
-	[ -n "${VG_NPV[${L_VG[$k]}]:-}" ] || die "volume group ${L_VG[$k]} of volume ${L_NAME[$k]} gets no physical volume on this machine"
+	[ -n "${VG_NPV[${L_VG[$k]}]:-}" ] || die "${L_AT[$k]}: volume group ${L_VG[$k]} of volume ${L_NAME[$k]} gets no physical volume on this machine"
 	need="$(min_members "${L_RAID[$k]}" lvm)"
 	if [ "${L_RAID[$k]}" = 0 ] && [ "${VG_NPV[${L_VG[$k]}]}" -lt 2 ]; then
 		L_RAID[$k]="none"   # striping over one physical volume is linear
 	elif [ "${VG_NPV[${L_VG[$k]}]}" -lt "$need" ]; then
-		die "volume ${L_NAME[$k]}: raid ${L_RAID[$k]} needs $need physical volumes in ${L_VG[$k]}, this machine gives ${VG_NPV[${L_VG[$k]}]}"
+		die "${L_AT[$k]}: volume ${L_NAME[$k]}: raid ${L_RAID[$k]} needs $need physical volumes in ${L_VG[$k]}, this machine gives ${VG_NPV[${L_VG[$k]}]}"
 	fi
 done
 # what the boot loader needs
@@ -2595,7 +3003,8 @@ done
 [ "$has_efi" = 1 ] || [ "$efi" = 0 ] || die "this machine boots with UEFI and the layout has no efi part"
 [ "$has_bios" = 1 ] || [ "$efi" = 1 ] || [ "$arch" != amd64 ] || die "this machine boots with BIOS and the layout has no bios part"
 jq -e '[.layout.parts[] | select(.mountpoint == "/")] | length == 1' >/dev/null <<< "$spec" || die "the layout must mount exactly one part at /"
-[ "$fb" = 0 ] || fb_check_machine
+if [ "$fb" = 1 ]; then fb_check_machine; else check_sizes; fi
+check_left
 return 0
 }
 has_bios=0; has_efi=0; root_dev=""
@@ -2701,17 +3110,22 @@ for x in "${disks[@]}"; do
 		[ "${P_DISK[$i]}" = "$x" ] || continue
 		what="${P_FS[$i]}"
 		[ "${P_FS[$i]}" = lvm ] && what="lvm (${P_VG[$i]})"
-		[ "${P_FS[$i]}" = md ] && what="md${P_MD[$i]} member"
+		[ "${P_FS[$i]}" = md ] && what="${M_DEV[${P_MD[$i]}]#/dev/} member"
 		[ "${P_FS[$i]}" = zfs ] && what="zfs ($Z_POOL)"
 		# (FreeBSD: the size as its plan carries it)
 		psize="${P_SIZE[$i]}"; [ "$fb" = 0 ] || psize="$(fb_size "$x" "$psize" "${P_FS[$i]}")"
 		line="${line:+$line, }${P_INDEX[$i]}: $psize $what${P_MOUNT[$i]:+ at ${P_MOUNT[$i]}}"
 	done
-	log "  $x: ${line:-untouched}"
+	log "  $x: ${line:-erased, not used}"
+done
+for x in "${all_disks[@]}"; do
+	! chosen "$x" || continue
+	size="$(disk_bytes "$x" 2>/dev/null)" || size=""
+	log "  $x: left alone ($([ -n "$size" ] && human_size "$size" || echo "its size cannot be read"))"
 done
 for j in "${!M_LEVEL[@]}"; do
 	what="${M_FS[$j]}"; [ "${M_FS[$j]}" = lvm ] && what="lvm (${M_VG[$j]})"
-	log "  md$j: raid ${M_LEVEL[$j]} over $(for i in "${!P_DISK[@]}"; do [ "${P_MD[$i]}" = "$j" ] && printf '%s ' "${P_DISK[$i]}"; done), $what${M_MOUNT[$j]:+ at ${M_MOUNT[$j]}}"
+	log "  ${M_DEV[$j]#/dev/}: raid ${M_LEVEL[$j]} over $(for i in "${!P_DISK[@]}"; do [ "${P_MD[$i]}" = "$j" ] && printf '%s ' "${P_DISK[$i]}"; done), $what${M_MOUNT[$j]:+ at ${M_MOUNT[$j]}}"
 done
 for k in "${!L_VG[@]}"; do
 	r="linear"; [ "${L_RAID[$k]}" != none ] && r="raid ${L_RAID[$k]}"
@@ -2751,9 +3165,36 @@ fi
 
 # --- the image: the manifest first, so that a missing image costs no disk ---
 
+# fetchable URL: what is fetched after the wipe can be fetched now: the
+# server answers, with success, and not with an empty file. Its headers
+# say so; where it refuses to send them alone (HEAD), or never answers
+# that, the first byte is asked for, and read (a server that knows no
+# ranges sends the whole file, of which no more is taken). Neither waits
+# without end: nobody may be looking
+fetchable() {
+	local answer size got why
+	if answer="$(curl -fsSIL --connect-timeout 10 --max-time 30 "$1" 2>/dev/null)"; then
+		# (of several answers, redirects, the last)
+		size="$(tr -d '\r' <<< "$answer" | awk 'toupper($1) ~ /^HTTP\// {n = ""} tolower($1) == "content-length:" {n = $2} END {print n}')"
+		[ "$size" = 0 ] || return 0
+	fi
+	answer="$(mktemp)"
+	got="$({ curl -fsSL --connect-timeout 30 --max-time 120 -r 0-0 -D "$answer" "$1" 2>"$answer.err" || true; } | head -c 1 | wc -c | tr -d ' ')"
+	why="$(tr -d '\r' < "$answer" | awk 'toupper($1) ~ /^HTTP\// {n = $2} END {print n}')"
+	# (curl's own line alone: what it says about a certificate goes on for
+	# several more. After a 3* it is about the server that was redirected to)
+	case "$why" in
+	"") why="$(grep -m 1 '^curl: ' "$answer.err" || true)" ;;
+	2*|3*) why="HTTP $why, $(grep -m 1 '^curl: ' "$answer.err" || echo "an empty file")" ;;
+	*) why="HTTP $why" ;;
+	esac
+	rm -f "$answer" "$answer.err"
+	[ "$got" = 1 ] || die "the image cannot be fetched from $1 (${why:-no answer})"
+}
+
 fetch_manifest() {
 log "fetching the manifest"
-manifest="$(curl -fsSL "$image_url/manifest.json")" || die "cannot fetch $image_url/manifest.json; the storage must serve the image (see images/base/README.md)"
+manifest="$(curl -fsSL --connect-timeout 30 --max-time 120 "$image_url/manifest.json")" || die "cannot fetch $image_url/manifest.json; the storage must serve the image (see images/base/README.md)"
 family="$(printf '%s' "$manifest" | jq -r '.family // "image"')"
 image_version="$(printf '%s' "$manifest" | jq -r '.version // empty')"
 image_kernel="$(printf '%s' "$manifest" | jq -r '.kernel // empty')"
@@ -2767,11 +3208,17 @@ case "$family" in
 image)
 	want_sum="$(printf '%s' "$manifest" | jq -r '.files["rootfs.tar.zst"].sha256 // empty')"
 	[ -n "$want_sum" ] || die "the manifest names no rootfs.tar.zst checksum"
+	fetchable "$image_url/rootfs.tar.zst"
 	log "image $os version ${image_version:-?}, kernel ${image_kernel:-?}, ${unpacked_mb:-?} MB unpacked"
 	;;
 nixos)
 	for k in channel nix.url nix.sha256 state_version; do
 		[ -n "$(printf '%s' "$manifest" | jq -r ".$k // empty")" ] || die "the NixOS manifest names no $k"
+	done
+	fetchable "$(printf '%s' "$manifest" | jq -r .nix.url)"
+	# (and UMP's own files, which no NixOS is made without: small ones)
+	for k in nixos/ump.nix motd.sh bashrc.sh; do
+		curl -fsSL --connect-timeout 30 --max-time 120 -o /dev/null "$storage/install/$k" || die "cannot fetch $storage/install/$k"
 	done
 	log "image $os: NixOS from the channel $(printf '%s' "$manifest" | jq -r .channel), installed with nixos-install"
 	;;
@@ -2780,10 +3227,12 @@ arch)
 		[ -n "$(printf '%s' "$manifest" | jq -r ".$k // empty")" ] || die "the Arch Linux manifest names no $k"
 	done
 	[ "$(printf '%s' "$manifest" | jq -r '.packages | length')" -gt 0 ] || die "the Arch Linux manifest names no packages"
+	fetchable "$(printf '%s' "$manifest" | jq -r .bootstrap.url)"
 	if [ -n "$(printf '%s' "$manifest" | jq -r '.cachyos // empty')" ]; then
 		for k in cachyos.mirror cachyos.keyring.url cachyos.keyring.sha256; do
 			[ -n "$(printf '%s' "$manifest" | jq -r ".$k // empty")" ] || die "the CachyOS manifest names no $k"
 		done
+		fetchable "$(printf '%s' "$manifest" | jq -r .cachyos.keyring.url)"
 		log "image $os: CachyOS from $(printf '%s' "$manifest" | jq -r .cachyos.mirror) over Arch Linux from $(printf '%s' "$manifest" | jq -r .mirror) (bootstrap $(printf '%s' "$manifest" | jq -r .bootstrap.release)), installed with pacstrap"
 		log "CachyOS is experimental in UMP: not for production unless you know what you are doing (docs/oses.md#cachyos)"
 	else
@@ -2810,6 +3259,7 @@ bad_ud="$(jq -r --arg t "$want_ud" '[.userdata[] | select((.type // "bash") != $
 return 0
 }
 fetch_manifest
+[ "$keep" = 1 ] || [ "$fb" = 1 ] || check_root
 if [ "$keep" = 1 ]; then
 	# keep-data: the old system found, read-only, and what becomes of every
 	# volume: the plan. The image's size is part of it, hence the manifest
@@ -2862,39 +3312,59 @@ wipe_disks() {
 rm -rf /run/ump-keep-data
 log "releasing the disks"
 kill_chrooted
-swapoff -a 2>/dev/null || true
+# (only what lies on the chosen disks: swap or a volume of a disk that is
+# left alone, which somebody turned on, mounted or started here, stays as
+# it is)
+busy_swaps | while IFS= read -r name; do swapoff "$name" 2>/dev/null || true; done
 # a swap file of an earlier attempt whose file system was unmounted under
 # it cannot be found by its name any more, and keeps its disk busy
-stale_swap="$(awk 'NR > 1 && $2 == "file" {print $1}' /proc/swaps)"
-[ -z "$stale_swap" ] || die "a swap file of an earlier attempt is still active ($stale_swap) and keeps a disk busy; reboot the rescue system (ump server rescue with a reboot) and run the installation again"
+stale_swap="$(busy_swaps | paste -sd' ' -)"
+[ -z "$stale_swap" ] || die "swap of an earlier attempt is still active ($stale_swap) and keeps a disk busy; reboot the rescue system (ump server rescue with a reboot) and run the installation again"
 while read -r src tgt; do
-	case "$src" in /dev/*) ;; *) continue ;; esac
-	for x in "${disks[@]}"; do case "$src" in "$x"*|/dev/mapper/*|/dev/md*|/dev/dm-*) umount -l "$tgt" 2>/dev/null || true; break ;; esac; done
-done < <(awk '{print $1, $2}' /proc/mounts | sort -k2 -r)
+	# (\040 is a blank; printf takes three digits after \0, so that one that
+	# follows in the name stays there)
+	printf -v tgt '%b' "${tgt//\\/\\0}"
+	for x in $(disks_under "$src"); do if chosen "$x"; then umount -l "$tgt" 2>/dev/null || true; break; fi; done
+done < <(disk_fact_mounts)
 # whatever an earlier attempt left on $TARGET
 for _ in 1 2 3 4 5; do mountpoint -q "$TARGET" && umount -R -l "$TARGET" 2>/dev/null || break; done
-vgchange -an >/dev/null 2>&1 || true
+while IFS='|' read -r kind id name on; do
+	# (by the UUID: a group on a disk that is left alone may have the same name)
+	if [ "$kind" = "volume group" ] && all_chosen $on; then vgchange -an -S "vg_uuid=$id" >/dev/null 2>&1 || true; fi
+done < <(on_disks)
 # a mapping LVM no longer knows (its metadata wiped by an earlier
-# attempt) still holds its disk: removed when it sits on one of ours
-for dm in /sys/block/dm-*; do
-	[ -d "$dm/slaves" ] || continue
-	for sl in "$dm"/slaves/*; do
-		for x in "${disks[@]}"; do
-			case "/dev/${sl##*/}" in "$x"*) dmsetup remove "$(cat "$dm/dm/name")" 2>/dev/null || true; continue 3 ;; esac
-		done
-	done
+# attempt) still holds its disk: removed when it sits on ours alone, the
+# upper ones before those under them
+for _ in 1 2 3 4 5; do
+	removed=""
+	while read -r dm name; do
+		if all_chosen $(disks_under "$dm") && dmsetup remove "$name" 2>/dev/null; then removed=1; fi
+	done < <(disk_fact_maps)
+	[ -n "$removed" ] || break
 done
-command -v mdadm >/dev/null && mdadm --stop --scan >/dev/null 2>&1 || true
 
-fb_wrote=1
+writing_begins
 log "wiping the disks"
+# the arrays first, while they run: what one holds (a volume group) would
+# be there again when the new one is made at the same place. Then they
+# are stopped, the upper of two before the lower, and their members wiped
+# with everything else.
+for _ in 1 2 3 4; do
+	running=""
+	for a in $(disk_fact_running); do
+		all_chosen $(disks_under "$a") || continue
+		for p in $(lsblk -nr -o PATH "$a" 2>/dev/null | awk '{l[NR] = $0} END {for (i = NR; i > 0; i--) print l[i]}'); do wipefs -af "$p" >/dev/null 2>&1 || true; done
+		mdadm --stop "$a" >/dev/null 2>&1 || running=1
+	done
+	[ -n "$running" ] || break
+done
 for x in "${disks[@]}"; do
 	for p in $(lsblk -nr -o PATH "$x" | tail -n +2); do wipefs -af "$p" >/dev/null 2>&1 || true; done
 	sgdisk --zap-all "$x" >/dev/null 2>&1 || true
 	wipefs -af "$x" >/dev/null
 	dd if=/dev/zero of="$x" bs=1M count=2 conv=notrunc status=none 2>/dev/null || true
 done
-partprobe >/dev/null 2>&1 || true
+partprobe "${disks[@]}" >/dev/null 2>&1 || true
 udevadm settle
 pvscan --cache >/dev/null 2>&1 || true
 # FreeBSD: its installer partitions, in its own rescue system
@@ -2922,17 +3392,32 @@ for x in "${disks[@]}"; do
 	[ ${#args[@]} -gt 0 ] || continue
 	sgdisk "${args[@]}" "$x" >/dev/null || die "partitioning $x failed"
 done
-partprobe >/dev/null 2>&1 || true
+partprobe "${disks[@]}" >/dev/null 2>&1 || true
 udevadm settle
 partdev() { # partdev DISK N
 	local p
 	p="$(lsblk -nr -o PATH,PARTN "$1" 2>/dev/null | awk -v n="$2" '$2 == n {print $1}' | head -n 1)"
 	if [ -z "$p" ]; then case "$1" in *[0-9]) p="${1}p$2" ;; *) p="$1$2" ;; esac; fi
-	[ -b "$p" ] || die "partition $2 of $1 did not appear"
+	is_block "$p" || die "partition $2 of $1 did not appear"
 	printf '%s' "$p"
 }
 for i in "${!P_DISK[@]}"; do P_DEV[$i]="$(partdev "${P_DISK[$i]}" "${P_INDEX[$i]}")"; done
 
+# clear_array DEVICE: a new array holds what its members held at the same
+# place before, and a volume group found in it comes up by itself and
+# keeps it busy: the group deactivated, what is left of it forgotten. The
+# group may come up while this looks, hence the turns
+clear_array() {
+	local id p
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		for id in $(pvs --noheadings -o vg_uuid "$1" 2>/dev/null || true); do vgchange -an -S "vg_uuid=$id" >/dev/null 2>&1 || true; done
+		for p in $(lsblk -nr -o NAME,TYPE "$1" 2>/dev/null | awk '$2 == "lvm" {print $1}' | sort -u); do dmsetup remove "$p" 2>/dev/null || true; done
+		wipefs -af "$1" >/dev/null 2>&1 || true
+		udevadm settle
+		[ -n "$(lsblk -nr -o PATH "$1" 2>/dev/null | tail -n +2)" ] || return 0
+		sleep 0.5
+	done
+}
 if [ ${#M_LEVEL[@]} -gt 0 ]; then
 	log "md arrays"
 	for j in "${!M_LEVEL[@]}"; do
@@ -2940,6 +3425,7 @@ if [ ${#M_LEVEL[@]} -gt 0 ]; then
 		mdadm --create "${M_DEV[$j]}" --level="${M_LEVEL[$j]}" --raid-devices="${#members[@]}" --metadata=1.2 --force --run "${members[@]}" >/dev/null 2>&1 || die "mdadm --create ${M_DEV[$j]} failed"
 	done
 	udevadm settle
+	for a in "${M_DEV[@]}"; do clear_array "$a"; done
 fi
 return 0
 }
@@ -3116,8 +3602,7 @@ cleanup() {
 	for ((n = ${#MOUNTS[@]} - 1; n >= 0; n--)); do set -- ${MOUNTS[$n]}; mountpoint -q "$TARGET$1" && umount -l "$TARGET$1" 2>/dev/null; done
 	[ "$keep" = 0 ] || kd_cleanup
 }
-trap cleanup EXIT
-[ "$keep" = 0 ] || trap 'rc=$?; kd_exit cleanup "$rc"' EXIT
+at_end=cleanup
 [ "$keep" = 0 ] || [ -z "$efi_dev" ] || kd_esp_aside
 
 # the administrator: the first sudo user other than root, else root, as
@@ -3887,8 +4372,13 @@ fi
 
 sync
 cleanup
-trap - EXIT
-vgchange -an >/dev/null 2>&1 || true
+at_end=""
+# (keep-data started every group to look at it; a layout has its own alone)
+if [ "$keep" = 1 ]; then
+	vgchange -an >/dev/null 2>&1 || true
+else
+	for vg in "${!VG_PVS[@]}"; do vgchange -an "$vg" >/dev/null 2>&1 || true; done
+fi
 if [ "$keep" = 1 ]; then
 	log "installed: $os ${image_version:-?} (kernel ${image_kernel:-?}) as $hostname, root on $root_dev ($root_mb MB; keep-data: $(jq -r '"\(.format | length) formatted, \([.keep[] | select(.device != null)] | length) kept, \(.aside | length) aside, \(.untouched | length) untouched"' <<< "$kd_plan")); reboot to start it"
 else

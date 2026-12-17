@@ -154,8 +154,12 @@ runs.
 - A failed installation records nothing and gives the private
   addresses back, as `reinstall` does after a failed installer. The
   machine stays in the rescue system, with its outcome and log;
-  `reinstall` exits with 1. One that the disk guard or the installer
-  refused (exit status 2) wrote nothing. Each `ump provision` says so,
+  `reinstall` exits with 1. Exit status 2 in the outcome, the disk
+  guard's or the installer's, says that nothing was written to the
+  disks, and so does `reinstall`, unless the log says that writing began
+  (`==> writing begins`, or `==> wiping the disks` of an older
+  installer), or is so long that its beginning may be missing: then it
+  is a failure like any other. Each `ump provision` names the failure,
   and `ump server rescue` refuses the machine, until `ump pxe disarm
   NAME` removes its arm and outcome (the log stays) or another
   installation takes its place.

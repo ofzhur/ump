@@ -372,12 +372,14 @@ type testEnv struct {
 	kexeced       bool
 	versionPolls  int
 	// the installer: installs records its command lines; installExit
-	// makes it fail, installNoScript makes the fetch fail; reboots counts
+	// makes it fail, after it printed installSaid, installNoScript makes
+	// the fetch fail; reboots counts
 	// the reboots asked over SSH; booted: the installed system answers
 	// (bootFails: nothing with UMP's key answers after the reboot)
 	installs        []string
 	installHook     func()
 	installExit     int
+	installSaid     string
 	installNoScript bool
 	// the installer with --keep-data (keepdata_test.go): keepCase is the
 	// machine of images/testdata/keep-data it plans for (lvm when empty),
@@ -980,7 +982,7 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 			return "", "curl: (22) The requested URL returned error: 404\n", 22
 		}
 		if e.installExit == 2 {
-			return "", "install.sh: layout lvm-striped, part 4 (slice): no disk matches [\"nvme.*\"] (disks: /dev/sda)\n", 2
+			return e.installSaid, "install.sh: layout lvm-striped, part 4 (slice): no disk matches [\"nvme.*\"] (disks: /dev/sda)\ninstall.sh: nothing was written to the disks\n", 2
 		}
 		if e.installExit != 0 {
 			return "==> machine: amd64, BIOS firmware, 2 CPUs, 937 MB RAM\n", "install.sh: no disk found\n", e.installExit
@@ -2982,9 +2984,18 @@ func TestInstallServer(t *testing.T) {
 	resetFakePower()
 	e.installExit = 2
 	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
-	if code != 1 || !strings.Contains(errOut, "no disk matches") || !strings.Contains(errOut, "ump: the installer refused the specification or the machine (exit status 2, see above); nothing was changed, web-01 stays in the UMP rescue system") {
+	if code != 1 || !strings.Contains(errOut, "no disk matches") || !strings.HasSuffix(errOut, "ump: the installer stopped before anything was written to the disks of web-01 (exit status 2, see above); the server stays in the UMP rescue system (ump ssh web-01 --staging)\n") {
 		t.Errorf("refused specification: code %d, %q", code, errOut)
 	}
+	// an older installer in a storage of one's own ends with 2 after the
+	// wipe too, where a command did: a failure
+	resetFakePower()
+	e.installSaid = "==> releasing the disks\n==> wiping the disks\n==> unpacking the image\n"
+	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
+	if code != 1 || !strings.HasSuffix(errOut, "ump: the installation on web-01 failed (exit status 2, see above); the server stays in the UMP rescue system (ump ssh web-01 --staging)\n") || strings.Contains(errOut, "before anything was written") {
+		t.Errorf("status 2 after the wipe: code %d, %q", code, errOut)
+	}
+	e.installSaid = ""
 	// another status after the installer's own lines is a failed step too;
 	// a connection that ends during the installation says where to look
 	resetFakePower()
@@ -3331,7 +3342,7 @@ func TestConfigDiskLayout(t *testing.T) {
 	e.editorHook = func(path string) error {
 		return os.WriteFile(path, []byte("layouts:\n  bad:\n    parts:\n      - {type: slice, target: [first], size: rest, filesystem: ext4}\n"), 0o600)
 	}
-	if _, errOut, code := e.run("", true, "config", "dl", "edit"); code != 1 || !strings.Contains(errOut, "the file is kept, but it is not valid") || !strings.Contains(errOut, "no part is mounted at /") {
+	if _, errOut, code := e.run("", true, "config", "dl", "edit"); code != 1 || !strings.Contains(errOut, "the file is kept, but it is not valid: layout bad, part 1 (slice): an ext4 part needs a mountpoint\n") {
 		t.Errorf("broken edit: code %d, %q", code, errOut)
 	}
 	if out, _, code := e.run("", false, "config", "dl", "list"); code != 0 || !strings.Contains(out, "bad") || !strings.Contains(out, "invalid") {
