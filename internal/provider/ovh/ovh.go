@@ -208,6 +208,12 @@ func isVPS(m provider.Machine) bool { return m.Labels["family"] == "vps" }
 // rescue system with a password OVH mails, nothing else.
 func (p *Provider) RescueTakesNoKey(m provider.Machine) bool { return isVPS(m) }
 
+// RescueReboots implements provider.RescueRebooter: OVH reboots an
+// instance into its rescue mode itself.
+func (p *Provider) RescueReboots(m provider.Machine) bool {
+	return m.Kind == provider.KindCloud && !isVPS(m)
+}
+
 // vpsTaskWait is how long a VPS gets to finish its running tasks before
 // an action; OVH refuses actions while a task runs. A rebuild takes
 // longer, vpsRebuildWait.

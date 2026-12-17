@@ -217,6 +217,15 @@ type RescueHostKeyReporter interface {
 	ReportsRescueHostKeys(m Machine) bool
 }
 
+// RescueRebooter is implemented by providers that reboot some machines
+// into their rescue system as they arm it (RescueInfo.Reboots: OVHcloud's
+// instances, Linode), so that a caller that has to shut the running system
+// down first knows before the arm that nothing comes between the two.
+type RescueRebooter interface {
+	// RescueReboots reports whether EnableRescue reboots the machine.
+	RescueReboots(m Machine) bool
+}
+
 // Preflight is implemented by providers whose settings can stand in the
 // way of a rescue system or an installation, such as a firewall at the
 // provider. Preflight returns one warning per finding, none when nothing

@@ -195,6 +195,9 @@ func TestEnableRescue(t *testing.T) {
 	if info.Address != "172.105.1.2" || info.User != "root" || !info.Reboots || !info.Ready {
 		t.Errorf("info %+v", info)
 	}
+	if !lp.RescueReboots(m) {
+		t.Error("RescueReboots says otherwise than the arm")
+	}
 	if dials != 2 {
 		t.Errorf("console dialed %d times, want a second time after the drop", dials)
 	}

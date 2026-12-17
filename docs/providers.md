@@ -196,7 +196,11 @@ the binary does not pick up an SDK's dependency tree.
    `RescueInfo` both as text (`HostKeys`) and read
    (`HostKeyFingerprints`, with `provider.NewHostKeyFingerprint`). Such
    a provider also implements `RescueHostKeyReporter`: by it ump's plan
-   and the library know before the arm that host keys will come.
+   and the library know before the arm that host keys will come. One
+   that reboots a machine as it arms its rescue system
+   (`RescueInfo.Reboots`) implements `RescueRebooter`, so that the
+   library shuts the running system down before the arm where its data
+   is kept.
 3. Map the provider's objects to UMP's `Machine`: ID, name, addresses,
    kind, location, product, status, labels. Lower-case locations and
    statuses; keep product names as the provider spells them.

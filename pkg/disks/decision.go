@@ -49,7 +49,10 @@ const (
 
 // The uses of a disk (DiskWish.Use, DiskRef.Use).
 const (
-	// UseSystem: erased, and the new system is put on it.
+	// UseSystem: the new system is put on it. The disk is erased for
+	// that, but not with the way keep, where only what the decision gives
+	// up is formatted, and some disks get nothing but a boot loader
+	// (PlanDisk.Text says which).
 	UseSystem = "system"
 	// UseErase: erased, and not used.
 	UseErase = "erase"
@@ -64,7 +67,7 @@ const (
 type Decision struct {
 	// Format is 1.
 	Format int `json:"format"`
-	// Way is disks or erase.
+	// Way is keep, disks or erase.
 	Way string `json:"way"`
 	// Allow is listed; for a decision without a look ifBlank, ifOldSystem
 	// or anything, and then the lists are empty.
@@ -76,6 +79,8 @@ type Decision struct {
 	// Gone is what may be lost, Stays what must be there as before.
 	Gone  []Item `json:"gone"`
 	Stays []Item `json:"stays"`
+	// Keep is the old root and what becomes of the rest, for the way keep.
+	Keep *Keep `json:"keep,omitempty"`
 }
 
 // DiskRef is a disk that may be written to, with all it is known by.
@@ -107,6 +112,9 @@ type Item struct {
 	// Contents and Place are Thing.Contents and Thing.Place.
 	Contents []Identity `json:"contents,omitempty"`
 	Place    []Identity `json:"place,omitempty"`
+	// At is, with the way keep, the place where the old system mounts
+	// something that goes.
+	At string `json:"at,omitempty"`
 	// Disks are the keys of the disks that it lies on; none when nobody
 	// can tell them. Such a thing is always listed as gone.
 	Disks []string `json:"disks,omitempty"`
@@ -146,6 +154,9 @@ type Wish struct {
 	// Volumes are for the way erase: the keys of the provider's volumes
 	// that are to be erased as well.
 	Volumes []string `json:"volumes,omitempty"`
+	// Keep is for the way keep; nil for the one old system that is there,
+	// with nothing more formatted.
+	Keep *KeepWish `json:"keep,omitempty"`
 }
 
 // DiskWish is the use of one disk: system, erase or leave.
@@ -189,22 +200,15 @@ const (
 	// WarnKey: an encrypted volume loses its key file.
 	WarnKey = "key"
 	// WarnDisk: of something that is listed as gone nobody can tell on
-	// which disk it lies, and some disks stay.
+	// which disk it lies, and some disks stay, or with the way keep most of
+	// what is on them.
 	WarnDisk = "disk"
 )
 
 // Decide makes a decision of a wish and what the survey shows. It returns
 // the decision and the plan; where the wish cannot be fulfilled, no
 // decision, and a plan with the problems.
-func (s *Survey) Decide(w Wish) (*Decision, *Plan) {
-	p := &Plan{Disks: []PlanDisk{}, Gone: []Item{}, Stays: []Item{}, Problems: []Problem{}, Warnings: []Note{}}
-	m := &maker{s: s, w: w, plan: p, use: map[string]string{}, field: map[string]string{}}
-	m.make()
-	if len(p.Problems) > 0 {
-		return nil, p
-	}
-	return m.d, p
-}
+func (s *Survey) Decide(w Wish) (*Decision, *Plan) { return s.DecideFor(w, Needs{}) }
 
 // maker makes one decision.
 type maker struct {
@@ -215,6 +219,8 @@ type maker struct {
 	d     *Decision
 	use   map[string]string // by the key of a disk
 	field map[string]string // of the wish, by the key of a disk
+	// target is the system that is to be installed, as far as it is known.
+	target Needs
 }
 
 func (m *maker) problem(field, key, format string, args ...any) {
@@ -241,13 +247,21 @@ func (m *maker) make() {
 		return
 	}
 	m.x = s.lookup()
+	if m.w.Way == WayKeep {
+		m.keep()
+		return
+	}
+	if m.w.Keep != nil {
+		m.problem("keep", "", "an old root and volumes to format belong to the way keep")
+		return
+	}
 	switch m.w.Way {
 	case WayErase:
 		m.eraseAll()
 	case WayDisks:
 		m.eachDisk()
 	default:
-		m.problem("way", "", "%q is no way: erase, or disks", cut(m.w.Way, maxQuoted))
+		m.problem("way", "", "%q is no way: keep, disks, or erase", cut(m.w.Way, maxQuoted))
 	}
 	if len(m.plan.Problems) > 0 {
 		return
@@ -764,6 +778,15 @@ func (d *Decision) Hash() string {
 	}
 	items("gone", d.Gone)
 	items("stays", d.Stays)
+	if k := d.Keep; k != nil {
+		add("keep", ids(k.Root.Contents), ids(k.Root.Place), k.Subvol, k.KeepRoot)
+		for _, f := range k.Format {
+			add("format", ids(f.Contents), ids(f.Place), f.At)
+		}
+		for _, m := range k.Mounts {
+			add("mount", m.ID.Kind, m.ID.Value, m.At, m.Was, m.Needs)
+		}
+	}
 	slices.Sort(lines)
 	head, _ := json.Marshal([]any{d.Format, d.Way, d.Allow, d.Machine})
 	return digest(64, append([]string{string(head)}, lines...)...)
@@ -851,8 +874,10 @@ func (d *Decision) Validate() error {
 	switch {
 	case d.Format != DecisionFormat:
 		return bad("format is %d: this version knows format %d", d.Format, DecisionFormat)
-	case d.Way != WayErase && d.Way != WayDisks:
+	case d.Way != WayErase && d.Way != WayDisks && d.Way != WayKeep:
 		return bad("way is none that this version knows")
+	case (d.Way == WayKeep) != (d.Keep != nil):
+		return bad("way and its keep do not belong together")
 	case !slices.Contains([]string{AllowListed, AllowBlank, AllowOldSystem, AllowAnything}, d.Allow):
 		return bad("allow is none that this version knows")
 	case !text(d.Machine.Vendor, maxName) || !text(d.Machine.Product, maxName) || !text(d.Machine.Serial, maxName) || !text(d.Machine.UUID, maxName):
@@ -873,7 +898,7 @@ func (d *Decision) Validate() error {
 			return bad("write[%d].key is none, or is there twice", i)
 		case !identities(r.IDs, diskKinds) || !text(r.Table, maxIdent) || !text(r.Model, maxIdent) || r.Size <= 0:
 			return bad("write[%d] is not within its limits", i)
-		case r.Use != UseSystem && (r.Use != UseErase || d.Way == WayErase):
+		case r.Use != UseSystem && (r.Use != UseErase || d.Way != WayDisks):
 			return bad("write[%d].use is none of its way", i)
 		}
 		keys[r.Key] = true
@@ -882,7 +907,11 @@ func (d *Decision) Validate() error {
 	if !system {
 		return bad("write names no disk for a system")
 	}
-	for name, its := range map[string][]Item{"gone": d.Gone, "stays": d.Stays} {
+	lists := map[string][]Item{"gone": d.Gone, "stays": d.Stays}
+	if d.Keep != nil {
+		lists["keep.root"], lists["keep.format"] = []Item{d.Keep.Root}, d.Keep.Format
+	}
+	for name, its := range lists {
 		for i, t := range its {
 			switch {
 			case t.Count != 0:
@@ -895,7 +924,7 @@ func (d *Decision) Validate() error {
 				return bad("%s[%d] says nothing to know it by", name, i)
 			}
 			if !identities(t.Contents, contentKinds) || !identities(t.Place, placeKinds) || len(t.Under) > 4*maxThings || len(t.Disks) > maxDisks || len(t.Folders) > 2*maxFolders ||
-				!text(t.Name, maxSentence) || !text(t.Text, maxSentence) || !text(t.Holds, maxIdent) || t.Size < 0 || t.Used < -1 {
+				!text(t.Name, maxSentence) || !text(t.Text, maxSentence) || !text(t.At, maxPath) || !text(t.Holds, maxIdent) || t.Size < 0 || t.Used < -1 {
 				return bad("%s[%d] is not within its limits", name, i)
 			}
 			for _, u := range t.Under {
@@ -908,6 +937,9 @@ func (d *Decision) Validate() error {
 				return bad("%s[%d] names a disk or a folder that is none", name, i)
 			}
 		}
+	}
+	if d.Keep != nil {
+		return d.Keep.validate(d, text)
 	}
 	return nil
 }

@@ -1,0 +1,3 @@
+UUID=5ec2e7f5-0000-4000-8000-000000000002 / ext4 errors=remount-ro 0 1
+UUID=5EC2-0001 /boot/efi vfat umask=0077 0 1
+https://joe:planted-dav@files.example.net/dav /srv/dav davfs rw,_netdev 0 0

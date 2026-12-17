@@ -753,14 +753,7 @@ func (a *app) shutDownFirst(ctx context.Context, m provider.Machine, addr string
 		fmt.Fprintf(a.stderr, " %s runs the UMP rescue system %s: no system to shut down.\n", m.Name, p.version)
 		return false
 	}
-	command := "systemctl halt || shutdown -H now"
-	if p.freebsd() {
-		command = "shutdown -h now"
-	}
-	if !p.root {
-		command = "sudo -n sh -c " + shellJoin([]string{command})
-	}
-	argv := withSSHOptions(a.sshTo(user, addr, identities, false, true, []string{command}), batchOptions(10*time.Second)...)
+	argv := withSSHOptions(a.sshTo(user, addr, identities, false, true, []string{inst.HaltCommand(p.freebsd(), !p.root)}), batchOptions(10*time.Second)...)
 	code, err := a.sshExec(ctx, argv, nil, io.Discard, io.Discard)
 	if err != nil || code != 0 && code != 255 {
 		fmt.Fprintf(a.stderr, " yes, as %s, but the shutdown failed (exit status %d).\n", user, code)

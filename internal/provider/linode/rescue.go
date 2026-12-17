@@ -60,6 +60,10 @@ func (p *Provider) DisableRescue(ctx context.Context, m provider.Machine) error 
 // system is set up through the Lish console, with UMP's private key.
 func (p *Provider) RescueNeedsIdentity(m provider.Machine) bool { return true }
 
+// RescueReboots implements provider.RescueRebooter: Linode boots an
+// instance into its rescue system itself.
+func (p *Provider) RescueReboots(m provider.Machine) bool { return true }
+
 // EnableRescue implements provider.Rescue: Finnix with the instance's
 // disks, root reachable over SSH with opts.Keys. It reboots the instance
 // and returns once sshd runs there.

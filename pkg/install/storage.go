@@ -27,6 +27,9 @@ var ErrStorage = errors.New("the storage does not answer")
 // do for an installation with a decision about the disks.
 var installerFeatures = []string{"exact-disks", "writing-begins", "checked"}
 
+// keepFeature is what it must be able to do besides for the way keep.
+const keepFeature = "keep-plan"
+
 const (
 	// storageTimeout is how long CheckStorage waits for the storage, and
 	// maxCapabilities how much it reads of the file.
@@ -89,8 +92,12 @@ func (in *Installation) CheckStorage(ctx context.Context) error {
 		return err
 	}
 	address := base + "/install/capabilities.json"
+	features, publish := installerFeatures, "ump v0.11.1 or newer"
+	if in.keeps() {
+		features, publish = append(slices.Clone(features), keepFeature), "the installer of this version of ump, or of a newer one"
+	}
 	old := func(why string, args ...any) error {
-		return &worded{"the installer in the storage is too old for this: publish ump v0.11.1 or newer (" + address + " " + fmt.Sprintf(why, args...) + ")", []error{ErrNotCovered}}
+		return &worded{"the installer in the storage is too old for this: publish " + publish + " (" + address + " " + fmt.Sprintf(why, args...) + ")", []error{ErrNotCovered}}
 	}
 	whole := ctx
 	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
@@ -140,7 +147,7 @@ func (in *Installation) CheckStorage(ctx context.Context) error {
 		return fmt.Errorf("%w: %s has format %d, and this version reads format 1", ErrNotCovered, address, file.Format)
 	}
 	var lacks []string
-	for _, f := range installerFeatures {
+	for _, f := range features {
 		if !slices.Contains(file.Features, f) {
 			lacks = append(lacks, f)
 		}

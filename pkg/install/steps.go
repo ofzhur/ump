@@ -88,7 +88,13 @@ var ErrOldSystem = errors.New("the server started the system it ran before")
 // armed does not arm it again (the arm may have rebooted the server):
 // it fails, and Checkpoint.Restart arms afresh. With a decision about the
 // disks, the storage is asked first whether its installer is new enough
-// (CheckStorage). Next: LoadImage.
+// (CheckStorage). With one of the way keep, the system that the server runs
+// is shut down between the arm and the reset (PhaseShutdown): RunningUser
+// logs in there, with the host key read before the arm pinned, or the one
+// shown at the login where none was read. Where it lets nobody in, or is
+// not down after Waits.Shutdown, the step fails with ErrRefused, the rescue
+// system is disarmed, and the server is not reset.
+// Next: LoadImage.
 func EnterProviderRescue(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepEnterProviderRescue
 	if err := in.begin(cp, step); err != nil {
@@ -171,6 +177,9 @@ func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	}
 	current := cp.HostKeys.Rescue
 	if cp.Way == WayDirect {
+		if err := in.keepsDirect(); err != nil {
+			return err
+		}
 		current = cp.HostKeys.Running
 	}
 	if current == "" {
@@ -263,11 +272,7 @@ func (in *Installation) canJump(ctx context.Context, c *Client, cp *Checkpoint) 
 		}
 		return fmt.Errorf("the running system on %s did not say whether the jump can start there: %w", cp.Address, err)
 	}
-	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-	for len(lines) < 3 {
-		lines = append(lines, "")
-	}
-	uid, sudo, kernel := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]) == "sudo", strings.TrimSpace(lines[2])
+	uid, sudo, kernel := readDirect(out)
 	switch {
 	case status != 0 || uid == "":
 		return fmt.Errorf("the running system on %s did not say whether the jump can start there (exit status %d); nothing was changed", cp.Address, status)
@@ -279,6 +284,16 @@ func (in *Installation) canJump(ctx context.Context, c *Client, cp *Checkpoint) 
 		return fmt.Errorf("the running system on %s lets the installation in as %s, who is not root and has no sudo that asks no password; nothing was changed", cp.Address, cp.User)
 	}
 	return nil
+}
+
+// readDirect reads the answer to directProbe: who logged in, whether sudo
+// asks no password, and the kernel.
+func readDirect(out string) (uid string, sudo bool, kernel string) {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for len(lines) < 3 {
+		lines = append(lines, "")
+	}
+	return strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]) == "sudo", strings.TrimSpace(lines[2])
 }
 
 // WaitImage waits until UMP's rescue system answers as root and says its

@@ -27,15 +27,25 @@
 #   names-swapped   the same for a alone, which has b's name when the
 #                   installation looks
 #   volume-added    a volume was added on b after the decision: refused
+#   keeps           the system on a mirror of a and b is replaced, and what a
+#                   volume group on c and d holds stays (PostgreSQL's folder),
+#                   as does its /var, which is a volume of its own: decided in
+#                   the system that runs, which is shut down then and cut off
+#                   (pkg/install, TestKeepInQEMU)
+#   keeps-beside    the same, and the old system's files stay as well
 #
 # Usage: test-disks.sh [CASE...]   (default: every case)
 # Needs the rescue image in images/rescue/out/<arch> and the image of OS in
 # images/base/out/OS/<arch>; qemu-system-<arch>, ssh, python3, jq and nc, and
-# go for the last three cases.
+# go for the last five cases.
 # Environment: OS (default debian-13), ARCH (default this machine's),
 # RESCUE, IMAGE (their directories), INSTALL (the installer; an older one
 # shows what each case did before), MEM (MB, default 2560), TIMEOUT (s),
-# BOOT=0 (do not start the installed systems). The work directory, with the
+# BOOT=0 (do not start the installed systems; the last two cases start them
+# all the same), APT (a directory with an apt repository that has cryptsetup,
+# for an IMAGE whose only source is http://10.0.2.100/apt: the last two cases
+# then keep an encrypted volume as well, whose key is in a file on the old
+# root; the machine reaches no other archive). The work directory, with the
 # disks and the logs, is made under TMPDIR (default /tmp); KEEP=1 leaves it.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -49,7 +59,7 @@ MEM="${MEM:-2560}"
 TIMEOUT="${TIMEOUT:-900}"
 BOOT="${BOOT:-1}"
 need="ssh ssh-keygen python3 jq nc"
-case " $* " in "  " | *" decided "* | *" names-swapped "* | *" volume-added "*) need="$need go" ;; esac
+case " $* " in "  " | *" decided "* | *" names-swapped "* | *" volume-added "* | *" keeps"*) need="$need go" ;; esac
 for t in $need; do command -v "$t" >/dev/null || { echo "test-disks.sh: $t is missing" >&2; exit 2; }; done
 [ -f "$RESCUE/vmlinuz" ] && [ -f "$RESCUE/initrd.zst" ] || { echo "test-disks.sh: no rescue image in $RESCUE" >&2; exit 2; }
 [ -f "$IMAGE/manifest.json" ] && [ -f "$IMAGE/rootfs.tar.zst" ] || { echo "test-disks.sh: no image in $IMAGE" >&2; exit 2; }
@@ -109,6 +119,8 @@ cp "$IMAGE/manifest.json" "$WORK/storage/os/$OS/$ARCH/"; cp "$IMAGE/manifest.jso
 ln -s "$(cd "$IMAGE" && pwd)/rootfs.tar.zst" "$WORK/storage/os/$OS/$ARCH/rootfs.tar.zst"
 cp "$ROOT/install/motd.sh" "$ROOT/install/bashrc.sh" "$ROOT/install/capabilities.json" "$WORK/storage/install/"
 cp "$INSTALL" "$WORK/storage/install/install.sh"
+APT="${APT:-}"
+[ -z "$APT" ] || ln -s "$(cd "$APT" && pwd)" "$WORK/storage/apt"
 python3 -I -m http.server --bind 127.0.0.1 --directory "$WORK/storage" "$HTTP" > "$WORK/http.log" 2>&1 &
 http_pid=$!
 
@@ -191,10 +203,10 @@ install() {
 	{ echo "=== $name: status $rc"; cat "$WORK/install.log"; } >> "$WORK/all.log"
 }
 # library VAR=VALUE...: what the library does with a decision about the
-# disks (TestDecisionInQEMU)
+# disks (TestDecisionInQEMU, or the one that TEST names)
 library() {
 	(cd "$ROOT" && env "UMP_QEMU_SSH=127.0.0.1:$PORT" "UMP_QEMU_KEY=$WORK/key" "UMP_QEMU_STORAGE=127.0.0.1:$HTTP" "UMP_QEMU_SPEC=$WORK/spec.json" "UMP_QEMU_DECISION=$WORK/decision.json" "$@" \
-		go test ./pkg/install -run '^TestDecisionInQEMU$' -count=1 -v -timeout 40m)
+		go test ./pkg/install -run "^${TEST:-TestDecisionInQEMU}\$" -count=1 -v -timeout 40m)
 }
 # decide PARTS DISK...: a decision of these disks (a, b ...) for the system,
 # with everything else left alone, for an installation with this layout
@@ -365,7 +377,93 @@ case_volume_added() {
 	echo "refused before the installer, every disk byte for byte the same"
 }
 
-ALL="kept-md0 two-paths lvm-on-raid no-mountpoint no-image shared-group group-name copied-disk dead-disk decided names-swapped volume-added"
+# keeping WHAT: what the library does with a system whose data stays
+# (TestKeepInQEMU)
+keeping() {
+	local said=0
+	TEST=TestKeepInQEMU library "UMP_QEMU_KEEP=$1" > "$WORK/keeping.log" 2>&1 || said=$?
+	{ echo "=== $name: $1"; cat "$WORK/keeping.log"; } >> "$WORK/all.log"
+	[ "$said" = 0 ] || { tail -n 12 "$WORK/keeping.log"; echo "$1 failed"; return 1; }
+}
+# the files in PostgreSQL's folder with their checksums
+PG='cd /var/lib/postgresql && sudo find . -type f -print0 | sort -z | sudo xargs -0 sha256sum'
+# old_system: a system on a mirror of a and b that runs, with its /var on a
+# volume of its own and PostgreSQL's folder on the volume group "data" over c
+# and d; with APT there is an encrypted volume in that group too
+old_system() {
+	local parts
+	parts="[{\"type\": \"slice\", \"target\": [\"first\"], \"size\": \"256M\", \"filesystem\": \"efi\", \"mountpoint\": \"/boot/efi\"}, {\"type\": \"slice\", \"target\": [\"first\"], \"size\": \"512M\", \"filesystem\": \"ext4\", \"mountpoint\": \"/boot\"},
+		{\"type\": \"md\", \"target\": [\".*\"], \"size\": \"rest\", \"raid\": 1, \"filesystem\": \"lvm\", \"vg\": \"vg0\"}, {\"type\": \"lvm\", \"vg\": \"vg0\", \"name\": \"var\", \"size\": \"600M\", \"filesystem\": \"ext4\", \"mountpoint\": \"/var\"},
+		{\"type\": \"lvm\", \"vg\": \"vg0\", \"name\": \"root\", \"size\": \"rest\", \"filesystem\": \"ext4\", \"mountpoint\": \"/\"}]"
+	spec "$OS" '[]' "$parts" > "$WORK/spec.json"
+	install "$OS" "[\"$a\", \"$b\"]" "$parts"; installed || { echo "(the old system)"; return 1; }
+	run 'sync; systemctl poweroff' 2>/dev/null || true; sleep 5
+	boot disk || return 1
+	eval "$(run "$DISKS_OF")"
+	run "sudo LOCKED=${APT:+1} c=$c d=$d bash -s" <<'SETUP' || { echo "(the old system's data)"; return 1; }
+set -euo pipefail
+pvcreate -q -y "$c" "$d" >/dev/null; vgcreate -q data "$c" "$d" >/dev/null
+lvcreate -q -y -n pg -L 1200M data >/dev/null; mkfs.ext4 -q /dev/data/pg
+mkdir -p /var/lib/postgresql; echo '/dev/data/pg /var/lib/postgresql ext4 noatime 0 2' >> /etc/fstab
+if [ -n "${LOCKED:-}" ]; then
+	apt-get update -qq; apt-get install -y -qq --no-install-recommends cryptsetup systemd-cryptsetup >/dev/null
+	lvcreate -q -y -n safe -L 200M data >/dev/null
+	mkdir -p /etc/keys /srv/safe; (umask 077; head -c 64 /dev/urandom > /etc/keys/safe.key)
+	cryptsetup luksFormat -q --pbkdf pbkdf2 --key-file /etc/keys/safe.key /dev/data/safe
+	cryptsetup open --key-file /etc/keys/safe.key /dev/data/safe safe; mkfs.ext4 -q /dev/mapper/safe
+	echo "safe UUID=$(cryptsetup luksUUID /dev/data/safe) /etc/keys/safe.key luks" >> /etc/crypttab
+	echo '/dev/mapper/safe /srv/safe ext4 defaults 0 2' >> /etc/fstab
+fi
+systemctl daemon-reload; mount -a
+[ -z "${LOCKED:-}" ] || echo safe > /srv/safe/file
+mkdir -p /var/lib/postgresql/17/main/base/1; echo 17 > /var/lib/postgresql/17/main/PG_VERSION
+for i in $(seq 1 60); do head -c 1000000 /dev/urandom > "/var/lib/postgresql/17/main/base/1/$i"; done
+chown -R 999:999 /var/lib/postgresql/17; echo old > /root/old-system; echo old > /var/old-system
+SETUP
+}
+# replaced decide|beside: the old system is looked at, decided about, shut
+# down and cut off; the new one is installed and started. Nothing on c and d
+# changes meanwhile
+replaced() {
+	local was pg
+	old_system || return 1
+	pg="$(run "$PG")"
+	[ "$(wc -l <<< "$pg" | tr -d ' ')" = 61 ] || { echo "PostgreSQL's folder has not the 61 files it was given"; return 1; }
+	keeping "$1" || return 1
+	[ "$(grep -c '^gone: ' "$WORK/keeping.log")" = "$([ "$1" = beside ] && echo 1 || echo 2)" ] || { grep '^gone: ' "$WORK/keeping.log"; echo "it gives up other things than the root and /boot"; return 1; }
+	keeping shutdown || return 1
+	boot rescue || return 1
+	run 'mdadm --assemble --scan >/dev/null 2>&1; vgchange -q -ay >/dev/null; udevadm settle
+		for x in /dev/vg0/root /dev/vg0/var /dev/data/pg; do
+			f=$(dumpe2fs -h $x 2>/dev/null | grep "^Filesystem features") || { echo "$x cannot be read"; exit 1; }
+			case " $f " in *" needs_recovery "*) echo "$x was not unmounted"; exit 1 ;; esac
+		done
+		vgchange -q -an >/dev/null; mdadm --stop --scan >/dev/null 2>&1; true' || return 1
+	was="$(disk_sums)"
+	install_decided
+	same "$was" c d e || return 1
+	installed || return 1
+	grep -qF "The installer's plan for disks-test is what was decided" "$WORK/install.log" || { echo "it does not say that the plan is what was decided"; return 1; }
+	run 'sync; systemctl poweroff' 2>/dev/null || true; sleep 5
+	boot disk || return 1
+	[ "$(run "$PG")" = "$pg" ] || { echo "PostgreSQL's folder is not what it was"; return 1; }
+	run 'set -e; test "$(findmnt -no SOURCE /var/lib/postgresql)" = /dev/mapper/data-pg; test "$(stat -c %u /var/lib/postgresql/17/main)" = 999
+		test "$(findmnt -no SOURCE /var.old)" = /dev/mapper/vg0-var; sudo grep -qx old /var.old/old-system; test ! -e /var/old-system; sudo test ! -e /root/old-system' || { echo "in the new system something is not where it was to be"; return 1; }
+	if [ "$1" = beside ]; then run 'sudo sh -c "grep -qx old /old-root-*/root/old-system"' || { echo "the old system's files are gone"; return 1; }; fi
+	if [ -n "$APT" ]; then run 'test "$(findmnt -no SOURCE /srv/safe)" = /dev/mapper/safe && sudo grep -qx safe /srv/safe/file' || { echo "the encrypted volume is not there"; return 1; }; fi
+	keeping after || return 1
+}
+also_locked() { [ -z "$APT" ] || printf ', and the encrypted volume with its key file'; }
+case_keeps() {
+	replaced decide || return 1
+	echo "shut down, replaced on a and b, and the disks of the volume group byte for byte the same; PostgreSQL's folder is mounted where it was with the files it had, the old /var at /var.old$(also_locked)"
+}
+case_keeps_beside() {
+	replaced beside || return 1
+	echo "the same beside the old system, whose files are in /old-root-DATE$(also_locked)"
+}
+
+ALL="kept-md0 two-paths lvm-on-raid no-mountpoint no-image shared-group group-name copied-disk dead-disk decided names-swapped volume-added keeps keeps-beside"
 failed=0; [ $# -gt 0 ] || set -- $ALL
 for name in "$@"; do
 	case " $ALL " in *" $name "*) ;; *) echo "test-disks.sh: no such case: $name ($ALL)" >&2; exit 2 ;; esac

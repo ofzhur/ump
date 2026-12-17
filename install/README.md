@@ -255,7 +255,7 @@ storage and says what that installer can do, for a program that has to
 know before it runs it:
 
 ```json
-{"format": 1, "features": ["exact-disks", "writing-begins", "checked"]}
+{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan"]}
 ```
 
 | Feature | What it means |
@@ -263,11 +263,14 @@ know before it runs it:
 | `exact-disks` | a target that is a whole device path (`/dev/sda`) is compared as text and means that disk alone, not `/dev/sdaa` too; and only the chosen disks are touched |
 | `writing-begins` | the line `==> writing begins` comes right before the first write, and the exit status is 2 before it and 1 after it, whatever failed |
 | `checked` | it knows `--checked` with `expect`, `erase` and `table_guids` ([checked disks](#checked-disks)) |
+| `keep-plan` | it knows `--keep-data` with `--plan` and `--confirm`, and its plans are of version 1 ([keeping the data](#keeping-the-data)) |
 
 The header of `install.sh` names the same words (`# Features:`). A
 storage without the file has an older installer, which promises none of
-this. A program that installs with a decision about the disks needs all
-three: publish `install.sh` and `capabilities.json` of this version on
+this. A program that installs with a decision about the disks needs the
+first three, and one that [keeps the
+data](../docs/library.md#keeping-the-data) needs `keep-plan` as well:
+publish `install.sh` and `capabilities.json` of this version on
 your storage first (`images/upload.sh scripts`). The file goes up after
 `install.sh`, so it never promises what the script beside it cannot do
 yet.
@@ -285,12 +288,17 @@ runs the installer in the rescue system in QEMU, on new disk files: an
 array named `md0` that is kept, a disk with two paths, LVM on RAID
 installed over itself, a file system without a mountpoint, an image the
 storage does not have, a volume group on a used and an unused disk, a
-copy of a used disk, a dead disk. Three cases install with a decision
+copy of a used disk, a dead disk. Five cases install with a decision
 about the disks, which ump's library makes and checks there (they need
 Go): beside a volume group on the other disks, with the names of two
-disks swapped after the decision, and with a volume that was added after
-it, which is refused. Each disk that is left alone, and every disk after
-a refusal, must be byte for byte what it was.
+disks swapped after the decision, with a volume that was added after
+it, which is refused, and twice with the data kept: the library shuts a
+Debian 13 on a mirror down, which has its `/var` on a volume of its own
+and PostgreSQL's folder on a volume group on two more disks, and the
+new system has the same files at the same place, once with the old
+root formatted and once with `--keep-root`. Each disk that is left
+alone, and every disk after a refusal, must be byte for byte what it
+was.
 
 ## Keeping the data
 
@@ -501,8 +509,15 @@ add to it. `disks` must be empty. The plan as JSON (`--plan FILE`,
 | `dropped`, `lost` | `spec`, `mountpoint`, `reason`; `path`, `mb` |
 | `crypttab` | the new crypttab: `name`, `device`, `source`, `keyfile`, `options` |
 | `packages`, `warnings` | package names; sentences |
-| `entries` | the old fstab, entry by entry, with `device` and `action` (`root`, `boot`, `esp`, `swap`, `keep`, `text`, `aside`, `format`, `unused`, `drop`); passwords in options masked |
+| `entries` | the old fstab, entry by entry, with `device` and `action` (`root`, `boot`, `esp`, `swap`, `keep`, `text`, `aside`, `format`, `unused`, `drop`) |
 | `hash` | sha256 of the plan without `hash`, as `jq -cS` prints it |
+
+The plan and what the installer prints have no secret of the old tables:
+of a source that is no device what stands before its last `@` is replaced
+by `…` (`https://…@files.example.net/dav`), and so are the options of the
+fstab and the crypttab that the installer does not know to be harmless,
+and a key in the crypttab that is no path. The new fstab and crypttab have
+all of it.
 
 A refusal with `--plan FILE` writes `{"version": 1, "refused": "why"}`,
 with `candidates` when `--root` would decide.

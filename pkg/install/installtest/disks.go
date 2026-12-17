@@ -38,8 +38,8 @@ import (
 // not active (Thing.Inactive); file systems, swap, encrypted containers and
 // unknown bytes in them. The description is refused where a look at it
 // would say something else, and changes nothing then: snapshots, thin
-// pools, caches, and things that need others elsewhere (Thing.Needs) are
-// not played.
+// pools, caches, subvolumes of a btrfs, and things that need others
+// elsewhere (Thing.Needs) are not played.
 func (m *Machine) SetDisks(s *disks.Survey) error {
 	seen, err := see(s, newUUID())
 	if err == nil {

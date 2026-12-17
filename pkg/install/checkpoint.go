@@ -38,7 +38,9 @@ const (
 	StepCheckDisks Step = "check-disks"
 	// StepRunInstaller runs the installer in UMP's rescue system with
 	// the specification: the disks are erased (those of the decision, with
-	// Installation.Disks) and the new system is written.
+	// Installation.Disks) and the new system is written. With a decision
+	// of the way keep no disk is erased: only what it gives up is
+	// formatted.
 	StepRunInstaller Step = "run-installer"
 	// StepBootFromDisks tells the provider to start the server from its
 	// disks: its rescue system is disarmed where it is still armed.
@@ -87,6 +89,10 @@ const (
 const (
 	// PhaseArm: the provider's rescue system is being armed.
 	PhaseArm = "arm"
+	// PhaseShutdown: the system that the server runs is being shut down
+	// (only with a decision of the way keep). It comes after the arm, and
+	// before it at a provider that reboots the server as it arms.
+	PhaseShutdown = "shutdown"
 	// PhaseReset: the server is being reset into it.
 	PhaseReset = "reset"
 	// PhaseWait: the reset went out; the rescue system is awaited.
@@ -139,7 +145,7 @@ type Checkpoint struct {
 	// over.
 	Started bool `json:"started,omitempty"`
 	// Phase is where StepEnterProviderRescue stands (PhaseArm,
-	// PhaseReset, PhaseWait).
+	// PhaseShutdown, PhaseReset, PhaseWait).
 	Phase string `json:"phase,omitempty"`
 	// Way is how the server goes into UMP's rescue system: WayProvider
 	// or WayDirect.
@@ -316,6 +322,16 @@ type Rescue struct {
 	RegisteredKeys []string `json:"registered_keys,omitempty"`
 	// WasUp says that the server answered over SSH before the reset.
 	WasUp bool `json:"was_up,omitempty"`
+	// Halted says that the system that the server ran took the command to
+	// shut down: the command ended well, or its SSH port refused
+	// connections after it. Without it a server that does not answer does
+	// not count as down.
+	Halted bool `json:"halted,omitempty"`
+	// Down says that the system that the server ran was shut down for this
+	// entry, or that there was none to shut down (PhaseShutdown): until
+	// somebody starts the server again, it runs nothing. A later call looks
+	// again before its provider restarts it.
+	Down bool `json:"down,omitempty"`
 	// Armed says that this checkpoint's arm may have gone out and was not
 	// disarmed since: the record before the arm sets it, an arm the
 	// provider refused and a disarm clear it. LeaveRescue disarms only
@@ -366,7 +382,7 @@ func (cp Checkpoint) Validate() error {
 		return fmt.Errorf("%w: unknown step %q", ErrCheckpoint, cp.Step)
 	case cp.Format == CheckpointFormatDisks && !cp.Step.upToInstaller():
 		return fmt.Errorf("%w: format %d does not go with step %s", ErrCheckpoint, cp.Format, cp.Step)
-	case !slices.Contains([]string{"", PhaseArm, PhaseReset, PhaseWait}, cp.Phase):
+	case !slices.Contains([]string{"", PhaseArm, PhaseShutdown, PhaseReset, PhaseWait}, cp.Phase):
 		return fmt.Errorf("%w: unknown phase %q", ErrCheckpoint, cp.Phase)
 	case cp.Phase != "" && cp.Step != StepEnterProviderRescue:
 		return fmt.Errorf("%w: phase %s belongs to step %s, not %s", ErrCheckpoint, cp.Phase, StepEnterProviderRescue, cp.Step)

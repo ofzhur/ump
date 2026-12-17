@@ -1,0 +1,4 @@
+install.sh: warning: findmnt --verify finds fault with the new /etc/fstab (an entry that cannot be mounted stops the boot, unless it has nofail):
+install.sh:   /srv/data:   [E] unreachable on boot required source: UUID=0f0f0f0f-1111-2222-3333-444444444444
+install.sh:   /srv/bucket:   [E] unreachable on boot required target: No such file or directory
+install.sh:   /srv/bucket:   [E] unsupported source tag

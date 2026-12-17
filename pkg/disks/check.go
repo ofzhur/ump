@@ -42,6 +42,12 @@ const (
 	// DiffUnusable: a disk of the decision is none that ump writes to: it
 	// has two paths, or is read-only by now.
 	DiffUnusable = "unusable"
+	// DiffPlan: the installer plans something that the decision does not
+	// allow, or that this version does not know.
+	DiffPlan = "plan"
+	// DiffNotMounted: something that stayed is not mounted where the new
+	// system was to have it.
+	DiffNotMounted = "not-mounted"
 )
 
 // A listed thing may hold more than it did by a quarter or by 5 GB, and
@@ -67,6 +73,10 @@ type Difference struct {
 type Written struct {
 	Disks  []DiskRef `json:"disks"`
 	Tables []string  `json:"tables"`
+	// Places are, of an attempt that kept the data, the identities of the
+	// volumes, arrays and partitions that it formatted: what is in them
+	// now is its own.
+	Places []Identity `json:"places,omitempty"`
 }
 
 // Target is a disk as it is called in one boot.
@@ -118,6 +128,10 @@ func (d *Decision) Check(now *Survey, half *Written) []Difference {
 	}
 	c.findDisks()
 	c.usable()
+	if d.Keep != nil {
+		c.keeping()
+		return c.out
+	}
 	if d.Allow == AllowListed {
 		c.things()
 	} else {
@@ -188,11 +202,14 @@ func nvmeFirst(d *Disk) int64 {
 
 // After compares the decision with a look after the installation: what was
 // to stay and is not there (missing), or that the look cannot be compared
-// with (unread). A program asks it of the new system or of a rescue system.
+// with (unread), and, where the data was kept, what the new system that
+// answered does not mount at its place (not-mounted). A program asks it of
+// the new system or of a rescue system.
 func (d *Decision) After(now *Survey) []Difference {
 	c := d.compare(now, nil)
 	if c.readable(); len(c.out) == 0 {
 		c.kept(func(t *Thing) bool { return true })
+		c.mounted()
 	}
 	return c.out
 }
@@ -220,7 +237,10 @@ type compare struct {
 	parts      map[string]int // how many partitions have a GUID
 	// twice are the contents that are there twice: each counts together
 	// with its disk.
-	twice  map[Identity]bool
+	twice map[Identity]bool
+	// copied are the contents that are there twice with the snapshots
+	// counted: a snapshot of a volume has those of the volume.
+	copied map[Identity]bool
 	covers map[string]*cover
 	// items are the names of what is listed as gone.
 	items []names
@@ -234,13 +254,17 @@ func (d *Decision) compare(now *Survey, half *Written) *compare {
 	}
 	c := &compare{d: d, now: now, x: now.lookup(), half: half, use: map[string]string{}, at: map[string]string{}, left: map[string]bool{},
 		here: map[string]*content{}, then: map[string]*content{}, halves: map[string]bool{}, on: map[string][]string{}, lay: map[*Item]map[string]bool{}, parts: map[string]int{},
-		twice: map[Identity]bool{}, covers: map[string]*cover{}, told: map[string]bool{}}
+		twice: map[Identity]bool{}, copied: map[Identity]bool{}, covers: map[string]*cover{}, told: map[string]bool{}}
 	for i := range d.Gone {
-		t := &d.Gone[i]
-		c.items = append(c.items, namesOf(t.Kind, t.Contents))
-		for _, k := range t.Disks {
-			contentOf(c.then, k).add(t.Contents)
-			c.then[k].some = true
+		c.items = append(c.items, namesOf(d.Gone[i].Kind, d.Gone[i].Contents))
+	}
+	// with the way keep, what stays lies on the disks that are written to
+	for _, its := range [][]Item{d.Gone, d.Stays} {
+		for i := range its {
+			for _, k := range its[i].Disks {
+				contentOf(c.then, k).add(its[i].Contents)
+				c.then[k].some = true
+			}
 		}
 	}
 	for i := range now.Things {
@@ -610,26 +634,34 @@ func namesOf(kind string, contents []Identity) names {
 
 // findTwice finds the contents that are in two places of one server: a
 // copy of a disk or of a volume. The members of an array and of a ZFS pool,
-// the disks of a btrfs, and snapshots have the same one by their nature.
+// the disks of a btrfs, and snapshots have the same one by their nature;
+// those with a snapshot are noted apart.
 func (c *compare) findTwice() {
+	type content struct {
+		is  Identity
+		dev string
+	}
 	count := func() func(kind, holds string, contents []Identity) {
-		seen := map[Identity]map[string]bool{}
+		seen, all := map[content]bool{}, map[content]bool{}
 		return func(kind, holds string, contents []Identity) {
-			i := namesOf(kind, contents).inner
-			if i.Kind == "" || i.Kind == IDArray || holds == "zfs_member" || kind == KindSnapshot {
+			i := content{is: namesOf(kind, contents).inner}
+			if i.is.Kind == "" || i.is.Kind == IDArray || holds == "zfs_member" {
 				return
 			}
-			dev := ""
 			if holds == "btrfs" {
-				dev = id(contents, IDBtrfsDevice)
+				i.dev = id(contents, IDBtrfsDevice)
 			}
-			if seen[i] == nil {
-				seen[i] = map[string]bool{}
+			if all[i] {
+				c.copied[i.is] = true
 			}
-			if seen[i][dev] {
-				c.twice[i] = true
+			all[i] = true
+			if kind == KindSnapshot {
+				return
 			}
-			seen[i][dev] = true
+			if seen[i] {
+				c.twice[i.is] = true
+			}
+			seen[i] = true
 		}
 	}
 	here, then := count(), count()
@@ -637,9 +669,13 @@ func (c *compare) findTwice() {
 		t := &c.now.Things[i]
 		here(t.Kind, t.Holds, t.Contents)
 	}
-	for _, its := range [][]Item{c.d.Gone, c.d.Stays} {
-		for i := range its {
-			then(its[i].Kind, its[i].Holds, its[i].Contents)
+	for i := range c.d.Gone {
+		then(c.d.Gone[i].Kind, c.d.Gone[i].Holds, c.d.Gone[i].Contents)
+	}
+	for i := range c.d.Stays {
+		// one file system of which a part goes is in both lists
+		if it := &c.d.Stays[i]; !c.d.inPart(it) {
+			then(it.Kind, it.Holds, it.Contents)
 		}
 	}
 }

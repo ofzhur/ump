@@ -799,8 +799,8 @@ func TestDecisionRefused(t *testing.T) {
 		"half without a decision":    {func(in *Installation) { in.Disks, in.Half = nil, &disks.Written{} }, nil, "Half"},
 		"a way of later": {func(in *Installation) {
 			d := *in.Disks
-			d.Way, in.Disks = "keep", &d
-		}, ErrNotCovered, "keep"},
+			d.Way, in.Disks = "below", &d
+		}, ErrNotCovered, "below"},
 		"a decision that is none": {func(in *Installation) {
 			d := *in.Disks
 			d.Write, in.Disks = nil, &d

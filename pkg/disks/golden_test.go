@@ -78,6 +78,28 @@ func show(s *Survey) string {
 	}
 	for _, y := range s.Systems {
 		p("system    %s (%s %s) host %s root %s running %v", y.Name, y.ID, y.Version, y.HostName, names[y.Root], y.Running)
+		if y.Subvol != "" {
+			p("            its root is the subvolume %s", y.Subvol)
+		}
+		for _, l := range y.Mounts {
+			line := "            mounts " + names[l.Thing] + l.Names + " at " + l.At + " as " + l.Type
+			if l.Subvol != "" {
+				line += " subvolume " + l.Subvol
+			}
+			if l.Asks {
+				line += " asks"
+			}
+			if l.Mounted {
+				line += " now"
+			}
+			p("%s", line)
+		}
+		if y.Scratch != nil {
+			p("            makes anew %s", called(y.Scratch))
+		}
+		for _, n := range y.ScratchNames {
+			p("            makes anew %q, whatever that is", n)
+		}
 	}
 	for _, d := range s.Disks {
 		line := fmt.Sprintf("disk      %s: %s, %s %d %q %s", d.Name, d.Word, d.Kind, d.Size, d.Model, ids(d.IDs))

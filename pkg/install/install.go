@@ -95,6 +95,16 @@ type Installation struct {
 	//     can: CheckStorage;
 	//   - DetachedOnly and RequireProvedImage hold.
 	//
+	// The way keep (disks.WayKeep) replaces the old system and leaves the
+	// rest, as `ump server reinstall --keep-data` does. The layout of Spec is
+	// not applied then, only the kind of its root file system; the running
+	// system is shut down before the provider resets the server
+	// (PhaseShutdown); and the installer makes a plan first, which CheckDisks
+	// compares with the decision, and writes only what that plan says
+	// (--confirm). It goes through the provider's rescue system alone, and
+	// Check refuses a system that cannot be put into existing partitions
+	// (disks.Needs.NoKeep).
+	//
 	// Nil: RunInstaller erases the disks that Spec names, or every disk,
 	// whatever is on them.
 	Disks *disks.Decision
@@ -109,6 +119,11 @@ type Installation struct {
 	// system (CheckDisks), before its outcome is recorded: also the one
 	// that ends the installation.
 	Surveyed func(*disks.Survey)
+	// Planned, when set, receives the installer's plan for keeping the data
+	// as the installer wrote it (JSON, disks.ParseKeepPlan; disks.MaxKeepPlan
+	// bytes at most), before it is compared with the decision: also one that
+	// ends the installation. It holds no secret.
+	Planned func([]byte)
 	// Storage is the base URL the server fetches the installer and the
 	// OS image from; profile.DefaultStorage when empty. It takes no user
 	// or password.
@@ -188,10 +203,10 @@ type Installation struct {
 	DetachedOnly bool
 
 	// KeepData and Unattended ask for what this version does not cover:
-	// an installation that keeps the old system's data (`ump server
-	// reinstall --keep-data`) and one the machine runs by itself at its
-	// next boot (`--unattended`). Start refuses either with
-	// ErrNotCovered.
+	// keep-data without a decision about the disks (with one it is the way
+	// keep, see Disks), and an installation that the machine runs by itself
+	// at its next boot (`ump server reinstall --unattended`). Start refuses
+	// either with ErrNotCovered.
 	KeepData   bool
 	Unattended bool
 
@@ -208,7 +223,11 @@ type Installation struct {
 	Record func(ctx context.Context, cp Checkpoint) error
 
 	// Dial opens the TCP connections to the server; nil is a
-	// net.Dialer.
+	// net.Dialer. With a decision of the way keep its errors say whether a
+	// system that was told to shut down is down: a timeout and "no route to
+	// host" count as silence and a refusal as a kernel that runs, while any
+	// other error, and a net.OpError or net.DNSError of another address
+	// than the server's (a jump host's), say nothing about the server.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// RunningPort is the SSH port of the system the server runs before
 	// the installation; 22 when zero. It is dialled for that system
@@ -216,6 +235,11 @@ type Installation struct {
 	// before the reset on the provider's way. The provider's rescue
 	// system, UMP's and the new system answer on 22.
 	RunningPort int
+	// RunningUser is who logs in to that system on RunningPort to shut it
+	// down, with one of the Signers: root when empty, or a user whose sudo
+	// asks no password. Only with a decision of the way keep; on the direct
+	// way FromRunningSystem is told the user.
+	RunningUser string
 	// Waits are how long the steps wait; zero values are the defaults.
 	Waits Waits
 }
@@ -231,6 +255,20 @@ type Waits struct {
 	// its record tries as long to reach the system its side effect may
 	// have ended before it takes that system for gone.
 	Down time.Duration
+	// Shutdown is how long the system that the server runs may take to shut
+	// down, where that comes before the reset (PhaseShutdown); 5 minutes.
+	// It is no wait to cut into short calls, as Installer is: a system that
+	// is not down by then is ErrRefused, the rescue system is disarmed, and
+	// the server may still go down later. Then nothing answers there, and
+	// the next call refuses it as well until somebody switches it off or
+	// resets it. The system on the disks has as long to come up where the
+	// step switched the rescue system of a provider.RescueRebooter off,
+	// before it is shut down.
+	Shutdown time.Duration
+	// Quiet is how long nothing may answer before a system that took the
+	// command to shut down counts as down; 10 seconds. It takes its network
+	// down on the way, and unmounts its file systems after that.
+	Quiet time.Duration
 	// Image is how long UMP's rescue system has to answer after the
 	// jump; 15 minutes.
 	Image time.Duration
@@ -255,6 +293,8 @@ func (w Waits) withDefaults() Waits {
 	}
 	def(&w.Rescue, 15*time.Minute)
 	def(&w.Down, 90*time.Second)
+	def(&w.Shutdown, 5*time.Minute)
+	def(&w.Quiet, 10*time.Second)
 	def(&w.Image, 15*time.Minute)
 	def(&w.System, 15*time.Minute)
 	def(&w.Poll, 2*time.Second)
@@ -265,14 +305,16 @@ var (
 	// ErrNotCovered is matched by the error of an installation this
 	// version of the library does not cover: Talos (which ump does not
 	// install yet) and any layout with an image part, FreeBSD (installed
-	// in two steps), keep-data, unattended installations, a provider whose
-	// stock installation is the only way in, a network boot (PXE), a
-	// rescue system set up with a private key file (Linode's, through
-	// the Lish console), and an image of UMP's rescue system without the
-	// installer's runner where DetachedOnly is set. With a decision about
+	// in two steps), keep-data without a decision, unattended
+	// installations, a provider whose stock installation is the only way
+	// in, a network boot (PXE), a rescue system set up with a private key
+	// file (Linode's, through the Lish console), and an image of UMP's
+	// rescue system without the installer's runner where DetachedOnly is
+	// set. With a decision about
 	// the disks (Installation.Disks) also one whose way this version does
-	// not know, and an installer in the storage that is too old for it
-	// (CheckStorage).
+	// not know, an installer in the storage that is too old for it
+	// (CheckStorage), and with the way keep a system that cannot be put into
+	// existing partitions and the direct way.
 	ErrNotCovered = errors.New("not covered by this version of the installation library")
 	// ErrWaited is matched by the error of a step whose wait ran out:
 	// what it waited for did not come.
@@ -295,8 +337,13 @@ var (
 	// the server stays in the provider's rescue system. And it is matched
 	// when the disks are not as they were decided about (ErrChanged): that
 	// call wrote nothing, but an earlier run may have:
-	// Checkpoint.MayHaveWritten says so. Its text names no program: the
-	// error says which one refused.
+	// Checkpoint.MayHaveWritten says so. And when the installer makes no
+	// plan that keeps the data, and when the system that the server runs
+	// did not shut down, or lets nobody in to do it: the server was not
+	// reset then, except where the provider rebooted it as it armed its
+	// rescue system and does not implement provider.RescueRebooter (the
+	// error says so). Its text names no program: the error says which one
+	// refused.
 	ErrRefused = errors.New("refused on the server")
 	// ErrFailed is matched when a script on the server failed: the entry
 	// script (also when it could not fetch UMP's rescue image), or a step
@@ -375,7 +422,7 @@ func (in *Installation) Check() error {
 		return fmt.Errorf("%w: Talos (%s), which ump does not install yet", ErrNotCovered, spec.OS)
 	}
 	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
-		return fmt.Errorf("%w: keep-data, an installation that keeps the old system's data; ump server reinstall --keep-data does that", ErrNotCovered)
+		return fmt.Errorf("%w: keep-data without a decision about the disks: the way %s of one (Disks) keeps the old system's data, and so does ump server reinstall --keep-data", ErrNotCovered, disks.WayKeep)
 	}
 	if in.Unattended {
 		return fmt.Errorf("%w: an unattended installation, which the machine runs by itself at its next boot; ump server reinstall --unattended does that", ErrNotCovered)
@@ -907,7 +954,9 @@ func Start(in *Installation) (Checkpoint, error) {
 // jumps from there into UMP's rescue system, without the provider's
 // rescue system, once the running system said that it can (root or such
 // a sudo, and no FreeBSD). If the jump fails, only the provider's
-// console brings the server back. It changes nothing.
+// console brings the server back. It changes nothing. A decision of the way
+// keep is refused (ErrNotCovered): the jump ends the running system without
+// a shutdown.
 func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Checkpoint, error) {
 	if err := in.Check(); err != nil {
 		return Checkpoint{}, err
@@ -917,6 +966,9 @@ func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Ch
 	}
 	if !keepable(hostKey) {
 		return Checkpoint{}, fmt.Errorf("install: the running system's host key takes %d bytes, more than a checkpoint keeps (%d)", len(hostKeyLine(hostKey)), maxHostKeyLine)
+	}
+	if err := in.keepsDirect(); err != nil {
+		return Checkpoint{}, err
 	}
 	if user == "" {
 		user = "root"

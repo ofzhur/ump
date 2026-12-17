@@ -361,10 +361,10 @@ tank/legacy  /srv/legacy  zfs  defaults,nofail  0 0
       "spec": "overlay",
       "mountpoint": "/merged",
       "type": "overlay",
-      "options": "lowerdir=/srv/lower,upperdir=/srv/upper,workdir=/srv/work",
+      "options": "…,…,…",
       "device": null,
       "action": "drop"
     }
   ],
-  "hash": "42ac5f7cfeaa3364a007743a493048ceb1eabb22421205d87564b5365de1da1a"
+  "hash": "4cc11abccff61bd00ca03f0336b43a0697881895ecf0504034d69f0328c1f8ec"
 }

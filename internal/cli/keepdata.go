@@ -60,81 +60,23 @@ type keepData struct {
 // args are the installer's arguments of the installation, the same for
 // its two runs.
 func (k *keepData) args() []string {
-	args := []string{"--keep-data"}
-	if k.root != "" {
-		args = append(args, "--root", k.root)
-	}
-	if k.keepRoot {
-		args = append(args, "--keep-root")
-	}
-	for _, f := range k.format {
-		args = append(args, "--format", f)
-	}
-	return args
+	return inst.KeepOptions{Root: k.root, KeepRoot: k.keepRoot, Format: k.format}.Args()
 }
 
-// keepPlan is the installer's plan as ump reads it: a refusal, or the
-// old root, how it was found, and the hash; doc is the whole of it, as
-// the result of the command carries it.
+// keepPlan is the installer's plan as ump reads it (inst.KeepPlan); doc is
+// the whole of it, as the result of the command carries it.
 type keepPlan struct {
-	Refused string `json:"refused"`
-	Hash    string `json:"hash"`
-	Root    struct {
-		Device    string `json:"device"`
-		Subvolume string `json:"subvolume"`
-		By        string `json:"by"`
-		// Known is false where --root names a device on which the
-		// installer found no old system it knows; a plan without the
-		// field is one of a root it knows.
-		Known *bool `json:"known"`
-	} `json:"root"`
-	// Resumed says that the plan goes on after an installation that
-	// failed, from what that one saved of the old system, and Shrunk
-	// that it keeps less than the first plan did (the installer says
-	// shrunk of a resumed plan alone).
-	Resumed    bool `json:"resumed"`
-	Shrunk     bool `json:"shrunk"`
-	Candidates []struct {
-		Device    string `json:"device"`
-		Subvolume string `json:"subvolume"`
-		System    string `json:"system"`
-		Hostname  string `json:"hostname"`
-	} `json:"candidates"`
+	inst.KeepPlan
 	doc any
-}
-
-// root is the old root as --root names one: the device, with :SUBVOLUME
-// on btrfs.
-func (k *keepPlan) root() string {
-	if k.Root.Subvolume != "" {
-		return k.Root.Device + ":" + k.Root.Subvolume
-	}
-	return k.Root.Device
-}
-
-// candidates are the old systems the installer found, each as --root
-// names it, with its system and hostname.
-func (k *keepPlan) candidates() []string {
-	var out []string
-	for _, c := range k.Candidates {
-		name := c.Device
-		if c.Subvolume != "" {
-			name += ":" + c.Subvolume
-		}
-		if what := strings.Join(slices.DeleteFunc([]string{c.System, c.Hostname}, func(s string) bool { return s == "" }), ", "); what != "" {
-			name += " (" + what + ")"
-		}
-		out = append(out, name)
-	}
-	return out
 }
 
 // parseKeepPlan reads the plan file of the installer.
 func parseKeepPlan(data []byte) (*keepPlan, error) {
-	k := &keepPlan{}
-	if err := json.Unmarshal(data, k); err != nil {
+	read, err := inst.ParseKeepPlan(data)
+	if err != nil {
 		return nil, err
 	}
+	k := &keepPlan{KeepPlan: *read}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := dec.Decode(&k.doc); err != nil {
@@ -300,7 +242,7 @@ func (a *app) planKeep(cmd *cobra.Command, p *installPlan, r installRun) (instal
 	case code == 2:
 		names := ""
 		if plan != nil && len(plan.Candidates) > 1 && p.keep.root == "" {
-			names = fmt.Sprintf(" --root names the old system to replace: %s.", strings.Join(plan.candidates(), ", "))
+			names = fmt.Sprintf(" --root names the old system to replace: %s.", strings.Join(plan.CandidateNames(), ", "))
 		}
 		return result, withExit(exitAborted, fmt.Errorf("the installer made no plan that keeps the data of %s (exit status 2, see above).%s %s", m.Name, names, a.keepUnwritten(ctx, p)))
 	case code != 0:
@@ -403,9 +345,9 @@ func (p *installPlan) keepAccepted() error {
 	why := ""
 	switch {
 	case plan.Root.By != "detection" && p.keep.root == "":
-		why = fmt.Sprintf("--yes accepts a keep-data plan whose old system the installer found by itself, or that --root names; the plan for %s has its root on %s by %s", p.m.Name, plan.root(), nonEmpty(plan.Root.By, "no word of the installer"))
+		why = fmt.Sprintf("--yes accepts a keep-data plan whose old system the installer found by itself, or that --root names; the plan for %s has its root on %s by %s", p.m.Name, plan.RootName(), nonEmpty(plan.Root.By, "no word of the installer"))
 	case plan.Root.Known != nil && !*plan.Root.Known:
-		why = fmt.Sprintf("--yes does not accept the keep-data plan for %s: --root names %s, where the installer found no old system it knows, so only the option says that this is the root to replace", p.m.Name, plan.root())
+		why = fmt.Sprintf("--yes does not accept the keep-data plan for %s: --root names %s, where the installer found no old system it knows, so only the option says that this is the root to replace", p.m.Name, plan.RootName())
 	case plan.Shrunk:
 		why = fmt.Sprintf("--yes does not accept the keep-data plan for %s: it goes on after an installation that failed and keeps less than the first plan did", p.m.Name)
 	default:

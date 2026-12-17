@@ -365,7 +365,7 @@ tmpfs  /run/shm  tmpfs  defaults  0 0
       "spec": "//files.example.net/share",
       "mountpoint": "/srv/share",
       "type": "cifs",
-      "options": "credentials=/root/.smb,password=***,uid=1000",
+      "options": "…,…,uid=1000",
       "device": null,
       "action": "text"
     },
@@ -410,5 +410,5 @@ tmpfs  /run/shm  tmpfs  defaults  0 0
       "action": "drop"
     }
   ],
-  "hash": "e19c468b46cb1335daaa285672b2b0cbaaa0fea8f4e2ba456263f9c665abe080"
+  "hash": "9a867cfa933955810c6db779ef00f871c337dda371d680c9b44176ac3f91e0f6"
 }

@@ -129,6 +129,8 @@ type builder struct {
 	named   index
 	crowded bool // there is more than a survey lists: nothing more is found out
 	walk    int  // the number of the last walk over devices or things, so that each is passed once
+	// at are the things that are mounted at a place now.
+	at map[string][]*thing
 }
 
 // index finds things by what an fstab, a crypttab or a mount names.
@@ -142,13 +144,15 @@ type index struct {
 
 type system struct {
 	System
-	raw  *rawSystem
-	root *thing
+	raw     *rawSystem
+	root    *thing
+	mounts  []mountLine
+	scratch []*thing
 }
 
 func newBuilder(r *raw) *builder {
 	b := &builder{r: r, devs: map[string]*device{}, dm: map[string]*device{}, pvs: map[string]rawPV{}, vgs: map[string]rawVG{},
-		lvs: map[string]*rawLV{}, caches: map[string][]*device{}, marked: map[string]map[*device]bool{}}
+		lvs: map[string]*rawLV{}, caches: map[string][]*device{}, marked: map[string]map[*device]bool{}, at: map[string][]*thing{}}
 	for _, d := range r.devs {
 		if b.devs[d.name] != nil {
 			continue
@@ -256,6 +260,7 @@ func (b *builder) build() *Survey {
 		b.findGroups()
 		b.readMounts()
 		b.readSystems()
+		b.findMounts()
 		b.findNeeds()
 		b.decideRoles()
 		b.remarks()
@@ -1235,6 +1240,7 @@ func (b *builder) readMounts() {
 		// what is mounted over it answers in its place
 		right := ok && (u.fs == m.src || b.byPath(u.fs) != nil && b.byPath(u.fs) == b.byPath(m.src) || m.dir == "/" && !strings.HasPrefix(u.fs, "/dev/"))
 		dir := clean(m.dir, maxPath)
+		b.at[folder(dir)] = ts // what is mounted over it is the last
 		var log *thing
 		if d := b.byPath(m.log); m.log != "" && d != nil {
 			log = d.t
@@ -1761,6 +1767,7 @@ func (b *builder) finish(s *Survey) {
 		if x.root != nil {
 			x.Root = x.root.Key
 		}
+		x.finish()
 		if i < maxAt {
 			s.Systems = append(s.Systems, x.System)
 		}
@@ -1890,7 +1897,7 @@ func (b *builder) tooMany(s *Survey, many []manyThings) {
 	}
 	s.Things, s.Groups, s.TooMany = []Thing{}, []Group{}, n
 	for i := range s.Systems {
-		s.Systems[i].Root = ""
+		s.Systems[i].Root, s.Systems[i].Mounts, s.Systems[i].Scratch, s.Systems[i].ScratchNames = "", nil, nil, nil
 	}
 	notes := []Note{{Code: NoteTooMany, Text: text + ": too many to list"}}
 	for _, x := range s.Notes {

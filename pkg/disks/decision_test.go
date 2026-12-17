@@ -214,8 +214,8 @@ func TestDecideProblems(t *testing.T) {
 		w    Wish
 		want string
 	}{
-		"no way":                     {s, Wish{}, `way: "" is no way: erase, or disks`},
-		"the way of another version": {s, Wish{Way: "keep"}, `way: "keep" is no way: erase, or disks`},
+		"no way":                     {s, Wish{}, `way: "" is no way: keep, disks, or erase`},
+		"the way of another version": {s, Wish{Way: "upgrade"}, `way: "upgrade" is no way: keep, disks, or erase`},
 		"a disk is left out":         {s, Wish{Way: WayDisks, Disks: all.Disks[:2]}, "disks: say what happens to V1G0BBBB: system, erase or leave"},
 		"no disk at all":             {s, Wish{Way: WayDisks}, "disks: say what happens to S4GENA0M100001: system, erase or leave\ndisks: say what happens to V1G0AAAA: system, erase or leave\ndisks: say what happens to V1G0BBBB: system, erase or leave"},
 		"a disk twice":               {s, Wish{Way: WayDisks, Disks: append(slices.Clone(all.Disks), all.Disks[0])}, "disks[3].key: S4GENA0M100001 is named twice"},
@@ -660,10 +660,11 @@ func TestParseDecision(t *testing.T) {
 		"no JSON":                  {secret, "no JSON"},
 		"another format":           {change(`"format":1`, `"format":2`), "format 2"},
 		"no format":                {change(`"format":1,`, ""), "format 0"},
-		"an unknown field":         {change(`"way":`, `"keep":{"root":"x"},"way":`), "unknown field"},
+		"an unknown field":         {change(`"way":`, `"wipe":{"root":"x"},"way":`), "unknown field"},
 		"an unknown field inside":  {change(`"use":"system"`, `"use":"system","force":true`), "unknown field"},
 		"something after it":       {good + ` {"format":1}`, "no JSON"},
-		"the way of later":         {change(`"way":"disks"`, `"way":"keep"`), "way"},
+		"the way of later":         {change(`"way":"disks"`, `"way":"upgrade"`), "way"},
+		"keep without its part":    {change(`"way":"disks"`, `"way":"keep"`), "way"},
 		"an unknown allow":         {change(`"allow":"listed"`, `"allow":"all"`), "allow"},
 		"a list without its allow": {change(`"allow":"listed"`, `"allow":"anything"`), "belong together"},
 		"an unknown use":           {change(`"use":"erase"`, `"use":"leave"`), "use"},
