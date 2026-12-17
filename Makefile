@@ -86,10 +86,12 @@ check: fmt-check vet test scripts-check network-test keep-plan-test freebsd-plan
 
 FUZZTIME ?= 10s
 
-fuzz: ## run each fuzz target for FUZZTIME (default 10s): the PXE server's TFTP packets, hellos and reports
+fuzz: ## run each fuzz target for FUZZTIME (default 10s): the PXE server's TFTP packets, hellos and reports, Talos machine configurations
 	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/pxe/tftp
 	go test -run '^$$' -fuzz '^FuzzParseHello$$' -fuzztime $(FUZZTIME) ./internal/pxe
 	go test -run '^$$' -fuzz '^FuzzParseReport$$' -fuzztime $(FUZZTIME) ./internal/pxe
+	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/talos
+	go test -run '^$$' -fuzz '^FuzzEdits$$' -fuzztime $(FUZZTIME) ./internal/talos
 
 dist: ## cross-compile into dist/ump-<os>-<arch> for $(PLATFORMS), with SHA256SUMS and VERSION
 	@rm -rf dist && mkdir -p dist

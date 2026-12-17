@@ -119,8 +119,9 @@ func ParseUserdata(data []byte) (map[string]*Userdata, error) { return iprof.Par
 
 // Family is the kind of system an OS (a profile's os, an image name)
 // installs: nixos for the nixos-* images, freebsd for the freebsd-*
-// ones, image for the rest. It decides the userdata a profile takes
-// (nix or bash) and its layouts (ZFS for FreeBSD only).
+// ones, talos for the talos-* ones, image for the rest. It decides the
+// userdata a profile takes (nix or bash; none for Talos) and its layouts
+// (ZFS for FreeBSD only, an image part for Talos only).
 func Family(os string) string { return iprof.Family(os) }
 
 // IsKeyLine reports whether s is an authorized_keys line, as a
@@ -134,10 +135,11 @@ func IsProfileName(s string) bool { return iprof.IsProfileName(s) }
 type (
 	// Catalogue is the index of the profiles a storage publishes
 	// (profiles/index.json there): each profile with its OS, family,
-	// architectures and description, and the files of named entries.
-	// Builtin says it is the one this ump was built with.
+	// architectures, description and needs, and the files of named
+	// entries. Builtin says it is the one this ump was built with.
 	Catalogue = iprof.Catalogue
-	// Published is one profile of a catalogue.
+	// Published is one profile of a catalogue. Its Needs are what each
+	// installation must bring beside the profile (NeedsMachineConfig).
 	Published = iprof.Published
 	// Storage fetches the catalogue, the named entries and profiles
 	// from a storage's base URL with the caller's HTTP client. The URL
@@ -148,6 +150,10 @@ type (
 	// Resolve and ResolvePrivate resolve a profile with them.
 	Sets = iprof.Sets
 )
+
+// NeedsMachineConfig, in Published.Needs, says that each installation
+// needs a machine configuration: Talos has no other settings.
+const NeedsMachineConfig = iprof.NeedsMachineConfig
 
 // DefaultStorage is the project's storage, ump's default.
 const DefaultStorage = iprof.DefaultStorage

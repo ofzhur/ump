@@ -57,6 +57,9 @@ replaced by the update too, so give yours their own names. In
 an edited `default` survives updates, since the servers' addresses were
 given in it.)
 
+[`talos-1.14.yaml`](../profiles/talos-1.14.yaml) is there as well, but
+not listed: this version of ump does not install [Talos](#talos) yet.
+
 When `ump server reinstall` needs the profile `NAME`, it takes, in this
 order:
 
@@ -76,9 +79,13 @@ list` marks it with `*`.
 
 With the profiles, `images/upload.sh profiles` (and `make upload`)
 publishes an index of them, `profiles/index.json`: each published
-profile with its OS, the OS's family (`image`, `nixos`, `freebsd`), the
-architectures UMP builds the OS for and the profile's description, and
-the files of named entries. The index is uploaded as it is in the
+profile with its OS, the OS's family (`image`, `nixos`, `freebsd`,
+`talos`), the architectures UMP builds the OS for and the profile's
+description, and the files of named entries. `needs` lists what each
+installation must bring beside the profile: `["machine-config"]` for a
+system that wants a machine configuration, as [Talos](talos.md) does. It
+is absent for the others, and an ump that does not know it ignores it.
+No profile listed today has it. The index is uploaded as it is in the
 repository, so a storage of your own may hold the OS for fewer
 architectures; `os/<os>/<arch>/manifest.json` is what a storage has.
 
@@ -224,6 +231,49 @@ FreeBSD has in their place:
 | `firewall` | the same rules, written as `/etc/pf.conf` |
 | `network.rename` | `ext01`, `int01`, ... as everywhere, bound to the MAC addresses |
 
+### Talos
+
+[`talos-1.14.yaml`](../profiles/talos-1.14.yaml) says which system and
+which disk, and nothing else:
+
+```yaml
+name: talos-1.14
+description: Talos 1.14, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.
+
+os: talos-1.14
+
+disks:
+  parts:
+    - {type: image, target: [first], size: all}
+```
+
+The layout is in the profile itself, not in `layouts.yaml`: [which
+disk](talos.md#which-disk) says why, what is erased, and how a copy
+chooses another disk.
+
+Everything else is in the **machine configuration**, a file that each
+installation brings ([Talos](talos.md)). So a field that Talos would
+never see is refused, in a profile and with `--set`, instead of being
+dropped:
+
+| Field | For Talos |
+|---|---|
+| `name`, `description` | as everywhere |
+| `os` | a name that starts with `talos` |
+| `disks` | a layout of one [image part](disk-layouts.md#image-taloss-layout): the profile's own, or a name from your `layouts.yaml`. Another is refused: `layout lvm-linear is for systems that ump partitions: Talos partitions its disk itself; its layout is one image part (docs/talos.md)` |
+| `users` | refused: `Talos has no users and no SSH; its API takes certificates of the machine configuration (talosctl)` |
+| `userdata` | refused: `Talos runs no scripts; what it should do is in the machine configuration (--machine-config)` |
+| `firewall` | refused: `Talos's firewall is in its machine configuration (NetworkDefaultActionConfig, NetworkRuleConfig)` |
+| `timezone` | refused: `Talos has none`. Its clock is UTC |
+| `kernel.mitigations`, `kernel.ipv6`, `kernel.extra` | refused: `Talos's kernel arguments are part of its image`. ump's `mitigations=off` is not applied |
+| `network.rename` | refused: `Talos names its interfaces itself` |
+| `network.private` | as everywhere: the server's address is kept in ump's state. No interface is set up for it. The published profile names no network |
+
+This version of ump reads and checks the profile and does not install
+it: `ump server reinstall` refuses it before the server is touched (exit
+status 2). Its index does not list it, so `ump config os list` does not
+show it and `ump config os update` does not fetch it.
+
 ## Fields
 
 ```yaml
@@ -263,8 +313,8 @@ network:                      # optional
 | `kernel.mitigations` | `true` keeps the CPU vulnerability mitigations on. Default off, `mitigations=off`. What it means on FreeBSD: [FreeBSD](#freebsd). |
 | `kernel.ipv6` | `true` keeps IPv6 on and configures the server's IPv6 address. Default off, `ipv6.disable=1`. |
 | `kernel.extra` | Anything else for the kernel command line, as one string. `kho=off` is always added: the kernel's kexec handover would reserve memory and keep ump from re-entering its rescue system. On FreeBSD loader tunables. |
-| `disks` | The [disk layout](disk-layouts.md): a name from `layouts.yaml`, or a mapping with `parts` (an inline layout, with the same fields as a named one). Required. FreeBSD takes the ZFS layouts, the other systems the others. |
-| `users` | The accounts of the new system, in order: names from `users.yaml`, inline users, or both. At least one, no name twice, and one of them must be able to administer the system (below). |
+| `disks` | The [disk layout](disk-layouts.md): a name from `layouts.yaml`, or a mapping with `parts` (an inline layout, with the same fields as a named one). Required. FreeBSD takes the ZFS layouts, Talos one with an image part, the other systems the others. |
+| `users` | The accounts of the new system, in order: names from `users.yaml`, inline users, or both. At least one, no name twice, and one of them must be able to administer the system (below). [Talos](#talos) has none. |
 | `users[].name` | Lower-case letters, digits, `_` and `-`, up to 32 characters, starting with a letter or `_`. `root` is allowed and special. In `users.yaml` the entry's key is the name. |
 | `users[].sudo` | `true` makes the user a member of `sudo` with a `NOPASSWD` drop-in, since no passwords are set. |
 | `users[].shell` | A path. Default `/bin/bash`, which the image ships with a colored prompt and completion; another shell needs its package, installed by userdata. On FreeBSD `/bin/bash` is the package's `/usr/local/bin/bash`. |
@@ -273,13 +323,14 @@ network:                      # optional
 | `userdata` | What runs in the new system before its first boot, in order: names from `userdata.yaml`, inline entries (`{name: web, script: "..."}`), or both. See [userdata](userdata.md). |
 | `firewall` | A name from `firewalls.yaml`, or an inline [firewall](firewalls.md) (`{policy: drop, allow: [icmp, ssh]}`). Absent means no firewall. |
 | `network.rename` | `true` (the default) names the interfaces uniformly: `ext01`, `ext02`, ... for the ones with a public address, `int01`, ... for the rest; `false` keeps the kernel's names. See [interface names](#interface-names). |
-| `network.private` | The [private networks](networks.md) the server gets an address in: a name from `networks.yaml`, a list of names (`[default, db]`: an address in each, the first network first), or `none`. Absent means `none`, so profiles from before stay as they were; every published profile says `default`. |
+| `network.private` | The [private networks](networks.md) the server gets an address in: a name from `networks.yaml`, a list of names (`[default, db]`: an address in each, the first network first), or `none`. Absent means `none`, so profiles from before stay as they were; every published profile but Talos's says `default`. |
 
 Unknown fields are an error, so a typo in a field name is caught by
 `ump config os edit`, not at installation. The `provision` section of
 older profiles is accepted and ignored: `ump server reinstall`
 provisions from the infrastructure repository, unless `--no-provision`
-([provisioning](provisioning.md)).
+([provisioning](provisioning.md)). [Talos](#talos) refuses most of these
+fields.
 
 ### Users
 
@@ -416,8 +467,12 @@ A profile is valid when:
 - `os` is set and looks like an image name;
 - `disks` names a layout or holds one, and the layout passes [its
   checks](disk-layouts.md#rules); a FreeBSD profile (`os: freebsd-...`)
-  has a [ZFS layout](disk-layouts.md#zfs-freebsds-layouts), and no
-  other profile has one;
+  has a [ZFS layout](disk-layouts.md#zfs-freebsds-layouts), a Talos
+  profile (`os: talos-...`) an [image
+  layout](disk-layouts.md#image-taloss-layout), and no other profile has
+  one of these;
+- a Talos profile has none of the fields that [Talos refuses](#talos).
+  Of the rest of this list only `network.private` is for it;
 - there is at least one user, no user twice, every named user exists in
   `users.yaml`, every user has at least one key reference, names and
   groups are valid, shells are paths;
@@ -451,7 +506,7 @@ installation:
 
 | Flag | Overrides |
 |---|---|
-| `--layout NAME` | `disks`, with a layout from `layouts.yaml` (for FreeBSD a ZFS one, for the other systems one of the others) |
+| `--layout NAME` | `disks`, with a layout from `layouts.yaml` (for FreeBSD a ZFS one, for Talos one with an image part, for the other systems one of the others) |
 | `--firewall NAME` | `firewall`, with a firewall from `firewalls.yaml` |
 | `--os NAME` | `os` |
 | `--timezone ZONE` | `timezone` |

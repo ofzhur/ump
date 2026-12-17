@@ -51,21 +51,27 @@ type Catalogue struct {
 
 // Published is one profile of a catalogue. Name is the profile's name,
 // its file is NAME.yaml below profiles/. OS is the image it installs,
-// Family the OS's family as Family says (image, nixos, freebsd), Archs
-// the architectures UMP builds the OS for (amd64, arm64; another
+// Family the OS's family as Family says (image, nixos, freebsd, talos),
+// Archs the architectures UMP builds the OS for (amd64, arm64; another
 // storage may hold fewer, os/OS/ARCH/manifest.json says what it has),
-// and Description the profile's own, one line.
+// Description the profile's own, one line, and Needs what each
+// installation must bring beside the profile, so that a program need not
+// know which systems want something: NeedsMachineConfig, or a word of a
+// later ump. A program that does not know a need cannot install the
+// profile.
 type Published struct {
 	Name        string   `json:"name"`
 	OS          string   `json:"os"`
 	Family      string   `json:"family"`
 	Archs       []string `json:"archs"`
 	Description string   `json:"description,omitempty"`
+	Needs       []string `json:"needs,omitempty"`
 }
 
 var (
 	archName = regexp.MustCompile(`^[a-z0-9_]+$`)
 	setFile  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*\.yaml$`)
+	needWord = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 )
 
 // IsProfileName reports whether s can name a profile: lower-case
@@ -77,10 +83,10 @@ func IsProfileName(s string) bool {
 
 // ParseCatalogue reads an index (profiles/index.json) and checks it: a
 // JSON object with the list profiles (empty is an index that lists
-// none; without the list it is no index), a profile name, an image name
-// and an architecture each in the form ump takes, every profile once,
-// and the named files as plain file names. Fields it does not know are
-// ignored, so that an index with more is still read.
+// none; without the list it is no index), a profile name, an image name,
+// an architecture and a need each in the form ump takes, every profile
+// once, and the named files as plain file names. Fields it does not know
+// are ignored, so that an index with more is still read.
 func ParseCatalogue(data []byte) (*Catalogue, error) {
 	var c Catalogue
 	if !bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) {
@@ -119,6 +125,11 @@ func ParseCatalogue(data []byte) (*Catalogue, error) {
 				return nil, fmt.Errorf("%s: %q is not an architecture", at, a)
 			}
 		}
+		for _, n := range p.Needs {
+			if !needWord.MatchString(n) {
+				return nil, fmt.Errorf("%s: needs %q is not a word like %s", at, n, NeedsMachineConfig)
+			}
+		}
 		seen[p.Name] = true
 	}
 	for _, f := range c.Sets {
@@ -145,6 +156,7 @@ func Builtin() *Catalogue {
 	out := &Catalogue{Sets: slices.Clone(c.Sets), Builtin: true}
 	for _, p := range c.Profiles {
 		p.Archs = slices.Clone(p.Archs)
+		p.Needs = slices.Clone(p.Needs)
 		out.Profiles = append(out.Profiles, p)
 	}
 	return out

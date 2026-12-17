@@ -209,8 +209,9 @@ func (w Waits) withDefaults() Waits {
 
 var (
 	// ErrNotCovered is matched by the error of an installation this
-	// version of the library does not cover: FreeBSD (installed in two
-	// steps), keep-data, unattended installations, a provider whose
+	// version of the library does not cover: Talos (which ump does not
+	// install yet) and any layout with an image part, FreeBSD (installed
+	// in two steps), keep-data, unattended installations, a provider whose
 	// stock installation is the only way in, a network boot (PXE), a
 	// rescue system set up with a private key file (Linode's, through
 	// the Lish console), and an image of UMP's rescue system without the
@@ -304,6 +305,9 @@ func (in *Installation) Check() error {
 	}
 	if profile.Family(spec.OS) == "freebsd" || spec.Layout != nil && spec.Layout.IsZFS() {
 		return fmt.Errorf("%w: FreeBSD (%s) installs in two steps, through the UMP FreeBSD rescue system the first step writes to the disks; ump server reinstall does that", ErrNotCovered, spec.OS)
+	}
+	if profile.Family(spec.OS) == "talos" || spec.Layout != nil && spec.Layout.IsImage() {
+		return fmt.Errorf("%w: Talos (%s), which ump does not install yet", ErrNotCovered, spec.OS)
 	}
 	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
 		return fmt.Errorf("%w: keep-data, an installation that keeps the old system's data; ump server reinstall --keep-data does that", ErrNotCovered)

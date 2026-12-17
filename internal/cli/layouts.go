@@ -23,8 +23,9 @@ var layoutSet = &namedSet{
 (` + config.AbbreviateHome(layoutsPath()) + `), one named entry each; a profile
 names one in its disks field, or carries its own. The first use puts the
 published layouts there. A layout is a list of parts (slices on matching
-disks, md arrays, logical volumes); docs/disk-layouts.md in the repository
-describes the fields.
+disks, md arrays, logical volumes, a ZFS pool), or one image part, the
+disk image of Talos; docs/disk-layouts.md in the repository describes
+the fields.
 
 On a terminal, create without a name asks for one and for the
 layout to start from.`,
