@@ -25,6 +25,9 @@ copy of what matters.
 
 ## Before
 
+[`ump server disks NAME`](cli.md#what-is-on-the-disks-ump-server-disks)
+shows what is on the server's disks while it runs, without a restart.
+
 The running system goes down once the first question is answered, for a
 dry run too, and what is on its root is lost unless `--keep-root` is
 given. In the old system, first:

@@ -17,6 +17,12 @@ data](#keeping-the-data). FreeBSD it does not install itself: it plans
 it, and puts the rescue system on the disks that does, see
 [FreeBSD](#freebsd).
 
+[`survey.sh`](survey.sh) is no installer: it looks at the disks of a
+server for `ump server disks` and the Go library (`pkg/disks`), and
+writes nothing. It is compiled into them (`embed.go`) and goes to the
+server over SSH with each look, so it is not in the storage, and
+nothing is uploaded when it changes.
+
 ## What it does
 
 1. **Looks at the machine:** architecture, firmware (UEFI or BIOS), the

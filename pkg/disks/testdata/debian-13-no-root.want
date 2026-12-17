@@ -1,0 +1,44 @@
+word      not-looked
+sentence  not looked at: the login is not root and has no sudo
+look      running, root false, arm64, uefi, up 150
+system    Debian 13 (debian 13) host db-01 root md0 running true
+disk      nvme0n1: not-looked, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100001 serial-udev=s4gena0m100001 nsid=1
+disk      nvme1n1: not-looked, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100002 serial-udev=s4gena0m100002 nsid=1
+disk      sda: not-looked, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000b2 serial-vpd=v1g0bbbb serial-udev=v1g0bbbb
+disk      sdb: not-looked, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000a1 serial-vpd=v1g0aaaa serial-udev=v1g0aaaa
+disk      sdc: not-looked, ssd 4294967296 "SSD" wwid-naa=5002538e00000c01 serial-vpd=s3yjnx0k1 serial-udev=s3yjnx0k1
+disk      sdd: not-looked, volume 4294967296 "Volume" serial-vpd=12345678
+thing     nvme0n1p1: partition on nvme0n1, boot holds "ext4", 1073741824 used 94236672 at /boot mounted
+            - | start=nvme0n1:2048
+thing     nvme0n1p128: partition on nvme0n1, boot holds "vfat", 314572800 used 163840 at /boot/efi mounted
+            - | start=nvme0n1:2099200
+thing     nvme0n1p2: partition on nvme0n1, carrier holds "bytes", 7200554496 used -1
+            - | start=nvme0n1:2713600
+thing     nvme1n1p128: partition on nvme1n1, closed holds "bytes", 314572800 used -1
+            - | start=nvme1n1:2048
+thing     nvme1n1p1: partition on nvme1n1, carrier holds "bytes", 8274296320 used -1
+            - | start=nvme1n1:616448
+thing     sda1: partition on sda, carrier holds "bytes", 4293901824 used -1
+            - | start=sda:2048
+thing     sdb1: partition on sdb, carrier holds "bytes", 4293901824 used -1
+            - | start=sdb:2048
+thing     sdc1: partition on sdc, data holds "btrfs", 2147483648 used 27164672 at /media/photos mounted
+            - | start=sdc:2048
+thing     sdc2: partition on sdc, closed holds "bytes", 1073741824 used -1
+            - | start=sdc:4196352
+thing     sdd: whole-disk on sdd, closed holds "bytes", 4294967296 used -1
+            - | start=sdd:0
+thing     data/pg: volume on sdb1,sda1, data holds "xfs", 1073741824 used 262889472 at /var/lib/postgresql mounted
+            lv=w0rurb-k39w-dtnl-hx2j-meml-vowm-kvftsd | -
+thing     data/backup: volume on sdb1, closed holds "bytes", 1073741824 used -1
+            lv=jmklre-odbw-ji6c-kkpk-qpna-bnag-fuaglj | -
+thing     data/vault: volume on sdb1, closed holds "bytes", 314572800 used -1
+            lv=4c1vrd-xr3l-emcv-v6cr-d7qv-rqp2-7pomei | -
+thing     data/rawlv: volume on sdb1, closed holds "bytes", 104857600 used -1
+            lv=ozc7l5-ueua-uxvq-gvtj-c2o3-avmx-wgnkgt | -
+thing     md0: array on nvme0n1p2,nvme1n1p1, system holds "ext4", 7195262976 used 876236800 at / mounted
+            - | -
+group     md raid1 md0 , 7195262976 free -1, on nvme0n1,nvme1n1, with md0,nvme0n1p2,nvme1n1p1, missing 0
+group     lvm data qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx, -1 free -1, on sda,sdb, with sda1,sdb1,data/pg,data/backup,data/vault,data/rawlv, missing 0
+note      not-root: the login is not root and has no sudo: what is on the disks was not read []
+note      aside: sdd (a volume of the provider) is never chosen by itself, and holds unknown bytes [sdd]

@@ -58,7 +58,7 @@ two have repositories of their own.
 | Tool | What it is |
 |---|---|
 | [The CLI](docs/cli.md) | `ump`: lists, installs, rescues, powers and provisions your servers |
-| [The Go library](docs/library.md) | the providers (`pkg/provider`), the profiles (`pkg/profile`) and the installation (`pkg/install`) for other programs |
+| [The Go library](docs/library.md) | the providers (`pkg/provider`), the profiles (`pkg/profile`), the installation (`pkg/install`) and the look at a server's disks (`pkg/disks`) for other programs |
 | [The PXE server](docs/pxe.md) | `ump pxe serve`: boots machines of your own into UMP's rescue system over a private network |
 | [The rescue system](images/rescue/README.md), [the installer](install/README.md), [the OS images](images/base/README.md) | what a server fetches from UMP's storage when it is installed; this project builds and publishes them |
 | [ofzhur.ansible](https://github.com/ofzhur/ansible) | the Ansible collection for what follows the installation: users and keys, a firewall, a WireGuard mesh, and plugins that read the inventory from ump |
@@ -241,7 +241,7 @@ own](images/rescue/README.md#your-own-storage).
 | [Troubleshooting](docs/troubleshooting.md) | when the rescue system does not answer or the installed system does not boot: getting a server back, finding out without a console, a case study, contributing fixes |
 | [Installer](install/README.md) | what runs in the rescue system: disks, md and LVM, the system, users, userdata, firewall, the boot loader |
 | [Published profiles](profiles/README.md) | the directory the published profiles, layouts, firewalls, networks, users and userdata come from, with their index |
-| [Go library](docs/library.md) | ump's providers (`pkg/provider`), profiles (`pkg/profile`) and installation (`pkg/install`) as a Go library for other programs: building a provider from settings, listing, capabilities by type assertion, hardware facts and their units, reading and resolving profiles, the published profiles of a storage, installing a server in steps with a checkpoint, the provider's rescue system on its own (`RescueEntry`), a wipe of every disk from there (`Wipe`; no secure erase), fakes of a server and its provider for a program's tests (`pkg/install/installtest`), the SSH transport, errors, stability |
+| [Go library](docs/library.md) | ump's providers (`pkg/provider`), profiles (`pkg/profile`), installation (`pkg/install`) and look at a server's disks (`pkg/disks`) as a Go library for other programs: building a provider from settings, listing, capabilities by type assertion, hardware facts and their units, reading and resolving profiles, the published profiles of a storage, installing a server in steps with a checkpoint, the provider's rescue system on its own (`RescueEntry`), a wipe of every disk from there (`Wipe`; no secure erase), what is on the disks without writing to them, fakes of a server and its provider for a program's tests (`pkg/install/installtest`), the SSH transport, errors, stability |
 | [Roadmap](docs/roadmap.md) | what is there, what comes next, open questions |
 | [Skill](docs/skill.md) | operating a fleet and its Ansible repository with an AI agent: the skill for today's commands in [skills/ump](skills/ump/SKILL.md), and the design outline of what it grows into |
 

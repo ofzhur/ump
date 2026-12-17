@@ -245,7 +245,11 @@ func (a *app) checkKeepOS(ctx context.Context, m provider.Machine, os, storage s
 // keepNoWay is the refusal of a keep-data installation on a server ump
 // could reach only through its provider's stock installation (first
 // and why say what stands in the other ways): that erases the disks.
-func keepNoWay(first, why string) error {
+// look says that it is the refusal of a look at them.
+func keepNoWay(first, why string, look bool) error {
+	if look {
+		return fmt.Errorf("%s, and %s: the only other way in is the provider's reinstall with a stock Linux, which erases the disks. Let UMP in there as root or a sudo user (with UMP's key, ump config key show, or one of yours), and ump server disks looks from the running system, without --rescue. Nothing was changed", first, why)
+	}
 	return fmt.Errorf("%s, and %s: the only other way in is the provider's reinstall with a stock Linux, which erases the disks that --keep-data keeps. ump keeps the data of such a server through its running system alone: let UMP in there as root or a sudo user (with UMP's key, ump config key show, or one of yours) and run this again. Nothing was changed", first, why)
 }
 

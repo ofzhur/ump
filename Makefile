@@ -57,10 +57,10 @@ vet: ## run go vet
 	go vet ./...
 
 fmt: ## format the sources with gofmt
-	gofmt -w cmd internal pkg packaging profiles
+	gofmt -w cmd install internal pkg packaging profiles
 
 fmt-check:
-	@out="$$(gofmt -l cmd internal pkg packaging profiles)"; \
+	@out="$$(gofmt -l cmd install internal pkg packaging profiles)"; \
 	if [ -n "$$out" ]; then echo "files need gofmt:"; echo "$$out"; exit 1; fi
 
 scripts-check: ## syntax-check the shell scripts of the rescue images, the installer and the packages
@@ -69,6 +69,7 @@ scripts-check: ## syntax-check the shell scripts of the rescue images, the insta
 	@bash -n images/rescue/overlay/usr/local/sbin/ump-install-run
 	@for f in images/rescue/finish.sh images/rescue/overlay/usr/local/sbin/ump-rescue-setup images/base/finish.sh images/freebsd/overlay/etc/rc.d/* install/get.sh packaging/scripts/*.sh; do sh -n "$$f" || exit 1; done
 	@for f in install/freebsd/install.sh images/test-freebsd-render.sh; do sh -n "$$f" || exit 1; done
+	@sh -n install/survey.sh
 
 network-test: ## render the network configuration of install.sh for every case and compare it with images/testdata/network (needs bash 4 or later and jq)
 	@images/test-network.sh
@@ -89,12 +90,13 @@ check: fmt-check vet test scripts-check network-test install-guards-test keep-pl
 
 FUZZTIME ?= 10s
 
-fuzz: ## run each fuzz target for FUZZTIME (default 10s): the PXE server's TFTP packets, hellos and reports, Talos machine configurations
+fuzz: ## run each fuzz target for FUZZTIME (default 10s): the PXE server's TFTP packets, hellos and reports, Talos machine configurations, and the looks at disks
 	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/pxe/tftp
 	go test -run '^$$' -fuzz '^FuzzParseHello$$' -fuzztime $(FUZZTIME) ./internal/pxe
 	go test -run '^$$' -fuzz '^FuzzParseReport$$' -fuzztime $(FUZZTIME) ./internal/pxe
 	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) ./internal/talos
 	go test -run '^$$' -fuzz '^FuzzEdits$$' -fuzztime $(FUZZTIME) ./internal/talos
+	go test -run '^$$' -fuzz '^FuzzParse$$' -fuzztime $(FUZZTIME) -fuzzminimizetime 10x ./pkg/disks
 
 dist: ## cross-compile into dist/ump-<os>-<arch> for $(PLATFORMS), with SHA256SUMS and VERSION
 	@rm -rf dist && mkdir -p dist

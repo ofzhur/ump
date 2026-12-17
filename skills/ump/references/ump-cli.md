@@ -15,9 +15,10 @@ reaches and what it can break.
   also `name` and `ansible`); JSON is stable and meant for scripts.
   Commands that act take `-o json|yaml` for their result.
 - **No terminal**: ump never prompts when stdin is not a terminal. A
-  command that would ask (reinstall, multiinstall, rescue, reboot, stop,
-  unrescue, provision without `--hosts`, deletes) fails with exit code 3
-  and says what was needed; `--yes` answers the question.
+  command that would ask (reinstall, multiinstall, rescue, `disks
+  --rescue`, reboot, stop, unrescue, provision without `--hosts`,
+  deletes) fails with exit code 3 and says what was needed; `--yes`
+  answers the question.
 - **Global flags**: `--config FILE|DIR`, `--account NAME` (repeatable),
   `-v` (logs each provider API request to stderr: method, URL with any
   password in it redacted, status, time; never headers such as
@@ -47,6 +48,7 @@ profiles, the listing cache), local or in the shared backend.
 | `server start REF [--wait]` | API (power on) | |
 | `server reboot REF [--hard\|--power-cycle] [--wait] [--yes]` | API; running system (restarts) | ACPI by default; `--hard` resets, `--power-cycle` cuts the power |
 | `server stop REF [--hard] [--yes]` | API; running system (shuts down) | OVHcloud dedicated servers cannot be switched off through the API |
+| `server disks REF [-o json]` | running system (a login that only reads); with `--rescue` it stops; rescue boot | what is on the server's disks; writes nothing. `--rescue` sees more and restarts the server twice, its services not stopped: an outage |
 | `server rescue REF [--yes] [-- CMD]` | running system (stops); rescue boot | never erases; with `-- CMD` runs CMD in the rescue system and exits with its status; `-o json` prints the provider's rescue password where it issues one; refused without `--force` at providers with no rescue system of their own (DigitalOcean, Vultr, manual servers), where a failed jump leaves only the console |
 | `server unrescue REF [--reboot] [--wait] [--yes]` | API; running system (`--reboot` resets) | disarms the provider's rescue system so the next boot is from disk; the way back after a rescue or a dry-run |
 | `server reinstall REF --dry-run [--no-provision]` | running system (stops); rescue boot | checks, prints the installer's plan and the playbooks, leaves the server in the UMP rescue system (`Dry run done; NAME stays in the UMP rescue system`); nothing erased or recorded |

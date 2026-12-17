@@ -243,9 +243,10 @@ func (d *dropLines) emit(line []byte) {
 // network configuration, the hostname and the keys over and kexecs. It
 // returns once the script reported the jump; the connection then drops
 // with the old kernel. The script's output goes to stderr as it comes.
-// Each run of the script gets a new word, which comes back for
-// waitForImage and is shown nowhere.
-func (a *app) enterImage(ctx context.Context, user, addr string, identities []string, identitiesOnly bool, url, hostname string, keys []provider.PublicKey) (word string, err error) {
+// own says that the machine's own system runs there, which a script that
+// stops before the jump leaves as it was. Each run of the script gets a
+// new word, which comes back for waitForImage and is shown nowhere.
+func (a *app) enterImage(ctx context.Context, user, addr string, identities []string, identitiesOnly bool, url, hostname string, keys []provider.PublicKey, own bool) (word string, err error) {
 	word = inst.NewWord()
 	argv := withSSHOptions(a.sshTo(user, addr, identities, identitiesOnly, true, []string{entryCommand(url, hostname, keys, word, user != "root")}), batchOptions(10*time.Second)...)
 	var buf bytes.Buffer
@@ -270,7 +271,11 @@ func (a *app) enterImage(ctx context.Context, user, addr string, identities []st
 	case inst.EntryNoMemory:
 		// kexec-into-rescue.sh stops before the jump when the machine has
 		// too little memory for the image; it said why above
-		return "", fmt.Errorf("the rescue image does not fit the memory of %s (see above); nothing was changed there", addr)
+		unchanged := ""
+		if own {
+			unchanged = "; nothing was changed there"
+		}
+		return "", fmt.Errorf("the rescue image does not fit the memory of %s (see above)%s", addr, unchanged)
 	case inst.EntryFailed:
 		return "", fmt.Errorf("loading the rescue image on %s failed (exit status %d)", addr, code)
 	}
@@ -346,7 +351,7 @@ func (a *app) stockThenImage(ctx context.Context, m provider.Machine, si provide
 		tick()
 	}
 	fmt.Fprintf(a.stderr, "Loading the UMP rescue image from %s on %s.\n", imageURL, m.Name)
-	word, err := a.enterImage(ctx, "root", addr, identities, false, imageURL, hostname, keys)
+	word, err := a.enterImage(ctx, "root", addr, identities, false, imageURL, hostname, keys, false)
 	if err != nil {
 		return nil, err
 	}
@@ -396,6 +401,11 @@ type entryOptions struct {
 	// it lets UMP in (shutDownFirst); on the direct way, which is a jump
 	// and no shutdown, a line says what becomes of it.
 	keepData bool
+	// look says, with keepData, that the way in is for a look at the
+	// disks (ump server disks --rescue): UMP's key is not added to the
+	// running system, because a look writes nothing, and the refusals
+	// speak of a look.
+	look bool
 }
 
 // imageEntry is how a server was brought into the UMP rescue system and
@@ -414,6 +424,21 @@ type imageEntry struct {
 	// network boot answers at one it was given at boot.
 	system string
 }
+
+// leftSystem is an error of the way into the UMP rescue system that came
+// when the server had left its own system, or may have: after the reset by
+// its provider, or after the jump. Whether the provider's rescue system is
+// still the boot option does not say it, as some providers clear that at
+// the boot. entry is the provider's rescue system where the provider reset
+// the server into it, else nil: after a jump, and where the system that
+// answers is not the one ump expects by its host key, which may be the
+// server's own again.
+type leftSystem struct {
+	error
+	entry *imageEntry
+}
+
+func (e *leftSystem) Unwrap() error { return e.error }
 
 // enableProviderRescue arms the provider's rescue system with the keys,
 // resets the server into it unless noReboot, and prints what the provider
@@ -461,7 +486,8 @@ func (a *app) enableProviderRescue(ctx context.Context, m provider.Machine, rs p
 // how to reach it: a server that runs it already is left as it is, a
 // running system that lets UMP in as root kexecs into it, otherwise the
 // provider's rescue system is the first hop. It says what it does on
-// stderr.
+// stderr. An error that came after the server left its own system is a
+// leftSystem.
 func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider.Provider, keys []provider.PublicKey, keyPath string, keyPaths []string, imageURL string, o entryOptions) (*imageEntry, error) {
 	ctx := cmd.Context()
 	if err := a.needTempDir(m); err != nil {
@@ -492,7 +518,7 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 			users = []string{"root", defaultAdmin}
 		}
 		user, p, ok, notAdmin := a.probeAdmin(ctx, users, addr, identities, false)
-		if ok && p.version == "" && len(keys) > 0 {
+		if ok && p.version == "" && len(keys) > 0 && !o.look {
 			a.setupUMPKey(ctx, m, user, addr, identities, keyPath, keys[0])
 		}
 		how := ""
@@ -528,13 +554,13 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 				// mounted there
 				fmt.Fprintf(a.stderr, "The running system of %s ends with the jump: its file systems are synced and remounted read-only before it, its services are not stopped.\n", m.Name)
 			}
-			word, err := a.enterImage(ctx, user, addr, identities, false, imageURL, hostname, keys)
+			word, err := a.enterImage(ctx, user, addr, identities, false, imageURL, hostname, keys, true)
 			if err != nil {
 				return nil, err
 			}
 			version, err := a.waitForImage(ctx, addr, keyPath, word)
 			if err != nil {
-				return nil, err
+				return nil, &leftSystem{error: err}
 			}
 			return &imageEntry{addr: addr, user: "root", version: version, via: "direct"}, nil
 		case notAdmin != "":
@@ -558,7 +584,7 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 			if si, ok := prov.(provider.StockInstaller); ok && o.stock {
 				return a.stockThenImage(ctx, m, si, keys, keyPath, imageURL, hostname, fmt.Sprintf("Provider type %s has no rescue system and the running system does not let UMP in", m.Provider))
 			} else if ok && o.keepData {
-				return nil, withExit(exitUnreachable, keepNoWay("no root access to "+addr+" over SSH", fmt.Sprintf("provider type %s has no rescue system", m.Provider)))
+				return nil, withExit(exitUnreachable, keepNoWay("no root access to "+addr+" over SSH", fmt.Sprintf("provider type %s has no rescue system", m.Provider), o.look))
 			}
 			return nil, withExit(exitUnreachable, fmt.Errorf("no root access to %s over SSH, and provider type %s has no rescue system: ump installs such a server only through its running system, so it must let UMP in (as root or a sudo user, with one of your keys, ~/.ssh or the ssh-agent, or UMP's own, ump config key show); put one there, at the provider when the server is created, and run this again. Nothing was changed", addr, m.Provider))
 		}
@@ -600,7 +626,7 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 			case o.via == "provider":
 				first = "--via provider leaves the running system of " + addr + " aside"
 			}
-			return nil, withExit(exitUnreachable, keepNoWay(first, fmt.Sprintf("the provider's rescue system of %s takes no SSH key", m.Name)))
+			return nil, withExit(exitUnreachable, keepNoWay(first, fmt.Sprintf("the provider's rescue system of %s takes no SSH key", m.Name), o.look))
 		}
 		if noJump != "" {
 			return nil, withExit(exitUnreachable, fmt.Errorf("the provider's rescue system of %s takes no SSH key (the password goes by mail), so UMP could not get in by itself, and %s, from where no kexec leads into the UMP rescue system; use ump server rescue --no-image with the mailed password", m.Name, noJump))
@@ -634,29 +660,35 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 		}
 		return nil, err
 	}
+	left := func(err error) error {
+		if errors.Is(err, errOtherSystem) {
+			return &leftSystem{error: err}
+		}
+		return &leftSystem{err, &imageEntry{addr: nonEmpty(info.Address, addr), user: user, via: "provider", info: info}}
+	}
 	if info.Address == "" {
-		return nil, errors.New("the provider named no address for its rescue system")
+		return nil, left(errors.New("the provider named no address for its rescue system"))
 	}
 	if err := a.waitForSSH(ctx, info.Address, wasUp); err != nil {
-		return nil, err
+		return nil, left(err)
 	}
 	// the provider's rescue system is only the first hop; nothing goes
 	// to it before its host key was checked, where that can be
 	ok, err := a.pinProviderRescue(ctx, m, prov, info, user, keyPath)
 	if err != nil {
-		return nil, err
+		return nil, &leftSystem{error: err}
 	}
 	var p hostProbe
 	if ok {
 		if p, ok = a.probeHost(ctx, user, info.Address, []string{keyPath}, true); !ok {
 			if err := a.otherSystem(info.Address, p.refused); err != nil {
-				return nil, err
+				return nil, left(err)
 			}
 		}
 	}
 	if !ok {
 		manual := shellJoin(a.sshShown(user, info.Address, []string{keyPath}, true, true, nil))
-		return nil, withExit(exitUnreachable, fmt.Errorf("the rescue system of %s did not accept UMP's key; connect by hand (%s) and run: curl -fsSL %s/kexec-into-rescue.sh -o /tmp/kexec-into-rescue.sh && bash /tmp/kexec-into-rescue.sh -u %s", m.Name, manual, imageURL, imageURL))
+		return nil, left(withExit(exitUnreachable, fmt.Errorf("the rescue system of %s did not accept UMP's key; connect by hand (%s) and run: curl -fsSL %s/kexec-into-rescue.sh -o /tmp/kexec-into-rescue.sh && bash /tmp/kexec-into-rescue.sh -u %s", m.Name, manual, imageURL, imageURL)))
 	}
 	if p.freebsd() {
 		// the provider's rescue system is a Linux: this is the server's own
@@ -668,13 +700,13 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 		return &imageEntry{addr: info.Address, user: user, version: p.version, via: "running", info: info}, nil
 	}
 	fmt.Fprintf(a.stderr, "Provider rescue system reached (%s); loading the UMP rescue image from %s.\n", nonEmpty(p.os, "unknown system"), imageURL)
-	word, err := a.enterImage(ctx, user, info.Address, []string{keyPath}, true, imageURL, hostname, keys)
+	word, err := a.enterImage(ctx, user, info.Address, []string{keyPath}, true, imageURL, hostname, keys, false)
 	if err != nil {
-		return nil, err
+		return nil, left(err)
 	}
 	version, err := a.waitForImage(ctx, info.Address, keyPath, word)
 	if err != nil {
-		return nil, err
+		return nil, left(err)
 	}
 	return &imageEntry{addr: info.Address, user: "root", version: version, via: "provider", info: info}, nil
 }
@@ -776,6 +808,9 @@ func (a *app) waitedRescue(ctx context.Context, m provider.Machine, rs provider.
 	if info.Note != "" {
 		fmt.Fprintf(out, "Note: %s\n", info.Note)
 	}
+	// it boots the rescue system when somebody restarts it, and ump does not
+	// see when that is
+	left := func(err error) error { return &leftSystem{error: err} }
 	if !sshReboot || !a.rebootOverSSH(ctx, m, users, keyPath) {
 		fmt.Fprintf(a.stderr, "Power-cycle %s now (or reset it): it boots UMP's rescue system at its next boot.\n", m.Name)
 	}
@@ -787,16 +822,16 @@ func (a *app) waitedRescue(ctx context.Context, m provider.Machine, rs provider.
 	switch {
 	case err == nil:
 	case ctx.Err() != nil:
-		return nil, ctx.Err()
+		return nil, left(ctx.Err())
 	case errors.Is(err, context.DeadlineExceeded):
-		return nil, withExit(exitUnreachable, fmt.Errorf("account %s: %w; a slow machine may need a longer wait (wait: 30m in config.yaml, or UMP_WAIT=30m)", m.Account, err))
+		return nil, left(withExit(exitUnreachable, fmt.Errorf("account %s: %w; a slow machine may need a longer wait (wait: 30m in config.yaml, or UMP_WAIT=30m)", m.Account, err)))
 	default:
-		return nil, fmt.Errorf("account %s: %w", m.Account, err)
+		return nil, left(fmt.Errorf("account %s: %w", m.Account, err))
 	}
 	r := sshRoute{jump: m.Jump}
 	if len(hostKeys) > 0 {
 		if r.knownHosts, err = a.pinHostKeys(addr, hostKeys); err != nil {
-			return nil, err
+			return nil, left(err)
 		}
 	}
 	a.setRoute(addr, r)
@@ -806,7 +841,7 @@ func (a *app) waitedRescue(ctx context.Context, m provider.Machine, rs provider.
 		if m.Jump != "" {
 			through = " (through " + m.Jump + ")"
 		}
-		return nil, withExit(exitUnreachable, fmt.Errorf("the rescue system of %s reported in at %s, but does not let UMP in there as root with UMP's key%s", m.Name, addr, through))
+		return nil, left(withExit(exitUnreachable, fmt.Errorf("the rescue system of %s reported in at %s, but does not let UMP in there as root with UMP's key%s", m.Name, addr, through)))
 	}
 	fmt.Fprintf(a.stderr, "The rescue system of %s is up at %s after %s (ump-rescue %s); its host keys are pinned for this run.\n", m.Name, addr, time.Since(start).Round(time.Second), p.version)
 	return &imageEntry{addr: addr, user: "root", version: p.version, via: "provider", info: info, system: primaryAddress(m)}, nil

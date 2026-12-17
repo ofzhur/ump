@@ -11,8 +11,8 @@ ump is one Go binary; `go.mod` names the Go version (with
 
 ```sh
 make build        # ./ump
-make check        # gofmt, go vet, the tests and the shell checks (bash 4 or later, jq): what CI runs
-make fuzz         # the fuzz targets of the PXE server's parsers and of Talos's machine configuration, FUZZTIME (10s) each
+make check        # gofmt, go vet, the tests and the shell checks (bash 4 or later, jq; dash and busybox for the tests of install/survey.sh): what CI runs
+make fuzz         # the fuzz targets of the parsers of the PXE server, of Talos's machine configuration and of the looks at disks, FUZZTIME (10s) each
 make dist         # the binaries for every platform, into dist/
 make packages     # the deb and rpm packages, into dist/pkg/ (VERSION=v1.2.3 for a tree without its tag)
 make package-test # install, upgrade and remove them in Debian, Ubuntu, Fedora and Rocky containers, the units under systemd

@@ -1,0 +1,48 @@
+word      has-data
+sentence  Alpine 3.22.8, and an array "md127" with ext4, a volume group "data" with 5 volumes and 5 more, at least 1.1 GB used
+look      running, root true, arm64, uefi, up 34
+system    Alpine 3.22.8 (alpine 3.22.8) host rescue root  running true
+disk      nvme0n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100002 serial-udev=s4gena0m100002 nsid=1
+disk      nvme1n1: has-data, nvme 8589934592 "QEMU NVMe Ctrl" serial-nvme=s4gena0m100001 serial-udev=s4gena0m100001 nsid=1
+disk      sda: has-data, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000a1 serial-vpd=v1g0aaaa serial-udev=v1g0aaaa
+disk      sdb: has-data, hdd 4294967296 "HGST-HUS726T4" wwid-naa=5000cca0000000b2 serial-vpd=v1g0bbbb serial-udev=v1g0bbbb
+disk      sdc: has-data, ssd 4294967296 "SSD" wwid-naa=5002538e00000c01 serial-vpd=s3yjnx0k1 serial-udev=s3yjnx0k1
+disk      sdd: has-data, volume 4294967296 "Volume" serial-vpd=12345678
+thing     nvme0n1p128: partition on nvme0n1, data holds "vfat", 314572800 used -1
+            fs=b972-ea3c | start=nvme0n1:2048
+thing     nvme0n1p1: partition on nvme0n1, carrier holds "bytes", 8274296320 used -1
+            - | start=nvme0n1:616448
+thing     nvme1n1p1: partition on nvme1n1, data holds "ext4", 1073741824 used -1
+            fs=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e | start=nvme1n1:2048
+thing     nvme1n1p128: partition on nvme1n1, data holds "vfat", 314572800 used -1
+            fs=b972-a59a | start=nvme1n1:2099200
+thing     nvme1n1p2: partition on nvme1n1, carrier holds "bytes", 7200554496 used -1
+            - | start=nvme1n1:2713600
+thing     sda1: partition on sda, carrier holds "bytes", 4293901824 used -1
+            - | start=sda:2048
+thing     sdb1: partition on sdb, carrier holds "bytes", 4293901824 used -1
+            - | start=sdb:2048
+thing     sdc1: partition on sdc, data holds "btrfs", 2147483648 used -1
+            fs=5122e49c-817b-4abc-83be-fcec67ce9012 | start=sdc:2048
+thing     sdc2: partition on sdc, data holds "ext4", 1073741824 used -1
+            fs=5b1ce699-6b45-4d61-9288-5fbf54d2c2de | start=sdc:4196352
+thing     sdd: whole-disk on sdd, data holds "ext4", 4294967296 used -1
+            fs=e519e550-4053-40e5-838f-ac654a970371 | start=sdd:0
+thing     data/pg: volume on sda1,sdb1, data holds "xfs", 1073741824 used 209993728 at /var/lib/postgresql mounted
+            lv=w0rurb-k39w-dtnl-hx2j-meml-vowm-kvftsd fs=1b3bcdc1-5454-4449-99c6-4debcc871123 | -
+thing     data/backup: volume on sda1, data holds "ext4", 1073741824 used -1
+            lv=jmklre-odbw-ji6c-kkpk-qpna-bnag-fuaglj fs=021425e9-626e-4ee2-9b24-8113f06aac71 | -
+thing     data/vm1: volume on sdb1,sda1, data holds "ext4", 2147483648 used -1
+            lv=cdcjzi-9jeb-r3pq-gjwc-d96o-ztjf-jjdpbl fs=5e33b3f2-c05b-423a-9b97-144a5fc2ab3b | -
+thing     data/vault: volume on sda1, closed holds "crypto_LUKS", 314572800 used -1
+            lv=4c1vrd-xr3l-emcv-v6cr-d7qv-rqp2-7pomei luks=efb08dc6-5317-46c8-94d6-0d086b61214f | -
+thing     data/rawlv: volume on sda1, closed holds "bytes", 104857600 used -1
+            lv=ozc7l5-ueua-uxvq-gvtj-c2o3-avmx-wgnkgt | -
+thing     md127: array on nvme0n1p1,nvme1n1p2, data holds "ext4", 7195262976 used 876212224 at /data mounted
+            fs=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6 | -
+group     md raid1 md127 , 7195262976 free -1, on nvme0n1,nvme1n1, with md127,nvme0n1p1,nvme1n1p2, missing 0
+group     lvm data qym5br-zkic-qqor-1ndy-t524-mmt7-xjssyx, -1 free -1, on sda,sdb, with sda1,sdb1,data/pg,data/backup,data/vm1,data/vault,data/rawlv, missing 0
+note      locked: "data/vault" is encrypted and locked [data/vault]
+note      bytes: "data/rawlv" holds bytes that nothing here knows [data/rawlv]
+note      unlisted: the volumes of LVM could not be listed: there may be more that are not active []
+note      aside: sdd (a volume of the provider) is never chosen by itself, and holds ext4 [sdd]

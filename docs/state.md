@@ -17,8 +17,8 @@ command (at most every 30 seconds, see [how the mirror
 works](#how-the-mirror-works)), pushed after it, file by file with version tags, so the files
 stay editable by hand and a concurrent writer is noticed, never
 overwritten in silence. `state.yaml`, the locks of a server (`ump
-server reinstall` and `rescue`) and the fleet's lock (`ump provision`)
-go through the backend directly.
+server reinstall`, `rescue`, and `disks` in the rescue system) and the
+fleet's lock (`ump provision`) go through the backend directly.
 
 ```console
 $ ump config state setup                        # the wizard: pick a backend, migrate the state there
@@ -185,8 +185,8 @@ you wait for nothing:
 the backend's version tag, retried on conflict, so two people setting
 attributes on different servers at the same moment both get their
 change in. Operations that must not run twice on one machine, `ump
-server reinstall` and `rescue`, take a **lock per server** on the
-backend for their duration; a second ump on the same server is refused
+server reinstall`, `rescue`, and `disks` in the rescue system, take a
+**lock per server** on the backend for their duration; a second ump on the same server is refused
 with who holds the lock and since when, while every other server stays
 free. A provisioning run (`ump provision`, also after a reinstall)
 takes the **fleet's lock**, `fleet`: one run at a time; another waits

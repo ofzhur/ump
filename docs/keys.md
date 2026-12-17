@@ -198,9 +198,9 @@ provider](library.md#keys-at-the-provider)).
 ### Host keys of rescue systems
 
 A rescue system makes new SSH host keys at every boot, so no
-`known_hosts` file knows them. `ump server rescue`, `reinstall` and
-`multiinstall` check them in another way, take one key per system, and
-pin it: every later connection of the run takes that key alone. What is
+`known_hosts` file knows them. `ump server rescue`, `reinstall`,
+`multiinstall` and `disks --rescue` check them in another way, take one
+key per system, and pin it: every later connection of the run takes that key alone. What is
 pinned is in the temporary directory (`TMPDIR`, else `/tmp`) and goes with
 the run. ump tries to write there before it changes anything on the
 server.
@@ -251,6 +251,9 @@ What this does not cover:
   `ssh` that ump starts on your machine, so users of either can read it
   in the list of processes while the script runs. After the first login
   it opens nothing.
+- `ump server disks` without `--rescue`, and of a server that is in the
+  UMP rescue system already, checks no host key: somebody on the way can
+  say that other things are on the disks.
 - `ump ssh --staging`, the `ssh` commands ump prints for later, the
   second rescue system of an installation of FreeBSD, and the first
   login to the new system check no host key (an [unattended

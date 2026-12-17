@@ -1,0 +1,87 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	running
+uid	1000
+arch	aarch64
+firmware	uefi
+boot	a975120d-e4a4-4b59-acd8-4b87097785ee
+uptime	150
+now	1797471842
+machine	vendor=QEMU	product=QEMU\040Virtual\040Machine
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	dm-0	dev=253:0	size=8192	writes=9	slaves=sdb1	virtual=1	dm=data-pg_rmeta_0	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXL0EDyTEVJpSvcMj4SMwNBArxjBBfdyc2	rotational=1
+dev	dm-1	dev=253:1	size=2097152	writes=4096	slaves=sdb1	virtual=1	dm=data-pg_rimage_0	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXzbyrJvBsCXaG3JXfy5uQU69ofRnZmCuP	rotational=1
+dev	dm-2	dev=253:2	size=8192	writes=9	slaves=sda1	virtual=1	dm=data-pg_rmeta_1	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyX88MdaykQeyaj1F5ceQqx9nlr7J3PopJX	rotational=1
+dev	dm-3	dev=253:3	size=2097152	writes=4096	slaves=sda1	virtual=1	dm=data-pg_rimage_1	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXwupfD7S94yWSqHsO23dmxuV5R0NA4aTd	rotational=1
+dev	dm-4	dev=253:4	size=2097152	writes=8192	slaves=dm-0,dm-1,dm-2,dm-3	virtual=1	dm=data-pg	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXw0rUrbk39wdTnlHx2jMemLVowMkvftSD	rotational=1
+dev	dm-5	dev=253:5	size=2097152	writes=0	slaves=sdb1	virtual=1	dm=data-backup	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXjMkLReodBWjI6cKKPKQpnABNAgFUaGLj	rotational=1
+dev	dm-6	dev=253:6	size=614400	writes=0	slaves=sdb1	virtual=1	dm=data-vault	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyX4C1VrDXr3LEMCvv6crD7qVrqP27PoMei	rotational=1
+dev	dm-7	dev=253:7	size=204800	writes=0	slaves=sdb1	virtual=1	dm=data-rawlv	dmuuid=LVM-qym5BrzkiCQQor1NDYt524MmT7xjSSyXoZC7L5uEuauxvqgVTjc2O3avMxwGnKgT	rotational=1
+dev	md0	dev=9:0	size=14053248	writes=13200	slaves=nvme0n1p2,nvme1n1p1	virtual=1	md=raid1	mdmeta=1.2	mdmissing=0	rotational=0
+dev	nvme0n1	dev=259:5	size=16777216	writes=13428	rotational=0	model=QEMU\040NVMe\040Ctrl	nvme=S4GENA0M100001	nsid=1	wwid=nvme.1b36-533447454e41304d313030303031-51454d55204e564d65204374726c-00000001	udev=S4GENA0M100001
+dev	nvme0n1p1	dev=259:6	size=2097152	writes=0	parent=nvme0n1	part=1	start=2048
+dev	nvme0n1p128	dev=259:8	size=614400	writes=0	parent=nvme0n1	part=128	start=2099200
+dev	nvme0n1p2	dev=259:7	size=14063583	writes=0	parent=nvme0n1	part=2	start=2713600
+dev	nvme1n1	dev=259:1	size=16777216	writes=14066531	rotational=0	model=QEMU\040NVMe\040Ctrl	nvme=S4GENA0M100002	nsid=1	wwid=nvme.1b36-533447454e41304d313030303032-51454d55204e564d65204374726c-00000001	udev=S4GENA0M100002
+dev	nvme1n1p1	dev=259:3	size=16160735	writes=0	parent=nvme1n1	part=1	start=616448
+dev	nvme1n1p128	dev=259:4	size=614400	writes=0	parent=nvme1n1	part=128	start=2048
+dev	sda	dev=8:0	size=8388608	writes=4105	rotational=1	vendor=ATA	model=HGST-HUS726T4	driver=virtio_scsi	wwid=naa.5000cca0000000b2	vpd=V1G0BBBB	udev=5000cca0000000b2	udevwwn=0x5000cca0000000b2	udevscsi=V1G0BBBB
+dev	sda1	dev=8:1	size=8386527	writes=4105	parent=sda	part=1	start=2048
+dev	sdb	dev=8:16	size=8388608	writes=4105	rotational=1	vendor=ATA	model=HGST-HUS726T4	driver=virtio_scsi	wwid=naa.5000cca0000000a1	vpd=V1G0AAAA	udev=5000cca0000000a1	udevwwn=0x5000cca0000000a1	udevscsi=V1G0AAAA
+dev	sdb1	dev=8:17	size=8386527	writes=4105	parent=sdb	part=1	start=2048
+dev	sdc	dev=8:32	size=8388608	writes=0	rotational=0	vendor=ATA	model=SSD	driver=virtio_scsi	wwid=naa.5002538e00000c01	vpd=S3YJNX0K1	udev=5002538e00000c01	udevwwn=0x5002538e00000c01	udevscsi=S3YJNX0K1
+dev	sdc1	dev=8:33	size=4194304	writes=0	parent=sdc	part=1	start=2048
+dev	sdc2	dev=8:34	size=2097152	writes=0	parent=sdc	part=2	start=4196352
+dev	sdd	dev=8:48	size=8388608	writes=0	rotational=1	vendor=HC	model=Volume	driver=virtio_scsi	vpd=12345678	udev=12345678	udevscsi=12345678
+0123456789abcdef0123456789abcdef mounts
+mount	9:0	ext4	/	/	/dev/md0	-
+mount	259:6	ext4	/	/boot	/dev/nvme0n1p1	-
+mount	253:4	xfs	/	/var/lib/postgresql	/dev/mapper/data-pg	-
+mount	0:51	btrfs	/photos	/media/photos	/dev/sdc1	-
+mount	259:8	vfat	/	/boot/efi	/dev/nvme0n1p128	-
+used	/dev/md0	/dev/md0	855700
+used	/dev/nvme0n1p1	/dev/nvme0n1p1	92028
+used	/dev/mapper/data-pg	/dev/mapper/data-pg	256728
+used	/dev/sdc1	/dev/sdc1	26528
+used	/dev/nvme0n1p128	/dev/nvme0n1p128	160
+0123456789abcdef0123456789abcdef signatures
+0123456789abcdef0123456789abcdef volumes
+0123456789abcdef0123456789abcdef sets
+0123456789abcdef0123456789abcdef unmounted
+0123456789abcdef0123456789abcdef systems
+system	-	name=Debian\040GNU/Linux	version_id=13	id=debian	host=db-01
+fstab	UUID=5c0ddad0-6ae7-4e2d-bda3-c65f128d32c6	/	ext4	defaults,errors=remount-ro
+fstab	UUID=b6c1f575-040f-4e4a-b7e7-0a5d0d84a54e	/boot	ext4	defaults
+fstab	UUID=B972-A59A	/boot/efi	vfat	umask=0077
+fstab	UUID=1b3bcdc1-5454-4449-99c6-4debcc871123	/var/lib/postgresql	xfs	defaults,nofail,x-systemd.device-timeout=20s
+fstab	UUID=5122e49c-817b-4abc-83be-fcec67ce9012	/media/photos	btrfs	subvol=photos,nofail,x-systemd.device-timeout=20s
+fstab	UUID=5e33b3f2-c05b-423a-9b97-144a5fc2ab3b	/srv/vm1	ext4	defaults,nofail,x-systemd.device-timeout=20s
+0123456789abcdef0123456789abcdef samples
+0123456789abcdef0123456789abcdef folders
+0123456789abcdef0123456789abcdef writes
+writes	dm-0	9
+writes	dm-1	4096
+writes	dm-2	9
+writes	dm-3	4096
+writes	dm-4	8192
+writes	dm-5	0
+writes	dm-6	0
+writes	dm-7	0
+writes	md0	13200
+writes	nvme0n1	13428
+writes	nvme0n1p1	0
+writes	nvme0n1p128	0
+writes	nvme0n1p2	0
+writes	nvme1n1	14066531
+writes	nvme1n1p1	0
+writes	nvme1n1p128	0
+writes	sda	4105
+writes	sda1	4105
+writes	sdb	4105
+writes	sdb1	4105
+writes	sdc	0
+writes	sdc1	0
+writes	sdc2	0
+writes	sdd	0
+0123456789abcdef0123456789abcdef end ok
