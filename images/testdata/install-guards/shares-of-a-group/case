@@ -1,0 +1,9 @@
+# LVM takes a share of a group as a limit: it passes
+disk vda 21474836480
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [".*"], size: rest, filesystem: lvm, vg: vg0}
+	- {type: lvm, vg: vg0, name: root, size: 60%, filesystem: ext4, mountpoint: /}
+	- {type: lvm, vg: vg0, name: data, size: 60%, filesystem: ext4, mountpoint: /data}
+END

@@ -1,0 +1,21 @@
+# a volume group on a mirror, made anew at the same place: the old group is
+# deactivated, what is on the array and the array itself are cleared while
+# it runs, then it is stopped
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk nvme1n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123457 wwid=eui.0025388b01234568
+dev nvme0n1p1 part nvme0n1 fs=vfat
+dev nvme0n1p2 part nvme0n1 fs=ext4
+dev nvme0n1p3 part nvme0n1 fs=linux_raid_member
+dev nvme1n1p1 part nvme1n1 fs=linux_raid_member
+dev md127 raid1 nvme0n1p3,nvme1n1p1 fs=LVM2_member
+dev vg0-root lvm md127 fs=ext4
+arrays='ARRAY /dev/md/0  level=raid1 metadata=1.2 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41 name=web-01:0
+   devices=/dev/nvme1n1p1,/dev/nvme0n1p3'
+groups='  sshkfP-OG3B-ARR2-aUBd-HHkm-uNCQ-LdOOBP|vg0|/dev/md127'
+install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: md, target: [".*"], size: rest, raid: 1, filesystem: lvm, vg: vg0}
+	- {type: lvm, vg: vg0, name: root, size: rest, filesystem: ext4, mountpoint: /}
+END

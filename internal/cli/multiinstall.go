@@ -300,6 +300,16 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 			}
 		}
 	}
+	if !unattended {
+		// once per provider
+		noted := map[string]bool{}
+		for _, p := range plans {
+			if n := believedNote(p.m, p.prov, p.via); n != "" && !noted[n] {
+				noted[n] = true
+				fmt.Fprintln(a.stderr, n)
+			}
+		}
+	}
 	for _, w := range warnings {
 		fmt.Fprintln(a.stderr, w)
 	}

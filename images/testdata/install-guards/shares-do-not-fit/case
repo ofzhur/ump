@@ -1,0 +1,7 @@
+# two halves are a whole disk, and there is no whole disk for partitions
+disk vda 21474836480
+layout <<'END'
+	- {type: slice, target: [first], size: 1M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 50%, filesystem: ext4, mountpoint: /}
+	- {type: slice, target: [first], size: 50%, filesystem: ext4, mountpoint: /srv}
+END

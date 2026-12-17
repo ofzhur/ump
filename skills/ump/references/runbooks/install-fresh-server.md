@@ -56,8 +56,11 @@ the firewall, the playbooks. Read it:
 - the hostname, the address, the groups are right;
 - the users are the profile's.
 
-The server now waits in the rescue system. Exit 2 means a check failed
-(the message names it); nothing was changed beyond the rescue boot.
+The server now waits in the rescue system. Exit 2 means that one of
+ump's own checks failed (the message names it) before the server was
+touched. Exit 1 with `the installer stopped before anything was written
+to the disks` means that the plan does not fit the machine: nothing was
+changed beyond the rescue boot.
 
 ## 5. Ask
 

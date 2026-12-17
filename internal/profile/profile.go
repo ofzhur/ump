@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,8 +124,9 @@ type Layout struct {
 }
 
 // Part is one step of a layout: a slice (a partition on every matching
-// disk), an md array, a logical volume, or a ZFS pool (a partition on
-// every matching disk and one pool over them: FreeBSD's root). Name is
+// disk), an md array, a logical volume, a ZFS pool (a partition on
+// every matching disk and one pool over them: FreeBSD's root), or an
+// image (Talos's own disk image over the whole of one disk). Name is
 // a logical volume's name or a pool's, and Raid the level of an md
 // array, of a logical volume or of a pool.
 type Part struct {
@@ -216,8 +218,9 @@ func ParseUsers(data []byte) (map[string]*User, error) {
 }
 
 // Userdata is what runs in the freshly installed system before its
-// first boot: a script for Ubuntu (type bash), later a declarative
-// configuration for systems that take one (cloud-init, Talos, NixOS).
+// first boot: a script for the systems unpacked from an image and for
+// FreeBSD (type bash), a module for NixOS (type nix). Talos takes none:
+// what it should do is in its machine configuration.
 type Userdata struct {
 	Name        string `yaml:"name,omitempty" json:"name"`
 	Description string `yaml:"description,omitempty" json:"description,omitempty"`
@@ -231,14 +234,16 @@ type Userdata struct {
 var UserdataTypes = []string{"bash", "nix"}
 
 // Family is the kind of system an image name installs: nixos for the
-// nixos-* images, freebsd for the freebsd-* ones, image (unpacked and
-// configured in place) for the rest.
+// nixos-* images, freebsd for the freebsd-* ones, talos for the talos-*
+// ones, image (unpacked and configured in place) for the rest.
 func Family(os string) string {
 	switch {
 	case strings.HasPrefix(os, "nixos"):
 		return "nixos"
 	case strings.HasPrefix(os, "freebsd"):
 		return "freebsd"
+	case strings.HasPrefix(os, "talos"):
+		return "talos"
 	}
 	return "image"
 }
@@ -527,7 +532,8 @@ func Parse(data []byte) (*Profile, error) {
 	if err := dec.Decode(&p); err != nil {
 		return nil, err
 	}
-	if p.Timezone == "" {
+	// (Talos has no time zone, and a profile that names one is refused)
+	if p.Timezone == "" && Family(p.OS) != "talos" {
 		p.Timezone = "UTC"
 	}
 	if p.Firewall.Rules != nil && p.Firewall.Rules.Policy == "" {
@@ -609,7 +615,7 @@ func (p *Part) validateZFS(at string) error {
 		return fmt.Errorf("%s: size %q is not like 1M, 512M, 1G, 20%% or rest", at, p.Size)
 	}
 	if len(p.Target) == 0 {
-		return fmt.Errorf("%s: no target (first, or a regular expression on the disk path)", at)
+		return fmt.Errorf("%s: no target (first, a disk path, or a regular expression on it)", at)
 	}
 	for _, t := range p.Target {
 		if t == "first" {
@@ -664,17 +670,33 @@ func (l *Layout) validateZFSLayout() error {
 	return nil
 }
 
+// article is the article of a file system that is made to be mounted;
+// empty for any other use of a part.
+func article(filesystem string) string {
+	switch filesystem {
+	case "ext4", "xfs":
+		return "an"
+	case "btrfs", "vfat":
+		return "a"
+	}
+	return ""
+}
+
 // Validate checks a layout: types, sizes, file systems, mountpoints, the
 // volume groups, the raid levels, and that the root and the boot
 // partitions are where the boot loader can use them; of a layout with a
 // zfs part (FreeBSD's) also that the pool is the root and stands beside
-// efi, bios and swap slices alone.
+// efi, bios and swap slices alone; and of one with an image part
+// (Talos's) that it is the whole of one disk and the only part.
 func (l *Layout) Validate() error {
 	if l.Name == KeepDataLayout {
 		return fmt.Errorf("layout %s: the name is taken: it is what an installation that kept the data is recorded with (ump server reinstall --keep-data), which applies no layout; give the layout another name", l.Name)
 	}
 	if len(l.Parts) == 0 {
 		return fmt.Errorf("layout %s has no parts", l.Name)
+	}
+	if l.IsImage() {
+		return l.validateImage()
 	}
 	vgs := map[string]bool{}
 	mounts := map[string]bool{}
@@ -719,6 +741,11 @@ func (l *Layout) Validate() error {
 		if p.Filesystem == "efi" && p.Mountpoint == "" {
 			return fmt.Errorf("%s: an efi part needs mountpoint /boot/efi", at)
 		}
+		if a := article(p.Filesystem); a != "" && p.Mountpoint == "" && slices.Contains([]string{"slice", "md", "lvm"}, p.Type) && !l.IsZFS() {
+			// (none is a partition for later; beside a zfs part it has no
+			// place at all)
+			return fmt.Errorf("%s: %s %s part needs a mountpoint", at, a, p.Filesystem)
+		}
 		if p.Filesystem == "lvm" {
 			if p.VG == "" || !vgName.MatchString(p.VG) {
 				return fmt.Errorf("%s: a part with filesystem lvm needs the vg it joins", at)
@@ -728,7 +755,7 @@ func (l *Layout) Validate() error {
 		switch p.Type {
 		case "slice", "md":
 			if len(p.Target) == 0 {
-				return fmt.Errorf("%s: no target (first, or a regular expression on the disk path)", at)
+				return fmt.Errorf("%s: no target (first, a disk path, or a regular expression on it)", at)
 			}
 			for _, t := range p.Target {
 				if t == "first" {
@@ -773,7 +800,7 @@ func (l *Layout) Validate() error {
 				return fmt.Errorf("%s: a logical volume cannot be %s", at, p.Filesystem)
 			}
 		default:
-			return fmt.Errorf("%s: unknown part type %q (slice, md, lvm, zfs)", at, p.Type)
+			return fmt.Errorf("%s: unknown part type %q (slice, md, lvm, zfs, image)", at, p.Type)
 		}
 	}
 	if l.IsZFS() {
@@ -788,7 +815,9 @@ func (l *Layout) Validate() error {
 	return nil
 }
 
-// Validate checks the profile apart from the keys, which Resolve checks.
+// Validate checks the profile apart from the keys, which Resolve checks:
+// by the rules of its system, which are those of every other system but
+// for Talos.
 func (p *Profile) Validate() error {
 	if p.OS == "" || strings.ContainsAny(p.OS, "/ ") {
 		return fmt.Errorf("profile %s: os %q is not an image name", p.Name, p.OS)
@@ -796,10 +825,20 @@ func (p *Profile) Validate() error {
 	if p.Disks.Name == "" && p.Disks.Layout == nil {
 		return fmt.Errorf("profile %s: disks names no layout", p.Name)
 	}
+	if p.Disks.Layout != nil && p.Disks.Layout.Name == "" {
+		p.Disks.Layout.Name = "inline"
+	}
+	if Family(p.OS) == "talos" {
+		return p.validateTalos()
+	}
+	return p.validateInstalled()
+}
+
+// validateInstalled checks a profile for the systems ump partitions the
+// disks for and sets up: those unpacked from an image, NixOS and
+// FreeBSD.
+func (p *Profile) validateInstalled() error {
 	if p.Disks.Layout != nil {
-		if p.Disks.Layout.Name == "" {
-			p.Disks.Layout.Name = "inline"
-		}
 		if err := p.Disks.Layout.Validate(); err != nil {
 			return fmt.Errorf("profile %s: %w", p.Name, err)
 		}
@@ -927,6 +966,9 @@ func (p *Profile) Resolve(layouts map[string]*Layout, firewalls map[string]*Fire
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
+	if Family(p.OS) == "talos" {
+		return p.resolveTalos(layouts)
+	}
 	resolvedUsers, err := p.ResolveUsers(users)
 	if err != nil {
 		return nil, err
@@ -944,19 +986,15 @@ func (p *Profile) Resolve(layouts map[string]*Layout, firewalls map[string]*Fire
 	if admin(resolvedUsers) == "" {
 		return nil, fmt.Errorf("profile %s: no user has sudo and root is not listed; ump could not administer the new system", p.Name)
 	}
-	layout := p.Disks.Layout
-	if layout == nil {
-		l, ok := layouts[p.Disks.Name]
-		if !ok {
-			return nil, fmt.Errorf("profile %s: layout %q is not in layouts.yaml (known: %s; ump config os update fetches the published ones)", p.Name, p.Disks.Name, strings.Join(sortedKeys(layouts), ", "))
-		}
-		if err := l.Validate(); err != nil {
-			return nil, err
-		}
-		layout = l
+	layout, err := p.layout(layouts)
+	if err != nil {
+		return nil, err
 	}
-	// a ZFS layout is FreeBSD's, and FreeBSD takes no other
+	// a ZFS layout is FreeBSD's, and FreeBSD takes no other; an image
+	// layout is Talos's, which resolveTalos handles
 	switch family := Family(p.OS); {
+	case layout.IsImage():
+		return nil, fmt.Errorf("profile %s: layout %s is Talos's own disk image, which only Talos takes; ump partitions the disks for %s by a layout that says how", p.Name, layout.Name, p.OS)
 	case family == "freebsd" && !layout.IsZFS():
 		return nil, fmt.Errorf("profile %s: layout %s has md, LVM or Linux file systems, which %s does not take; its layouts are ZFS ones (zfs, zfs-mirror, zfs-raidz in layouts.yaml)", p.Name, layout.Name, p.OS)
 	case family != "freebsd" && layout.IsZFS():
@@ -1027,6 +1065,22 @@ func (p *Profile) Resolve(layouts map[string]*Layout, firewalls map[string]*Fire
 		spec.Users = append(spec.Users, User{Name: u.Name, Groups: groups, Sudo: u.Sudo, Shell: shell, Keys: keys})
 	}
 	return spec, nil
+}
+
+// layout is the layout of the profile's disks: its inline one, or the
+// entry of layouts it names, checked.
+func (p *Profile) layout(layouts map[string]*Layout) (*Layout, error) {
+	if p.Disks.Layout != nil {
+		return p.Disks.Layout, nil
+	}
+	l, ok := layouts[p.Disks.Name]
+	if !ok {
+		return nil, fmt.Errorf("profile %s: layout %q is not in layouts.yaml (known: %s; ump config os update fetches the published ones)", p.Name, p.Disks.Name, strings.Join(sortedKeys(layouts), ", "))
+	}
+	if err := l.Validate(); err != nil {
+		return nil, err
+	}
+	return l, nil
 }
 
 // JSON renders the specification for the installer.

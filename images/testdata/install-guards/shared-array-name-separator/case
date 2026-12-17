@@ -1,0 +1,16 @@
+# an array on a chosen disk and on one that is left alone, whose name (from
+# the disk: whoever wrote it chose it) has the character between this
+# script's fields
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+dev sda1 part sda fs=linux_raid_member
+dev sdb1 part sdb fs=linux_raid_member
+arrays='ARRAY /dev/md/old|data  level=raid0 metadata=1.2 num-devices=2 UUID=ed2b0877:a5c314ef:c1e57b75:4f4ce8e5
+   devices=/dev/sda1,/dev/sdb1'
+wanted="/dev/nvme0n1 /dev/sda"
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

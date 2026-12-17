@@ -114,15 +114,30 @@ type Installation struct {
 	RescueHostKey ssh.HostKeyCallback
 	// ImageHostKey checks the host key of UMP's rescue system, and
 	// SystemHostKey that of the new system. Both make new keys at their
-	// first boot and nothing reports them before, so without a callback
-	// the first key that answers is taken and pinned for the rest of the
-	// installation (Checkpoint.HostKeys). Where the installer recorded
-	// the new system's host keys (Checkpoint.Recorded), the recorded key
-	// is pinned and SystemHostKey is not asked. A key of a system that
+	// first boot and nothing reports them before. UMP's rescue system
+	// proves its key instead: LoadImage passes a random word to the entry
+	// script over the connection whose host key is pinned, and the system
+	// that shows the word at its first login is the one that was loaded;
+	// its key is pinned for the rest of the installation
+	// (Checkpoint.HostKeys, ImageProved). A system that shows another
+	// word is refused, with ImageHostKey too. One that shows none (an
+	// entry script that passes none on) has the key ImageHostKey accepts,
+	// else the first that answers, with a warning in Progress, or none at
+	// all with RequireProvedImage. The new system's key is pinned from
+	// the installer's record (Checkpoint.Recorded), and SystemHostKey is
+	// not asked then; a record without keys leaves it to SystemHostKey,
+	// else the first key that answers is taken. A key of a system that
 	// should be gone (the running system, the provider's rescue system,
 	// UMP's once the new system is awaited) is refused either way.
 	ImageHostKey  ssh.HostKeyCallback
 	SystemHostKey ssh.HostKeyCallback
+	// RequireProvedImage goes on only with a host key of UMP's rescue
+	// system that is proved, or that ImageHostKey accepted: the first key
+	// that answers is not believed. WaitImage then refuses a rescue
+	// system that shows no word (ErrNoHostKey), and RunInstaller a
+	// checkpoint whose key was pinned without one, before anything of the
+	// specification is sent.
+	RequireProvedImage bool
 
 	// DetachedOnly runs the installer detached from the SSH session only
 	// (RunInstaller): an image of UMP's rescue system without the
@@ -209,8 +224,9 @@ func (w Waits) withDefaults() Waits {
 
 var (
 	// ErrNotCovered is matched by the error of an installation this
-	// version of the library does not cover: FreeBSD (installed in two
-	// steps), keep-data, unattended installations, a provider whose
+	// version of the library does not cover: Talos (which ump does not
+	// install yet) and any layout with an image part, FreeBSD (installed
+	// in two steps), keep-data, unattended installations, a provider whose
 	// stock installation is the only way in, a network boot (PXE), a
 	// rescue system set up with a private key file (Linode's, through
 	// the Lish console), and an image of UMP's rescue system without the
@@ -227,17 +243,20 @@ var (
 	// storage (the entry script, the installer): it must reach the
 	// storage. Nothing was changed there.
 	ErrFetch = errors.New("the server could not fetch from the storage")
-	// ErrRefused is matched when the installer refused the
-	// specification or the machine (its exit status 2): nothing was
-	// changed, the server stays in UMP's rescue system. It is matched too
+	// ErrRefused is matched when the installer stopped before anything
+	// was written to the disks (its exit status 2): it refused the
+	// specification or the machine, or could not fetch the OS image's
+	// manifest or the image; the server stays in UMP's rescue system. An
+	// exit status 2 after it said that it writes, or after a run that
+	// wrote (Checkpoint.Wrote), matches ErrFailed. It is matched too
 	// when the wipe refused the disks before it changed anything (Wipe);
 	// the server stays in the provider's rescue system. Its text names no
 	// program: the error says which one refused.
 	ErrRefused = errors.New("refused on the server")
 	// ErrFailed is matched when a script on the server failed: the entry
 	// script (also when it could not fetch UMP's rescue image), or a step
-	// of the installer (also when it could not fetch the OS image; the
-	// disks may be written; the server stays in UMP's rescue system). The
+	// of the installer after writing had begun (the disks may be
+	// half-written; the server stays in UMP's rescue system). The
 	// error carries the script's last line, where it wrote one. It is
 	// matched too when UMP's rescue system no longer has the installer's
 	// run this checkpoint started (the disks may be written), and when
@@ -255,7 +274,9 @@ var (
 	// RescueHostKey: Start and StartRescue refuse such a provider's way
 	// before anything is armed. It is matched too when a provider that
 	// reports them reported none for an arm: the rescue system is
-	// disarmed again.
+	// disarmed again. And it is matched when UMP's rescue system shows no
+	// word to prove its host key by and RequireProvedImage is set: nothing
+	// of the specification was sent there.
 	ErrNoHostKey = errors.New("no way to check the rescue system's host key")
 	// ErrLookAtServer is matched when a step finds the server where it
 	// cannot go on by itself, and running the step again would repeat a
@@ -305,6 +326,9 @@ func (in *Installation) Check() error {
 	if profile.Family(spec.OS) == "freebsd" || spec.Layout != nil && spec.Layout.IsZFS() {
 		return fmt.Errorf("%w: FreeBSD (%s) installs in two steps, through the UMP FreeBSD rescue system the first step writes to the disks; ump server reinstall does that", ErrNotCovered, spec.OS)
 	}
+	if profile.Family(spec.OS) == "talos" || spec.Layout != nil && spec.Layout.IsImage() {
+		return fmt.Errorf("%w: Talos (%s), which ump does not install yet", ErrNotCovered, spec.OS)
+	}
 	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
 		return fmt.Errorf("%w: keep-data, an installation that keeps the old system's data; ump server reinstall --keep-data does that", ErrNotCovered)
 	}
@@ -322,7 +346,7 @@ func (in *Installation) Check() error {
 			return fmt.Errorf("rescue image: %w", err)
 		}
 	}
-	if in.RescueVersion != "" && !versionName(in.RescueVersion) {
+	if in.RescueVersion != "" && !iinst.VersionName(in.RescueVersion) {
 		return fmt.Errorf("install: rescue image version %q: letters, digits, dots, hyphens and underscores only", in.RescueVersion)
 	}
 	admin := spec.Admin()
@@ -341,16 +365,6 @@ func (in *Installation) Check() error {
 		}
 	}
 	return nil
-}
-
-// versionName says whether s can be a version in a URL path.
-func versionName(s string) bool {
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
-			return false
-		}
-	}
-	return s != "" && s != "." && s != ".."
 }
 
 // checkPrivate checks the server's addresses in its private networks: a
@@ -677,9 +691,11 @@ const (
 
 // lineWriter passes what is written to it on line by line: to out as it
 // comes, each "==> " line to progress, and keeps the last lines that are
-// not progress, for an error. It keeps no more of the output than that:
-// whether a line held the jump's marker (marker), a "==> " line
-// (progressed) or an error of the installer ("install.sh:", installer).
+// not progress, for an error (the installer's "nothing was written to
+// the disks" comes after its reason, and is none). It keeps no more of
+// the output than that: whether a line held the jump's marker (marker), a "==> " line
+// (progressed) or an error of the installer ("install.sh:", installer),
+// and whether one said that the installer writes (writing).
 type lineWriter struct {
 	out      io.Writer
 	progress func(string)
@@ -691,7 +707,7 @@ type lineWriter struct {
 	partial []byte
 	tail    []string
 	// what the lines held
-	marker, progressed, installer bool
+	marker, progressed, installer, writing bool
 }
 
 func (w *lineWriter) Write(p []byte) (int, error) {
@@ -731,6 +747,7 @@ func (w *lineWriter) line(l string) {
 	w.marker = w.marker || strings.Contains(l, iinst.BootMarker)
 	w.progressed = w.progressed || strings.Contains(l, "==> ")
 	w.installer = w.installer || strings.Contains(l, "install.sh:")
+	w.writing = w.writing || iinst.WritingBegins(l)
 	l = clip(l, maxShown)
 	if strings.HasPrefix(l, "==> ") {
 		if w.progress != nil {
@@ -738,7 +755,7 @@ func (w *lineWriter) line(l string) {
 		}
 		return
 	}
-	if strings.TrimSpace(l) == "" {
+	if strings.TrimSpace(l) == "" || iinst.NothingWritten(l) {
 		return
 	}
 	w.tail = append(w.tail, l)
@@ -765,12 +782,21 @@ func (w *lineWriter) entry(status int) iinst.EntryResult {
 	return iinst.EntryOutcome(w.marker, w.progressed, status)
 }
 
-// installerResult is what came of the installer, from its lines and its
-// exit status (internal/install.Installer).
-func (w *lineWriter) installerResult(status int) iinst.InstallerResult {
+// installerResult is what came of the installer, from its lines, its
+// exit status (internal/install.Installer), and whether an earlier run
+// wrote to the disks already.
+func (w *lineWriter) installerResult(status int, wrote bool) iinst.InstallerResult {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return iinst.InstallerOutcome(w.progressed || w.installer, status)
+	return iinst.InstallerOutcome(w.progressed || w.installer, wrote || w.writing, status)
+}
+
+// saidWriting says whether a line so far said that the installer writes
+// to the disks from there on (internal/install.WritingBegins).
+func (w *lineWriter) saidWriting() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writing
 }
 
 // clip cuts s to n bytes at most, at a character's start, and marks the

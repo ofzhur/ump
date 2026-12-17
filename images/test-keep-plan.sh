@@ -309,7 +309,7 @@ guard_whole_disks() {
 	for f in wipe_disks make_layout; do
 		eval "$(fn "$f")"
 		[ "$(type -t "$f")" = function ] || { echo "no $f() in install.sh"; return 1; }
-		keep=1; kd_wrote=0; disks=(/dev/vda /dev/vdb); P_DISK=(/dev/vda); P_INDEX=(1); P_SIZE=(rest); P_FS=(ext4); P_MOUNT=(/); P_LABEL=(""); P_VG=(""); P_MD=(""); P_DEV=(/dev/vda1)
+		keep=1; wrote=0; disks=(/dev/vda /dev/vdb); P_DISK=(/dev/vda); P_INDEX=(1); P_SIZE=(rest); P_FS=(ext4); P_MOUNT=(/); P_LABEL=(""); P_VG=(""); P_MD=(""); P_DEV=(/dev/vda1)
 		M_LEVEL=(); L_VG=(); declare -A VG_PVS=()
 		kill_chrooted() { echo kill_chrooted >> "$CALLS"; }
 		: > "$CALLS"
@@ -328,6 +328,7 @@ guard_whole_disks() {
 guard_write() {
 	local c rc root sub box
 	eval "$(fn format)"
+	eval "$(fn writing_begins)"
 	date() { echo 20260102-030405; }
 	kd_new_uuid() { local n; n=$(($(cat "$box.n" 2>/dev/null || echo 0) + 1)); echo "$n" > "$box.n"; echo "new-uuid-$n"; }
 	mountpoint() { return 1; }
@@ -367,7 +368,7 @@ guard_write() {
 		# (what is in memory of a failed installation is where the installer has it)
 		if [ -d "$CASE/ram" ]; then command cp -R "$CASE/ram" "$box/old"; (cd "$box/old" && sha256sum etc/fstab plan.json > SHA256SUMS); : > "$box/unsaved"; fi
 		if [ -d "$box/top/$KD_MARK" ]; then (cd "$box/top/$KD_MARK" && sha256sum etc/fstab plan.json > SHA256SUMS); fi
-		kd_wrote=0; keep=1; : > "$CALLS"
+		wrote=0; keep=1; : > "$CALLS"
 		set +e; ( set -e; kd_write ) > "$CALLS.out" 2>&1; rc=$?; set -e
 		sed "s|$box|BOX|g" "$CALLS.out"
 		echo "kd_write: status $rc; it ran:"
@@ -383,7 +384,7 @@ guard_write() {
 	# a plan that formats what the root is on beside its row: stopped before the first write
 	CASE="$CASES/btrfs-subvolumes"; make_plan
 	kd_plan="$(jq -c '.format += [{device: .root.device, filesystem: "btrfs", mountpoint: "/home", how: "mkfs", was: "btrfs", uuid: "x", label: ""}]' <<< "$kd_plan")"
-	box="$WORK/write/twice"; KD_DIR="$box"; KD_LOOK="$box/top"; command mkdir -p "$box/top"; kd_wrote=0; : > "$CALLS"
+	box="$WORK/write/twice"; KD_DIR="$box"; KD_LOOK="$box/top"; command mkdir -p "$box/top"; wrote=0; : > "$CALLS"
 	set +e; ( set -e; kd_write ) > "$CALLS.out" 2>&1; rc=$?; set -e
 	echo "=== a plan with the root's own file system among what it formats: $([ "$rc" = 0 ] && echo ran || echo "refused ($(head -n 1 "$CALLS.out"))"); called: $(called)"
 	[ "$rc" != 0 ] && [ ! -s "$CALLS" ] || { echo "  NOT AS IT MUST BE"; return 1; }

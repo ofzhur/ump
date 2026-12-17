@@ -1,0 +1,12 @@
+# a swap file of an earlier attempt whose file system was unmounted under
+# it: it cannot be turned off, and the disk it is on stays busy
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+dev nvme0n1p2 part nvme0n1 fs=swap
+swaps='/dev/nvme0n1p2 /dev/nvme0n1p2
+- /.ump-install-swap'
+install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

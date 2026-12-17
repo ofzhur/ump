@@ -1,0 +1,22 @@
+what ends the run | its status before the first write | and after it
+true | 0 | 0
+exit 0 | 0 | 0
+exit 1 | 2, says so last | 1
+exit 2 | 2, says so last | 1
+exit 5 | 2, says so last | 1
+exit 22 | 2, says so last | 1
+echo "install.sh: unknown argument --bogus" >&2; exit 2 | 2, says so last | 1
+die "no disk matches" | 2, says so last | 1
+(die "no disk matches") | 2, says so last | 1
+(exit 2) | 2, says so last | 1
+(exit 22) | 2, says so last | 1
+(exit 130) | 2, says so last | 1
+x="$(exit 2)" | 2, says so last | 1
+false | cat | 2, says so last | 1
+bash -c 'kill -9 $$' | 2, says so last | 1
+echo "$no_such_variable" | 2, says so last | 1
+no_such_command | 2, says so last | 1
+kill -TERM $$; sleep 5 | 2, says so last | 1
+kill -INT $$; sleep 5 | 2, says so last | 1
+kill -HUP $$; sleep 5 | 2, says so last | 1
+kill -PIPE $$; sleep 5 | 2, says so last | 1

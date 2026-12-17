@@ -1,8 +1,8 @@
 ==> disks (4): /dev/nvme0n1 (476.9G SSD nvme SAMSUNG MZVLB512HBJQ-00000), /dev/nvme1n1 (476.9G SSD nvme SAMSUNG MZVLB512HBJQ-00000), /dev/sda (3.6T HDD sata ST4000NM0035-1V4107), /dev/sdb (3.6T HDD sata ST4000NM0035-1V4107)
 ==>   /dev/nvme0n1: 1: 512K bios, 2: 512M efi at /boot/efi, 3: 8G swap, 4: rest zfs (tank)
 ==>   /dev/nvme1n1: 1: 512K bios, 2: 512M efi at /boot/efi, 3: 8G swap, 4: rest zfs (tank)
-==>   /dev/sda: untouched
-==>   /dev/sdb: untouched
+==>   /dev/sda: erased, not used
+==>   /dev/sdb: erased, not used
 ==>   tank: mirror over /dev/nvme0n1 /dev/nvme1n1, at /
 ==>   made by the installer for FreeBSD in the UMP FreeBSD rescue system, whose boot image goes to /dev/nvme0n1, /dev/nvme1n1 and starts from there
 ==> loader tunables: vm.pmap.pti=0

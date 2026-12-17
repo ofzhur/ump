@@ -1,0 +1,3 @@
+install.sh: layout test, part 5 (lvm): the volume group vg0 has 39416 MB, and the volumes with a size of their own take 43008 MB up to root, with what their raid levels cost
+install.sh: nothing was written to the disks
+(exit status 2)

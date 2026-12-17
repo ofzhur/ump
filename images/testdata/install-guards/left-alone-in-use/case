@@ -1,0 +1,35 @@
+# the installation takes /dev/sda; /dev/sdaa beside it is left alone, with a
+# mounted file system, swap that is on, an open container and a volume group
+# of the same name as the one that goes: none of it is touched. What is
+# mounted from /dev/sda is unmounted, also at a name with a blank and a digit
+# after it (\040 is how the kernel writes the blank)
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdaa 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+dev sda1 part sda fs=ext4
+dev sda2 part sda fs=LVM2_member
+dev sda3 part sda fs=swap
+dev old-root lvm sda2 fs=ext4
+dev forgotten crypt sda2
+dev sdaa1 part sdaa fs=ext4
+dev sdaa2 part sdaa fs=crypto_LUKS
+dev secret crypt sdaa2 fs=ext4
+dev sdaa3 part sdaa fs=LVM2_member
+dev sdaa4 part sdaa fs=swap
+dev data-files lvm sdaa3 fs=ext4
+groups='  sshkfP-OG3B-ARR2-aUBd-HHkm-uNCQ-LdOOBP|old|/dev/sda2
+  PMimh7-r4uk-88Ns-lo6J-MBrY-y1Cy-g2ddMQ|data|/dev/sdaa3'
+mounts='/dev/sda1 /mnt/a
+/dev/mapper/old-root /mnt/old\0401
+/dev/sdaa1 /mnt/c
+/dev/mapper/secret /mnt/d
+/dev/mapper/data-files /mnt/e'
+swaps='/dev/sda3 /dev/sda3
+/dev/sda1 /mnt/a/swapfile
+/dev/sdaa4 /dev/sdaa4
+/dev/sdaa1 /mnt/c/swapfile'
+wanted=/dev/sda; install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

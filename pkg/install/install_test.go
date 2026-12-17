@@ -140,6 +140,10 @@ func TestCheck(t *testing.T) {
 		{"ZFS", func(in *Installation) {
 			in.Spec.Layout = &profile.Layout{Name: "zfs", Parts: []iprof.Part{{Type: "zfs"}}}
 		}, false, "installs in two steps"},
+		{"Talos", func(in *Installation) { in.Spec.OS = "talos-1.14" }, false, "Talos (talos-1.14), which ump does not install yet"},
+		{"an image layout", func(in *Installation) {
+			in.Spec.Layout = &profile.Layout{Name: "inline", Parts: []iprof.Part{{Type: "image"}}}
+		}, false, "which ump does not install yet"},
 		{"keep-data", func(in *Installation) { in.KeepData = true }, false, "keep-data"},
 		{"keep-data layout", func(in *Installation) { in.Spec.Layout = &profile.Layout{Name: "keep-data"} }, false, "keep-data"},
 		{"unattended", func(in *Installation) { in.Unattended = true }, false, "unattended installation"},
@@ -573,7 +577,7 @@ func TestRunInstallerOutcomes(t *testing.T) {
 		want    string
 		started bool
 	}{
-		{"refuse", ErrRefused, "the installer refused the specification or the machine (exit status 2): install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1); nothing was changed, the server stays in UMP's rescue system", false},
+		{"refuse", ErrRefused, "the installer stopped before anything was written to the disks (exit status 2): install.sh: no disk matches the layout lvm-raid1 (it needs 2, the machine has 1); the server stays in UMP's rescue system", false},
 		{"missing", ErrFetch, "203.0.113.10 could not fetch the installer from https://ump.example.net/dl/install/install.sh (exit status 22); the server must reach the storage", false},
 		{"fail", ErrFailed, "the installation on web-01 failed (exit status 1): install.sh: mkfs.ext4 /dev/vg0/root failed; the server stays in UMP's rescue system", true},
 		{"fail4", ErrFailed, "the installation on web-01 failed (exit status 4); the server stays in UMP's rescue system", true},
@@ -587,7 +591,7 @@ func TestRunInstallerOutcomes(t *testing.T) {
 			if !errors.Is(err, c.is) || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v\nwant %q", err, c.want)
 			}
-			if cp.Step != StepRunInstaller || cp.Started != c.started || s.last().Started != c.started {
+			if cp.Step != StepRunInstaller || cp.Started != c.started || s.last().Started != c.started || cp.Wrote != c.started || s.last().Wrote != c.started || cp.MayHaveWritten() != c.started {
 				t.Errorf("checkpoint: %+v", cp)
 			}
 			// resumed while an installer still runs there: refused

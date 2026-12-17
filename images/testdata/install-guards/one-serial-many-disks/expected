@@ -1,0 +1,15 @@
+==> disks (14): /dev/nvme0n1 (894G SSD nvme), /dev/nvme0n2 (894G SSD nvme), /dev/sda (1T SSD sas), /dev/sdb (1T SSD sas), /dev/vda (20G SSD), /dev/vdb (20G SSD), /dev/vdc (20G SSD), /dev/vdd (20G SSD), /dev/vde (20G SSD), /dev/vdf (20G SSD), /dev/vdg (20G SSD), /dev/vdh (20G SSD), /dev/vdi (20G SSD), /dev/vdj (40G SSD)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest ext4 at /
+==>   /dev/nvme0n2: erased, not used
+==>   /dev/sda: erased, not used
+==>   /dev/sdb: erased, not used
+==>   /dev/vda: erased, not used
+==>   /dev/vdb: erased, not used
+==>   /dev/vdc: erased, not used
+==>   /dev/vdd: erased, not used
+==>   /dev/vde: erased, not used
+==>   /dev/vdf: erased, not used
+==>   /dev/vdg: erased, not used
+==>   /dev/vdh: erased, not used
+==>   /dev/vdi: erased, not used
+==>   /dev/vdj: erased, not used

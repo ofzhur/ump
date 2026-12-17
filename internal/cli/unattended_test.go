@@ -41,6 +41,7 @@ type rescueMachine struct {
 	boots   bool
 	exit    int
 	reason  string
+	said    string // what the installer printed after its first line
 	disks   []pxe.GuardDisk
 }
 
@@ -248,7 +249,7 @@ func (f *fakeRescue) install(name string, m *rescueMachine) error {
 	f.mu.Lock()
 	f.specs[name] = spec
 	f.mu.Unlock()
-	out := "==> machine: amd64, UEFI firmware, 8 CPUs, 65536 MB RAM\n"
+	out := "==> machine: amd64, UEFI firmware, 8 CPUs, 65536 MB RAM\n" + m.said
 	if m.exit == 0 {
 		out += "==> installed: ubuntu-26.04 2026.10.12 as " + name + "; reboot to start it\n"
 	}
@@ -432,7 +433,7 @@ func TestUnattendedFailed(t *testing.T) {
 	machines["web-07"].exit, machines["web-07"].reason = 2, "/dev/sda is not blank (gpt), and the arm takes blank disks only"
 	f := startFakeRescue(t, e, machines)
 	_, errOut, code := e.run("", false, "server", "reinstall", "pxe/web-07", "--unattended", "--yes", "--no-provision")
-	if code != 1 || !strings.Contains(errOut, "ump: the installation of web-07 was refused (exit status 2: /dev/sda is not blank (gpt), and the arm takes blank disks only); nothing was written, nothing is recorded, and the machine stays in UMP's rescue system (ump pxe status --log web-07 has its log)\n") {
+	if code != 1 || !strings.Contains(errOut, "ump: the installation of web-07 stopped before anything was written to its disks (exit status 2: /dev/sda is not blank (gpt), and the arm takes blank disks only); nothing is recorded, and the machine stays in UMP's rescue system (ump pxe status --log web-07 has its log)\n") {
 		t.Fatalf("code %d\n%s", code, errOut)
 	}
 	if st := e.readState(); strings.Contains(st, "installed:") || strings.Contains(st, "10.0.0.") {
@@ -444,10 +445,22 @@ func TestUnattendedFailed(t *testing.T) {
 	if out, _, _ := e.run("", false, "server", "list", "-o", "json"); !strings.Contains(out, `"status": "failed"`) {
 		t.Errorf("list:\n%s", out)
 	}
+	// exit status 2 is not believed where the log says that the installer
+	// wrote (an older one, in a storage of one's own), nor where the log is
+	// longer than the report takes and came without its beginning
+	for _, said := range []string{"==> wiping the disks\ntar: Error is not recoverable: exiting now\n", strings.Repeat("copying path '/nix/store/x' from 'https://cache.example.net'\n", 2000)} {
+		f.mu.Lock()
+		f.machines["web-07"].reason, f.machines["web-07"].said = "", said
+		f.mu.Unlock()
+		_, errOut, code := e.run("", false, "server", "reinstall", "pxe/web-07", "--unattended", "--yes", "--no-provision")
+		if code != 1 || !strings.Contains(errOut, "ump: the installation of web-07 failed (exit status 2); nothing is recorded, and the machine stays in UMP's rescue system (ump pxe status --log web-07 has its log)\n") {
+			t.Errorf("status 2 after %.30q: code %d\n%s", said, code, errOut)
+		}
+	}
 	// the next one takes its place, and installs
 	failed := outcomeOf(t, "web-07").Arm
 	f.mu.Lock()
-	f.machines["web-07"].exit, f.machines["web-07"].reason = 0, ""
+	f.machines["web-07"].exit, f.machines["web-07"].said = 0, ""
 	f.mu.Unlock()
 	if _, errOut, code := e.run("", false, "server", "reinstall", "pxe/web-07", "--unattended", "--yes", "--no-provision"); code != 0 {
 		t.Fatalf("again: code %d\n%s", code, errOut)

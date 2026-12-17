@@ -1,0 +1,11 @@
+# the specification names a disk twice, by two of its names
+disk sda 4000787030016 tran=sata serial=ZC1A2B31
+lsblk_path="$(declare -f lsblk)"; eval "kernel_$lsblk_path"
+lsblk() { kernel_lsblk "${@/#"/dev/disk/by-id/ata-ST4000NM0035_ZC1A2B31"//dev/sda}"; }
+is_block() { return 0; }
+wanted="/dev/sda /dev/disk/by-id/ata-ST4000NM0035_ZC1A2B31"
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

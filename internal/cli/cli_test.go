@@ -28,6 +28,7 @@ import (
 	"github.com/ofzhur/ump/internal/backend"
 	"github.com/ofzhur/ump/internal/cache"
 	"github.com/ofzhur/ump/internal/config"
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/profile"
 	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/state"
@@ -151,6 +152,16 @@ func (f *fakeProvider) InstallStock(ctx context.Context, m provider.Machine, key
 // system.
 var fakeRescueFails bool
 
+// fakeRescueKeys are the host keys the fake providers report when they
+// enable their rescue system, and fakeReportsKeys says that they report
+// them as a rule (hostkey_test.go).
+var (
+	fakeRescueKeys  []provider.HostKeyFingerprint
+	fakeReportsKeys bool
+)
+
+func (f *fakeProvider) ReportsRescueHostKeys(m provider.Machine) bool { return fakeReportsKeys }
+
 func (f *fakeProvider) EnableRescue(ctx context.Context, m provider.Machine, opts provider.RescueOptions) (*provider.RescueInfo, error) {
 	if fakeRescueFails {
 		return nil, &provider.APIError{Provider: "fake", Message: "no rescue system today"}
@@ -161,7 +172,7 @@ func (f *fakeProvider) EnableRescue(ctx context.Context, m provider.Machine, opt
 		fakePower.keys = append(fakePower.keys, k.Name+" "+k.Fingerprint)
 	}
 	fakePower.actions = append(fakePower.actions, "rescue")
-	return &provider.RescueInfo{Address: m.IPv4, User: "root", Password: "r3scue"}, nil
+	return &provider.RescueInfo{Address: m.IPv4, User: "root", Password: "r3scue", HostKeyFingerprints: fakeRescueKeys}, nil
 }
 
 func (f *fakeProvider) DisableRescue(ctx context.Context, m provider.Machine) error {
@@ -375,12 +386,14 @@ type testEnv struct {
 	kexeced       bool
 	versionPolls  int
 	// the installer: installs records its command lines; installExit
-	// makes it fail, installNoScript makes the fetch fail; reboots counts
+	// makes it fail, after it printed installSaid, installNoScript makes
+	// the fetch fail; reboots counts
 	// the reboots asked over SSH; booted: the installed system answers
 	// (bootFails: nothing with UMP's key answers after the reboot)
 	installs        []string
 	installHook     func()
 	installExit     int
+	installSaid     string
 	installNoScript bool
 	// the installer with --keep-data (keepdata_test.go): keepCase is the
 	// machine of images/testdata/keep-data it plans for (lvm when empty),
@@ -427,6 +440,10 @@ type testEnv struct {
 	// answers; onRemote, when set, answers a run first, where ok is true
 	disks    fakeDisks
 	onRemote func(argv []string, stdin string) (stdout, stderr string, code int, ok bool)
+
+	// hk plays the host keys and the word of the rescue systems
+	// (hostkey_test.go)
+	hk fakeHostKeys
 
 	// repo is the infrastructure repository ump provisions from: a
 	// directory with ansible.cfg, inventory/ and playbooks/00-base.yml.
@@ -493,6 +510,7 @@ func (h *hookReader) Read(p []byte) (int, error) {
 type fakeMachine struct {
 	kexeced, installed, booted bool
 	versionPolls               int
+	word                       string
 	fb                         freebsdMachine
 }
 
@@ -708,12 +726,16 @@ func (e *testEnv) run(stdin string, tty bool, args ...string) (stdout, stderr st
 					e.machines[addr] = m
 				}
 				exit := e.installExit
-				e.kexeced, e.installed, e.booted, e.versionPolls, e.fb.freebsdMachine = m.kexeced, m.installed, m.booted, m.versionPolls, m.fb
+				e.kexeced, e.installed, e.booted, e.versionPolls, e.hk.word, e.fb.freebsdMachine = m.kexeced, m.installed, m.booted, m.versionPolls, m.word, m.fb
 				e.installExit = e.installExitAt[addr]
 				defer func() {
-					m.kexeced, m.installed, m.booted, m.versionPolls, m.fb = e.kexeced, e.installed, e.booted, e.versionPolls, e.fb.freebsdMachine
+					m.kexeced, m.installed, m.booted, m.versionPolls, m.word, m.fb = e.kexeced, e.installed, e.booted, e.versionPolls, e.hk.word, e.fb.freebsdMachine
 					e.installExit = exit
 				}()
+			}
+			if refused := e.checkHostKey(argv); refused != "" {
+				io.WriteString(stderr, refused)
+				return 255, nil
 			}
 			out, errOut, code := e.remote(argv)
 			io.WriteString(stdout, out)
@@ -724,6 +746,7 @@ func (e *testEnv) run(stdin string, tty bool, args ...string) (stdout, stderr st
 	e.kexeced, e.versionPolls = false, 0
 	e.installed, e.booted, e.reboots, e.haltedAt = false, false, 0, 0
 	e.fb.freebsdMachine = freebsdMachine{}
+	e.hk.reset()
 	if e.machines != nil {
 		e.machines = map[string]*fakeMachine{}
 	}
@@ -734,6 +757,7 @@ func (e *testEnv) run(stdin string, tty bool, args ...string) (stdout, stderr st
 		a.isTTY = func() bool { return true }
 	}
 	code = a.run(ctx, append([]string{"--config", e.cfgPath}, args...))
+	e.noWords(out.String() + errb.String())
 	return out.String(), errb.String(), code
 }
 
@@ -945,7 +969,21 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 			return "0\n-\nDebian GNU/Linux 13 (trixie)\n", "", 0
 		}
 		return "", "root@203.0.113.10: Permission denied (publickey,password).\n", 255
+	case cmd == "true":
+		// the first login to the provider's rescue system
+		if !inProviderRescue || e.rescueNoKey {
+			return "", "root@203.0.113.10: Permission denied (publickey,password).\n", 255
+		}
+		return "", "", 0
 	case strings.Contains(cmd, "/kexec-into-rescue.sh"):
+		e.hk.word = ""
+		if m := wordArg.FindStringSubmatch(cmd); m != nil {
+			e.hk.word = m[1]
+		}
+		printed := ""
+		if e.hk.prints {
+			printed = "==> cmdline: ump.nonce=" + e.hk.word + " panic=30\n"
+		}
 		if e.entryNoScript {
 			return "", "curl: (22) The requested URL returned error: 403\n", 22
 		}
@@ -962,7 +1000,7 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 			return "==> downloading the rescue image for amd64\n", "Connection reset by peer\n", 255
 		}
 		e.kexeced = true
-		return "==> downloading the rescue image for amd64\n==> booting into the UMP rescue system; reconnect as root@203.0.113.10\n", "Connection reset by peer\n", 255
+		return printed + "==> downloading the rescue image for amd64\n==> booting into the UMP rescue system; reconnect as root@203.0.113.10\n", "Connection reset by peer\n", 255
 	case strings.Contains(cmd, "systemctl halt || shutdown -H now"):
 		user, _, _ := strings.Cut(argv[slices.Index(argv, "--")-1], "@")
 		e.halts = append(e.halts, user+": "+cmd)
@@ -990,7 +1028,7 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 			return "", "curl: (22) The requested URL returned error: 404\n", 22
 		}
 		if e.installExit == 2 {
-			return "", "install.sh: layout lvm-striped, part 4 (slice): no disk matches [\"nvme.*\"] (disks: /dev/sda)\n", 2
+			return e.installSaid, "install.sh: layout lvm-striped, part 4 (slice): no disk matches [\"nvme.*\"] (disks: /dev/sda)\ninstall.sh: nothing was written to the disks\n", 2
 		}
 		if e.installExit != 0 {
 			return "==> machine: amd64, BIOS firmware, 2 CPUs, 937 MB RAM\n", "install.sh: no disk found\n", e.installExit
@@ -1014,24 +1052,23 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 			return "Ubuntu 26.04.1 LTS\n/dev/mapper/vg0-root\nos=ubuntu-26.04 hostname=web-01 \n", "", 0
 		}
 		return "", "root@203.0.113.10: Permission denied (publickey).\n", 255
-	case cmd == "cat /etc/ump-rescue-version":
-		if e.kexeced || e.inImage {
-			e.versionPolls++
-			if e.versionPolls > e.versionAfter {
-				return "2026.10.12\n", "", 0
-			}
-		}
-		return "", "cat: /etc/ump-rescue-version: No such file or directory\n", 1
+	case cmd == inst.VersionCommand:
+		return e.showVersion()
 	}
 	return "", "unexpected command: " + cmd + "\n", 127
 }
 
-// entryCommands returns the entry script runs among the remote calls.
+// entryCommands returns the entry script runs among the remote calls,
+// without the word each of them passes on, which is new every time.
 func (e *testEnv) entryCommands() []string {
+	e.t.Helper()
 	var out []string
 	for _, argv := range e.remoteCalls {
 		if cmd := argv[len(argv)-1]; strings.Contains(cmd, "/kexec-into-rescue.sh") {
-			out = append(out, cmd)
+			if !hasWord(cmd) {
+				e.t.Errorf("an entry script without a word: %s", cmd)
+			}
+			out = append(out, wordArg.ReplaceAllString(cmd, ""))
 		}
 	}
 	return out
@@ -2355,7 +2392,7 @@ func TestRescueCommands(t *testing.T) {
 	if len(entries) != 1 || !strings.HasPrefix(entries[0], wantEntry) || !strings.HasSuffix(entries[0], "' -K 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFMuCiD2rTA/oSMVg0nhlB+wcM4K0BBRvt44SxPJz6W2 ops@example'") {
 		t.Errorf("entry script runs: %q", entries)
 	}
-	if argv := e.remoteCalls[len(e.remoteCalls)-2]; !strings.Contains(strings.Join(argv, " "), "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -i "+umpKey+" -o IdentitiesOnly=yes -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR root@203.0.113.10") {
+	if argv := e.remoteCalls[len(e.remoteCalls)-2]; !strings.Contains(strings.Join(argv, " "), "-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -i "+umpKey+" -o IdentitiesOnly=yes -o UserKnownHostsFile=") || !strings.Contains(strings.Join(argv, " "), " -o GlobalKnownHostsFile=/dev/null -o ControlPath=none -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256 -o LogLevel=ERROR root@203.0.113.10") {
 		t.Errorf("entry ssh argv: %v", argv)
 	}
 
@@ -2604,7 +2641,7 @@ func TestRescueDirectAndRunning(t *testing.T) {
 		t.Errorf("version checks: %d", e.versionPolls)
 	}
 	last := strings.Join(e.remoteCalls[len(e.remoteCalls)-1], " ")
-	if !strings.Contains(last, "-i "+umpKey+" -o IdentitiesOnly=yes") || !strings.HasSuffix(last, "root@203.0.113.10 -- cat /etc/ump-rescue-version") {
+	if !strings.Contains(last, "-i "+umpKey+" -o IdentitiesOnly=yes") || !strings.HasSuffix(last, "root@203.0.113.10 -- "+inst.VersionCommand) {
 		t.Errorf("version check argv: %v", e.remoteCalls[len(e.remoteCalls)-1])
 	}
 	if len(e.sshCalls) != 1 || !e.sshInteractive[0] || e.sshCalls[0][len(e.sshCalls[0])-1] != "root@203.0.113.10" {
@@ -2637,8 +2674,8 @@ func TestRescueDirectAndRunning(t *testing.T) {
 	if code != 0 || !strings.Contains(errOut, "Checking root access to 203.0.113.10 over SSH ... web-01 already runs the UMP rescue system 2026.10.12.\n") || !strings.HasPrefix(out, "Connect: ssh ") {
 		t.Errorf("already running: code %d, stderr %q\n%s", code, errOut, out)
 	}
-	if len(e.remoteCalls) != 1 || len(fakePower.actions) != 0 || len(e.entryCommands()) != 0 {
-		t.Errorf("already running must only probe: calls %d, actions %v", len(e.remoteCalls), fakePower.actions)
+	if len(e.remoteCalls) != 2 || len(fakePower.actions) != 0 || len(e.entryCommands()) != 0 {
+		t.Errorf("already running must only probe, and take the host key: calls %d, actions %v", len(e.remoteCalls), fakePower.actions)
 	}
 	out, _, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one", "-o", "yaml")
 	if code != 0 || !strings.Contains(out, "via: running") {
@@ -2729,8 +2766,8 @@ func TestRescueWaysAndFailures(t *testing.T) {
 	if code != 0 || strings.Contains(errOut, "Checking root access") || strings.Join(fakePower.actions, ",") != "rescue,reboot:hard" || len(e.entryCommands()) != 1 {
 		t.Errorf("--via provider: code %d, %q, actions %v", code, errOut, fakePower.actions)
 	}
-	if cmd := e.remoteCalls[0][len(e.remoteCalls[0])-1]; !strings.HasPrefix(cmd, "id -u;") || !strings.Contains(strings.Join(e.remoteCalls[0], " "), "IdentitiesOnly=yes") {
-		t.Errorf("the first remote run must probe the provider's rescue system with UMP's key: %v", e.remoteCalls[0])
+	if cmd := e.remoteCalls[0][len(e.remoteCalls[0])-1]; cmd != "true" || !strings.Contains(strings.Join(e.remoteCalls[0], " "), "IdentitiesOnly=yes") {
+		t.Errorf("the first remote run must log in to the provider's rescue system with UMP's key: %v", e.remoteCalls[0])
 	}
 	e.directRoot = false
 
@@ -3000,9 +3037,18 @@ func TestInstallServer(t *testing.T) {
 	resetFakePower()
 	e.installExit = 2
 	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
-	if code != 1 || !strings.Contains(errOut, "no disk matches") || !strings.Contains(errOut, "ump: the installer refused the specification or the machine (exit status 2, see above); nothing was changed, web-01 stays in the UMP rescue system") {
+	if code != 1 || !strings.Contains(errOut, "no disk matches") || !strings.HasSuffix(errOut, "ump: the installer stopped before anything was written to the disks of web-01 (exit status 2, see above); the server stays in the UMP rescue system (ump ssh web-01 --staging)\n") {
 		t.Errorf("refused specification: code %d, %q", code, errOut)
 	}
+	// an older installer in a storage of one's own ends with 2 after the
+	// wipe too, where a command did: a failure
+	resetFakePower()
+	e.installSaid = "==> releasing the disks\n==> wiping the disks\n==> unpacking the image\n"
+	_, errOut, code = e.run("", false, "server", "reinstall", "web-01", "--yes", "--account", "one")
+	if code != 1 || !strings.HasSuffix(errOut, "ump: the installation on web-01 failed (exit status 2, see above); the server stays in the UMP rescue system (ump ssh web-01 --staging)\n") || strings.Contains(errOut, "before anything was written") {
+		t.Errorf("status 2 after the wipe: code %d, %q", code, errOut)
+	}
+	e.installSaid = ""
 	// another status after the installer's own lines is a failed step too;
 	// a connection that ends during the installation says where to look
 	resetFakePower()
@@ -3349,7 +3395,7 @@ func TestConfigDiskLayout(t *testing.T) {
 	e.editorHook = func(path string) error {
 		return os.WriteFile(path, []byte("layouts:\n  bad:\n    parts:\n      - {type: slice, target: [first], size: rest, filesystem: ext4}\n"), 0o600)
 	}
-	if _, errOut, code := e.run("", true, "config", "dl", "edit"); code != 1 || !strings.Contains(errOut, "the file is kept, but it is not valid") || !strings.Contains(errOut, "no part is mounted at /") {
+	if _, errOut, code := e.run("", true, "config", "dl", "edit"); code != 1 || !strings.Contains(errOut, "the file is kept, but it is not valid: layout bad, part 1 (slice): an ext4 part needs a mountpoint\n") {
 		t.Errorf("broken edit: code %d, %q", code, errOut)
 	}
 	if out, _, code := e.run("", false, "config", "dl", "list"); code != 0 || !strings.Contains(out, "bad") || !strings.Contains(out, "invalid") {

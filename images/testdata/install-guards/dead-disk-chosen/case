@@ -1,0 +1,9 @@
+# every disk is taken, and one of them is dead: refused by its name, before
+# the others are wiped
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk sda dead tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

@@ -1,0 +1,7 @@
+==> disks (2): /dev/vda (20G SSD), /dev/vdb (20G SSD)
+==>   /dev/vda: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: 2G md0 member
+==>   /dev/vdb: 1: 2G md0 member
+==>   md0: raid 1 over /dev/vda /dev/vdb , ext4 at /
+install.sh: layout test, part 3 (md): the root gets 2048 MB at most, and debian-13 needs 2200 MB: twice its 1100 MB unpacked
+install.sh: nothing was written to the disks
+(exit status 2)

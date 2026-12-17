@@ -1,0 +1,3 @@
+install.sh: /dev/sda cannot be read: it is dead, or the machine lost it. Name the disks to install on without it (--disks)
+install.sh: nothing was written to the disks
+(exit status 2)

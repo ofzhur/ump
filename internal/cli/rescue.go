@@ -60,10 +60,11 @@ has no ZFS: a FreeBSD server's pool cannot be imported there.
 
 --no-reboot only arms the provider's rescue system for the next boot;
 --no-wait returns right after the reset; both stop at the provider's
-rescue system. Rescue systems have a fresh host key every boot, so the
-connections skip host key checks; providers that report the host key
-fingerprints have them printed. Asks for confirmation on a terminal;
-without one, --yes is required.
+rescue system. Rescue systems have a fresh host key every boot: ump
+pins it at the first login for the run, checked by the fingerprints the
+provider reports (Hetzner Robot) and, for the UMP rescue system, by a
+word it was loaded with. Asks for confirmation on a terminal; without
+one, --yes is required.
 
 Where the provider has no rescue system for ump (DigitalOcean, Linode,
 Vultr, servers added by hand), a failed jump leaves only the provider's
@@ -339,6 +340,16 @@ func (a *app) providerRescueOnly(cmd *cobra.Command, m provider.Machine, prov pr
 	if o.noReboot {
 		question = fmt.Sprintf("Arm the rescue system for the next boot of %s?", describeRef(m))
 	}
+	if !o.noReboot && !o.noWait && format == "" {
+		// ump connects there itself
+		a.noteBelieved(m, prov, o.via)
+		if reportsHostKeys(m, prov) {
+			// with a first login before that (pinProviderRescue)
+			if err := a.needTempDir(m); err != nil {
+				return err
+			}
+		}
+	}
 	if err := a.confirm(cmd, o.yes, question); err != nil {
 		return err
 	}
@@ -366,6 +377,18 @@ func (a *app) providerRescueOnly(cmd *cobra.Command, m provider.Machine, prov pr
 	}
 	if err := a.waitForSSH(ctx, info.Address, wasUp); err != nil {
 		return err
+	}
+	if len(info.HostKeyFingerprints) > 0 || reportsHostKeys(m, prov) {
+		// a login to check the host key, and no other where it saw none;
+		// where the provider never reports one, the one connection to come
+		// believes it
+		reached, err := a.pinProviderRescue(ctx, m, prov, info, user, keyPath)
+		if err != nil {
+			return err
+		}
+		if !reached {
+			return withExit(exitUnreachable, fmt.Errorf("the rescue system of %s ended the first login before it showed a host key: nothing was sent to it, run this again", m.Name))
+		}
 	}
 	return a.connectRescue(cmd, m, user, info.Address, keyPath, keyPaths, command, o, format, "rescue system", nil, info)
 }

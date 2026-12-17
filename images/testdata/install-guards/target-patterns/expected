@@ -1,0 +1,5 @@
+==> disks (4): /dev/nvme0n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000), /dev/sda (3T HDD sata ST4000NM0035-1V4107), /dev/sdaa (3T HDD sata ST4000NM0035-1V4107), /dev/sdb (3T HDD sata ST4000NM0035-1V4107)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest ext4 at /, 4: 3G swap
+==>   /dev/sda: 1: 1G swap, 2: 2G swap
+==>   /dev/sdaa: 1: 2G swap
+==>   /dev/sdb: 1: 2G swap, 2: 3G swap

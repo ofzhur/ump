@@ -7,7 +7,10 @@ downloads **this** image and `kexec`s into it, so that the inspection and
 installation steps run in the same environment everywhere: a Debian
 system with a generic kernel, the firmware of server NICs and storage
 controllers, and the tools the installer calls, running entirely from
-RAM with no disk mounted. The same image serves the `kexec` entry method
+RAM with no disk mounted. It activates no LVM volume group by itself
+(`auto_activation_volume_list = []` in `/etc/lvm/lvmlocal.conf`), since
+an active group can write to its disks: `vgchange -ay` does, where the
+volumes are wanted. The same image serves the `kexec` entry method
 on clouds without a rescue system, and machines booted over the
 network ([PXE serving](../../docs/pxe.md)); later virtual media.
 
@@ -117,6 +120,7 @@ image alone) and serve this below it:
 | `rescue/<arch>/kexec-tools-<version>.tar.xz` | its source (GPL-2.0), published with it; nothing fetches it |
 | `rescue/freebsd-<release>/<arch>/manifest.json`, `disk.img.zst` | the [FreeBSD rescue image](../freebsd/README.md) of a release (`15.1`, `14.5`): a disk image, and the manifest with its SHA-256, its size, the memory it needs, and where the source of its FreeBSD is (`src.txz`, below) |
 | `install/install.sh` | [the installer](../../install/README.md); ump has the rescue system fetch and run it |
+| `install/capabilities.json` | [what that installer can do](../../install/README.md#what-an-installer-can-do), for programs; uploaded after it (optional: without it the installer counts as an older one) |
 | `profiles/ubuntu-26.04.yaml`, `profiles/debian-13.yaml`, ... (one per published profile), `profiles/layouts.yaml`, `profiles/firewalls.yaml`, `profiles/networks.yaml`, `profiles/users.yaml`, `profiles/userdata.yaml` | the published [profiles](../../docs/profiles.md), [layouts](../../docs/disk-layouts.md), [firewalls](../../docs/firewalls.md), [private networks](../../docs/networks.md), [users](../../docs/users.md) and [userdata](../../docs/userdata.md); a copy in `~/.config/ump/profiles/` wins |
 | `profiles/index.json` | [the index](../../docs/profiles.md#the-index-on-the-storage) of the published profiles (OS, family, architectures, description) and of the named files, uploaded after them; for programs that use ump's library (optional: without it they take the list built into ump, which ump itself always takes) |
 | `os/index.json` | `{"images": ["ubuntu-22.04", ...]}`: the images the storage has, which the profile wizard offers (optional; the known names are tried without it) |
@@ -196,6 +200,7 @@ before networkd and sshd and reads the kernel command line:
 | `ump.ip6=2001:db8::2/64,fe80::1` | IPv6 address with prefix, and the gateway |
 | `ump.dns=10.0.0.53,10.0.0.54` | resolvers; without it 1.1.1.1 and 8.8.8.8, also for DHCP interfaces (the lease's resolvers are ignored); `dhcp` for the lease's alone |
 | `ump.boot-mac=aa:bb:cc:dd:ee:ff` | DHCP on that interface alone, the one a network boot came from, with the MAC as the client identifier (as iPXE sends it); the other Ethernet interfaces come up without addresses and are not waited for |
+| `ump.nonce=WORD` | 32 hex digits that ump passes with `-c` for each run of the entry script and reads back from `/proc/cmdline` at its first login: the system that shows them is the one that was loaded, so ump can [take its host key](../../docs/keys.md#host-keys-of-rescue-systems). The image itself does nothing with it |
 | `ump.time=1793613600` | the clock, in seconds since 1970, when it is more than 5 minutes off: a new board's clock is often years behind, and TLS fails then |
 
 Without `ump.ip`, `ump.ip6` and `ump.boot-mac`, every Ethernet interface
@@ -266,7 +271,8 @@ nothing else; it hands install.sh exactly those disks:
 
 A refusal (a missing or changed disk, a disk that is not blank or
 cannot be probed, the wrong firmware, no installer) is reported with
-exit status 2: nothing was written.
+exit status 2, as install.sh's own before its first write: nothing was
+written to the disks.
 
 `manifest.json` names the image's `features`: `boot-config` (the boot
 config and the parameters above), `pxe-install` (the units), which a
@@ -324,6 +330,7 @@ there, and connects once the UMP rescue system answers with its version:
 $ ump server rescue web-01
 Checking root access to 203.0.113.10 over SSH ... no.
 Going through the provider's rescue system.
+host key: Hetzner Cloud reports none for its rescue system, so the first one is believed
 Rescue system enabled for hetzner-cloud/123 (web-01, 203.0.113.10); rebooting into it.
 ...
 Waiting for SSH on 203.0.113.10 ..... up after 35s.
@@ -332,6 +339,7 @@ Provider rescue system reached (Debian GNU/Linux 12 (bookworm)); loading the UMP
 ...
 ==> booting into the UMP rescue system; reconnect as root@203.0.113.10
 Waiting for the UMP rescue system on 203.0.113.10 ... up after 14s (ump-rescue 2026.10.12).
+Its host key SHA256:... is pinned for this run: it has the word it was loaded with.
 Connecting to the UMP rescue system of web-01 as root; exit the shell to return.
 ```
 
@@ -371,12 +379,15 @@ that must stay unmounted, user networking with SSH forwarded to
 every tool the installer needs, that the drivers of the common server
 NICs and storage controllers load (QEMU only has virtio, and a driver
 loads without its hardware), the network, the services and that nothing
-failed. Then it does what a provider rescue system will do: inside the
-guest it runs `kexec-into-rescue.sh` against an HTTP server on the host,
+failed, and that a volume group on the disk stays inactive as at boot
+(`vgchange -aay`) and comes up with `vgchange -ay`. Then it does what a
+provider rescue system will do: inside the guest it runs
+`kexec-into-rescue.sh` against an HTTP server on the host,
 which downloads and verifies the image, reads the DHCP configuration,
-kexecs with it carried over as static configuration, and checks that
-the new system came up with that address, gateway and DNS, the same
-key and a new boot ID (`KEXEC_TEST=0` skips this). Then the
+kexecs with it carried over as static configuration and with a word
+(`-c ump.nonce=...`), and checks that the new system came up with that
+address, gateway and DNS, the same key, the word and a new boot ID
+(`KEXEC_TEST=0` skips this). Then the
 installer's runner with a stand-in installer (`RUN_TEST=0` skips it):
 a start, a second start refused while the first runs, and once the
 session has ended, the status, the log by offset and the record. Last,

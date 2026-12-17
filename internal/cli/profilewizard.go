@@ -229,7 +229,8 @@ func (a *app) profileWizard(cmd *cobra.Command, ui *prompter, name string) error
 		return err
 	}
 	p.Network.Rename = &rename
-	// the private network every published profile names, where it is
+	// the private network every published profile but Talos's names, where
+	// it is
 	if networks, err := a.loadNetworks(ctx, storage); err != nil {
 		ui.Printf("Warning: no private network for the profile (%v); network.private is left out, ump config os edit %s adds it.\n", err, name)
 	} else if networks["default"] != nil {

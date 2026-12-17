@@ -31,22 +31,52 @@ nothing is uploaded when it changes.
    NVMe disk when there is one), the network of the rescue system (the
    address, gateway and MAC that `ump server rescue` carried over on the kernel
    command line, or what is configured), unless the specification gives
-   the uplink (`network.uplink`, below).
+   the uplink (`network.uplink`, below). The disks of the specification
+   (`disks`; every disk without it) are **chosen**: they are erased. The
+   others are **left alone**: nothing on them is unmounted, stopped or
+   written to, swap on them stays on, and one that cannot be read (a
+   dead disk) is no reason to stop. A chosen disk that cannot be read is
+   refused. So is a disk that the machine has under two names, because
+   two paths lead to it, and a member of a multipath device or of a RAID
+   set of the firmware ([what to do then](../docs/disk-layouts.md#disks-the-installer-refuses)).
 2. **Plans the layout** against the disks: every partition with its
-   number and size per disk, every md array, every volume group and
-   volume. A target that matches no disk, two parts taking the rest of
-   one disk, an md or raid level with too few members, a UEFI machine
-   without an `efi` part or a BIOS machine without a `bios` part stop it
-   here. Prints the plan, with the users, userdata and firewall;
-   `--dry-run` stops here.
-3. **Fetches the manifest** of the image, so that a missing image costs
-   no disk.
-4. **Releases and wipes the disks:** swap off, everything mounted from
-   them unmounted, volume groups deactivated, md arrays stopped, then the
-   signatures inside the old partitions, the partition tables and the
-   signatures of the disks themselves.
+   number and size per disk, every md array (with a number that no other
+   array of the machine has, `md0` when that is free), every volume group
+   and volume. It stops here, and names the layout and the part, at
+
+   - a target that matches no disk, two parts taking the rest of one
+     disk, an md or raid level with too few members, a file system
+     without a mountpoint, a UEFI machine without an `efi` part, a BIOS
+     machine without a `bios` part;
+   - partitions, or the volumes of a group, whose sizes do not fit, with
+     what the raid levels of the volumes cost, and a part that takes the
+     rest when nothing is left for it;
+   - a volume group, an md array or a btrfs that lies on a chosen disk
+     and on one that is left alone (take both, or neither), and a new
+     volume group with the name of one on a disk that is left alone.
+
+   Where a sum cannot be exact (LVM's own space, rounding), it lets the
+   layout through. Prints the plan, with the users, userdata and
+   firewall: a chosen disk that no part uses is `erased, not used`, every
+   other one `left alone`. `--dry-run` stops here.
+3. **Fetches the manifest** of the image, and asks the servers for every
+   file that the system cannot be installed without after the wipe (the
+   image, or the archives its manifest names; for NixOS also UMP's
+   module and its two scripts on the storage), so that a missing one
+   costs no disk. A server that does not answer is a refusal after a
+   few minutes. The root, whatever its size is in the layout, must be
+   able to hold twice the unpacked system, where the manifest says how
+   big that is. `--dry-run` has stopped by then: it checks none of this.
+4. **Releases and wipes the disks:** swap on the chosen disks off,
+   everything mounted from them unmounted, volume groups that lie on
+   them alone deactivated. Up to here nothing was written. Then the line `==>
+   writing begins`; the md arrays that lie on chosen disks alone are
+   wiped and stopped, and the signatures inside the old partitions, the
+   partition tables and the signatures of the disks themselves are
+   cleared.
 5. **Builds the layout:** GPT partitions (the one that takes the rest of
-   a disk last), md arrays (`mdadm --create`, metadata 1.2), file systems
+   a disk last), md arrays (`mdadm --create`, metadata 1.2; what an old
+   array at the same place held is wiped from the new one), file systems
    (ext4 without the `orphan_file` and `metadata_csum_seed` features,
    which the GRUB of Ubuntu 22.04 cannot read; xfs, btrfs, vfat, swap),
    physical volumes, volume groups and
@@ -165,13 +195,56 @@ key and yours. By hand, from the rescue system:
 # bash /tmp/install.sh --storage https://ump.zhurko.de/dl --hostname web-01 && systemctl reboot
 ```
 
-Exit status 0 means the machine is ready to reboot; 2 is a usage or
-environment problem (not the rescue system, a missing tool), 1 a failed
-step, with the reason on stderr. A failed installation leaves the
-machine in the rescue system, with whatever was mounted unmounted again.
-With `--keep-data` and for FreeBSD the statuses say more: whether
-anything was written ([Keeping the data](#keeping-the-data),
-[FreeBSD](#freebsd)).
+The exit status says what became of the disks, in the same way for a
+layout, with `--keep-data` and for FreeBSD:
+
+| Status | What it means |
+|---|---|
+| 0 | done: the machine is ready to reboot |
+| 2 | nothing was written to the disks: a refusal, or anything that failed before the first write (a wrong option, not the rescue system, a missing tool, a layout that does not fit, an image that cannot be fetched). The last line on stderr is `install.sh: nothing was written to the disks`, whatever ended the run |
+| 1 | writing had begun, and the installation failed: the disks may be half-written |
+
+The reason is on stderr either way. The line `==> writing begins` on
+stdout comes right before the first write. A failed installation leaves
+the machine in the rescue system, with whatever was mounted unmounted
+again. An installer from before this one could end with 2 after it wrote:
+whoever reads the status of one that may be older (below) takes a 2
+after the line `==> wiping the disks` for a failure.
+
+### What an installer can do
+
+[`capabilities.json`](capabilities.json) lies beside `install.sh` on the
+storage and says what that installer can do, for a program that has to
+know before it runs it:
+
+```json
+{"format": 1, "features": ["exact-disks", "writing-begins"]}
+```
+
+| Feature | What it means |
+|---|---|
+| `exact-disks` | a target that is a whole device path (`/dev/sda`) is compared as text and means that disk alone, not `/dev/sdaa` too; and only the chosen disks are touched |
+| `writing-begins` | the line `==> writing begins` comes right before the first write, and the exit status is 2 before it and 1 after it, whatever failed |
+
+The header of `install.sh` names the same words (`# Features:`). A
+storage without the file has an older installer, which promises none of
+this. The file goes up after `install.sh`, so it never promises what the
+script beside it cannot do yet.
+
+[`images/test-install-guards.sh`](../images/test-install-guards.sh)
+(`make install-guards-test`, part of `make check`) checks what a layout
+installation does to which disk without a machine: the plan, the
+refusal or the commands that would write, for the disks of
+[`images/testdata/install-guards`](../images/testdata/install-guards),
+the status of every end before and after the first write, the files it
+asks for before it, and the plans of the published layouts.
+[`images/test-disks.sh`](../images/test-disks.sh) (`make disks-test`)
+runs the installer in the rescue system in QEMU, on new disk files: an
+array named `md0` that is kept, a disk with two paths, LVM on RAID
+installed over itself, a file system without a mountpoint, an image the
+storage does not have, a volume group on a used and an unused disk, a
+copy of a used disk, a dead disk. Each disk that is left alone, and
+every disk after a refusal, must be byte for byte what it was.
 
 ## Keeping the data
 
@@ -339,10 +412,11 @@ between ([keeping the data](../docs/keep-data.md)). The steps 2, 4 and
    the plan is `/etc/ump/keep-data.json` (with `--record DIR` also
    `DIR/keep-data.json`). `/.ump-keep-data` is removed.
 
-Exit status with `--keep-data`: 0 installed; 2 nothing was written (a
-refusal, or anything that failed before the first write; the line `==>
-keep-data: writing begins` marks it); 1 a failure after that: the old
-root is gone or moved, the volumes the plan keeps hold their data. A
+The exit status is the one of every installation
+([usage](#usage)): 0 done; 2 nothing was written; 1 writing had begun.
+After a 1 the old root is gone or moved, and the volumes the plan keeps
+hold their data. (The line `==> keep-data: writing begins` comes beside
+`==> writing begins`.) A
 second run then plans from what the first saved (`resumed` in the
 plan): the old fstab, with `/boot` and the other formatted volumes
 found by the UUIDs written down. With `--keep-root` a move that failed
@@ -512,11 +586,11 @@ stages the installation instead of making it:
    The caller reboots the machine, waits for the FreeBSD rescue system
    and runs its installer there with the same specification.
 
-Exit status for FreeBSD: 0 staged; 2 nothing was written (every refusal
-and failure before the wipe; the line `install.sh: nothing was written
-to the disks` says so); 1 a failure after it (a download that broke, a
-checksum that does not match): the disks are wiped, and the same
-command again is the way on.
+The exit status is the one of every installation
+([usage](#usage)): 0 done, which is staged here; 2 nothing was written;
+1 writing had begun. After a 1 (a download that broke, a checksum that
+does not match) the disks are wiped, and the same command again is the
+way on.
 
 The plan travels because the two systems name the disks differently
 (`/dev/nvme0n1` here is `nda0` there). `plan.json`:

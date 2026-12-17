@@ -1,0 +1,30 @@
+# arrays that do not run, on disks that are left alone, have a number in
+# their superblocks alone: host:0, as mdadm of older systems prints it,
+# /dev/md/md2 and the preferred minor 4 of the old format; what is called
+# web:root has none. The new arrays get the numbers between
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+disk nvme1n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123457 wwid=eui.0025388b01234568
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+dev sda1 part sda fs=linux_raid_member
+dev sdb1 part sdb fs=linux_raid_member
+dev sda2 part sda fs=linux_raid_member
+dev sdb2 part sdb fs=linux_raid_member
+dev sda3 part sda fs=linux_raid_member
+dev sda4 part sda fs=linux_raid_member
+arrays='ARRAY /dev/md/0  level=raid1 metadata=1.2 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41 name=host:0
+   devices=/dev/sdb1,/dev/sda1
+ARRAY /dev/md/md2  level=raid1 metadata=1.2 num-devices=2 UUID=11111111:fd9c0069:03b635d6:edbe6f41
+   devices=/dev/sdb2,/dev/sda2
+ARRAY /dev/md4  level=raid1 num-devices=1 UUID=22222222:fd9c0069:03b635d6:edbe6f41
+   devices=/dev/sda3
+ARRAY /dev/md/root  level=raid1 metadata=1.2 num-devices=1 UUID=33333333:fd9c0069:03b635d6:edbe6f41 name=web:root
+   devices=/dev/sda4'
+wanted="/dev/nvme0n1 /dev/nvme1n1"
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: md, target: [".*"], size: 4G, raid: 1, filesystem: swap}
+	- {type: md, target: [".*"], size: 20G, raid: 1, filesystem: ext4, mountpoint: /}
+	- {type: md, target: [".*"], size: rest, raid: 0, filesystem: xfs, mountpoint: /data}
+END

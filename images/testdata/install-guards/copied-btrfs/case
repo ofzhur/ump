@@ -1,0 +1,11 @@
+# the copy of a disk has the same UUIDs, and is no second device of its btrfs
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdb 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+dev sda1 part sda fs=btrfs uuid=5a01d5e5-84c2-4a70-a0ee-fd27fe9c4cee sub=00e2b9b8-e1cd-40ae-baa2-ee20eab3e89c
+dev sdb1 part sdb fs=btrfs uuid=5a01d5e5-84c2-4a70-a0ee-fd27fe9c4cee sub=00e2b9b8-e1cd-40ae-baa2-ee20eab3e89c
+wanted=/dev/sda
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

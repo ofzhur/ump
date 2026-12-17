@@ -25,8 +25,8 @@ first `ump config network` command in a profiles directory from before
 it. A [profile](profiles.md) names one in `network.private`, a list of
 them (the server is in each, in that order), or says `none`; a profile
 that says nothing has none, so older profiles stay as they were. Every
-published profile says `default`, and so does a profile the wizard
-writes.
+published profile but Talos's says `default`, and so does a profile the
+wizard writes.
 
 ```yaml
 # networks.yaml

@@ -308,6 +308,7 @@ func (l *diskLook) fromRescue(yes, admin, answered bool) error {
 	}
 	defer a.invalidateListing(m.Account)
 	a.warnPreflight(ctx, m, l.p.prov)
+	a.noteBelieved(m, l.p.prov, "")
 	if err := a.confirm(l.cmd, yes, fmt.Sprintf("Look at the disks of %s from the UMP rescue system? The server restarts twice, into the rescue system and back, and its services are down meanwhile. A running Linux is not shut down for it: where ump gets in, its file systems are synced and set read-only before the jump, else the provider resets it as it runs. First stop the services that write to its disks. The look writes nothing to a disk.", describeRef(m))); err != nil {
 		return err
 	}
@@ -358,8 +359,9 @@ func (l *diskLook) fromRescue(yes, admin, answered bool) error {
 // rescue system, with the error of the way in. Where the provider has
 // reset the server by then, its old system is started again as after every
 // look. After a jump that is left to the operator: the rescue system may
-// only come up late. Nor is a server restarted that has not left its
-// system.
+// only come up late. So it is where the system that answers shows another
+// host key than it should: the server may run its own system again. Nor
+// is a server restarted that has not left its system.
 func (l *diskLook) notThere(err error, rs provider.Rescue, answered bool) error {
 	a, m, ctx := l.a, l.m, l.cmd.Context()
 	var left *leftSystem

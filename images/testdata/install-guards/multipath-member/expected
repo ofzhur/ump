@@ -1,0 +1,3 @@
+install.sh: /dev/sdc is a path to a multipath disk (mpath_member): the installer does not install on multipath disks
+install.sh: nothing was written to the disks
+(exit status 2)

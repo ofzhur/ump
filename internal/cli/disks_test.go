@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
 
 	"github.com/ofzhur/ump/internal/backend"
@@ -70,7 +71,11 @@ func newDisksEnv(t *testing.T) *testEnv {
 	e := newTestEnv(t)
 	e.write(testConfig)
 	resetFakePower()
-	t.Cleanup(resetFakePower)
+	resetFakeKeys()
+	t.Cleanup(func() {
+		resetFakePower()
+		resetFakeKeys()
+	})
 	return e
 }
 
@@ -257,7 +262,7 @@ func TestServerDisksRescue(t *testing.T) {
 	if _, errOut, code := e.run("", false, "server", "disks", "web-01", "--account", "one", "--rescue"); code != exitAborted || !strings.Contains(errOut, "pass --yes") || powered() != "" {
 		t.Errorf("no terminal: code %d, %q, %s", code, powered(), errOut)
 	}
-	if _, errOut, code := e.run("n\n", true, "server", "disks", "web-01", "--account", "one", "--rescue"); code != exitAborted || !strings.Contains(errOut, ask) || !strings.Contains(errOut, "A running Linux is not shut down for it") || powered() != "" || len(e.disks.lines) != 0 {
+	if _, errOut, code := e.run("n\n", true, "server", "disks", "web-01", "--account", "one", "--rescue"); code != exitAborted || !strings.Contains(errOut, ask) || !strings.Contains(errOut, "A running Linux is not shut down for it") || strings.Count(errOut, believedLine) != 1 || strings.Index(errOut, believedLine) > strings.Index(errOut, ask) || powered() != "" || len(e.disks.lines) != 0 {
 		t.Errorf("no: code %d, %q, %s", code, powered(), errOut)
 	}
 
@@ -395,6 +400,18 @@ func TestServerDisksNotThere(t *testing.T) {
 				return "", "", -1, true
 			}
 		}, exitAborted, "rescue,reboot:hard", "No disk of web-01 was looked at. " + left + "ump server unrescue web-01 --reboot starts the old system again.\nump: interrupted\n", "restarts into its own system"},
+		// a system that may be the server's own again is not reset
+		"another host key than the provider reported": {func(t *testing.T, e *testEnv) {
+			fakeReportsKeys, fakeRescueKeys = true, fingerprintsOf(webAddr, "another", ssh.FingerprintSHA256)
+		}, exitUnreachable, "rescue,reboot:hard", notLooked + ". " + left + "ump server unrescue web-01 --reboot starts the old system again\n", "restarts into its own system"},
+		"another system after the first login": {func(t *testing.T, e *testEnv) {
+			e.onRemote = func(argv []string, _ string) (string, string, int, bool) {
+				if !kexec(argv) {
+					return "", "", 0, false
+				}
+				return "", "No ED25519 host key is known for 203.0.113.10 and you have requested strict checking.\nOffending key in " + sshOption(argv, "UserKnownHostsFile") + ":1\nHost key verification failed.\n", 255, true
+			}
+		}, exitUnreachable, "rescue,reboot:hard", notLooked + ". " + left + "ump server unrescue web-01 --reboot starts the old system again\n", "restarts into its own system"},
 		"the rescue system cannot be enabled": {func(t *testing.T, e *testEnv) {
 			fakeRescueFails = true
 			t.Cleanup(func() { fakeRescueFails = false })

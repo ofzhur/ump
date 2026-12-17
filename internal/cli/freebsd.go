@@ -22,8 +22,9 @@ import (
 // installation in two steps, where a complete one says "==> installed:".
 const stagedMarker = "==> staged:"
 
-// releasingDisks is the line both installers print right before their
-// first write to a disk.
+// releasingDisks is the line both installers print shortly before their
+// first write to a disk: a connection that ended after it may have taken
+// the line that says that writing begins with it.
 const releasingDisks = "==> releasing the disks"
 
 // noWayBack is what the question of a reinstall adds for FreeBSD on a
@@ -83,9 +84,8 @@ func (a *app) installStaged(ctx context.Context, p *installPlan, e *installEntry
 	if err != nil {
 		return err
 	}
-	// the installer's exit statuses are those of the first step's: 2 a
-	// refusal before anything is written, 1 a step that failed after the
-	// first disk was cleared
+	// the installer's exit statuses are those of the first step's: 2
+	// nothing was written, 1 a failure after the first disk was cleared
 	gone := "its disks hold that rescue system alone, and the old system is gone"
 	again := "the same reinstall again starts over" + a.throughProvider(p)
 	switch {
@@ -96,7 +96,7 @@ func (a *app) installStaged(ctx context.Context, p *installPlan, e *installEntry
 	case code == freebsdFetchFailed || !installerRan(out):
 		return fmt.Errorf("%s could not fetch the installer for FreeBSD from %s (see above); the server must reach the storage. %s stays in the UMP FreeBSD rescue system (%s): %s; %s", e.addr, freebsdInstaller(p.storage), m.Name, e.staging, gone, again)
 	case code == 2:
-		return fmt.Errorf("the installer for FreeBSD refused the specification or the machine (exit status 2, see above) and wrote nothing; %s stays in the UMP FreeBSD rescue system (%s): %s; %s", m.Name, e.staging, gone, again)
+		return fmt.Errorf("the installer for FreeBSD stopped before it wrote anything (exit status 2, see above); %s stays in the UMP FreeBSD rescue system (%s): %s; %s", m.Name, e.staging, gone, again)
 	}
 	return fmt.Errorf("the installation on %s failed in the UMP FreeBSD rescue system (exit status %d, see above); the server stays there (%s), and a reboot finds no system on its disks; %s", m.Name, code, e.staging, again)
 }

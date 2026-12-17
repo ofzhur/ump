@@ -136,6 +136,12 @@ type Checkpoint struct {
 	// ImageVersion is the version of UMP's rescue system the server
 	// runs, once WaitImage read it.
 	ImageVersion string `json:"image_version,omitempty"`
+	// ImageWord is the SHA-256, in lower-case hex, of the word LoadImage
+	// passed to the entry script: UMP's rescue system shows the word at
+	// its first login, which proves that it is the system that was loaded
+	// (HostKeys.ImageProved). The word itself is kept nowhere. Empty in a
+	// checkpoint of a version before the word.
+	ImageWord string `json:"image_word,omitempty"`
 	// HostKeys are the host keys the installation pinned on its way.
 	HostKeys HostKeys `json:"host_keys,omitzero"`
 	// Rescue is the provider's rescue system, once
@@ -147,6 +153,15 @@ type Checkpoint struct {
 	DiskBoot bool `json:"disk_boot,omitempty"`
 	// Run is the installer's run, once RunInstaller started one.
 	Run *InstallerRun `json:"run,omitempty"`
+	// Wrote says that the installer wrote to the server's disks, or may
+	// have: it said that writing begins (recorded when the line is read),
+	// its run ended with another status than 2, or nothing says how far it
+	// came (UMP's rescue system no longer has the run, the connection of
+	// an attached run broke, or Restart started the step over before the
+	// run's end was read). It stays: a later run that stops before
+	// it writes makes the disks no better. MayHaveWritten reads it; so
+	// does an installer's end with status 2, which is a failure then.
+	Wrote bool `json:"wrote,omitempty"`
 	// Recorded is what the installer recorded of the new system, once
 	// RunInstaller read its record: HostKeys.System is pinned from it
 	// where it holds host keys.
@@ -257,8 +272,12 @@ type HostKeys struct {
 	Running string `json:"running,omitempty"`
 	// Rescue is the key of the provider's rescue system.
 	Rescue string `json:"rescue,omitempty"`
-	// Image is the key of UMP's rescue system.
-	Image string `json:"image,omitempty"`
+	// Image is the key of UMP's rescue system. ImageProved says that the
+	// system that showed it has the word it was loaded with
+	// (Checkpoint.ImageWord); else the key is the first that answered, or
+	// the one ImageHostKey accepted.
+	Image       string `json:"image,omitempty"`
+	ImageProved bool   `json:"image_proved,omitempty"`
 	// System is the key of the new system.
 	System string `json:"system,omitempty"`
 }
@@ -310,7 +329,8 @@ func ParseCheckpoint(data []byte) (Checkpoint, error) {
 }
 
 // Validate checks a checkpoint: its format, its step, its phase, its
-// way, that its host keys are keys, its installer's run, and its wipe
+// way, that its host keys are keys and its word's hash is one, its
+// installer's run, and its wipe
 // (MaxWipedDisks at most, each disk once, with a path under /dev and
 // outcomes it knows).
 func (cp Checkpoint) Validate() error {
@@ -327,6 +347,10 @@ func (cp Checkpoint) Validate() error {
 		return fmt.Errorf("%w: phase %s belongs to step %s, not %s", ErrCheckpoint, cp.Phase, StepEnterProviderRescue, cp.Step)
 	case !slices.Contains([]string{"", WayProvider, WayDirect}, cp.Way):
 		return fmt.Errorf("%w: unknown way %q", ErrCheckpoint, cp.Way)
+	case cp.ImageWord != "" && !iinst.IsWordHash(cp.ImageWord):
+		// not shown: a program that kept the word itself here would find it
+		// in its errors
+		return fmt.Errorf("%w: image_word is no SHA-256 in lower-case hex", ErrCheckpoint)
 	}
 	for name, k := range map[string]string{"running": cp.HostKeys.Running, "rescue": cp.HostKeys.Rescue, "image": cp.HostKeys.Image, "system": cp.HostKeys.System} {
 		if k == "" {
@@ -381,8 +405,13 @@ func (d WipedDisk) disk() iinst.WipeDisk {
 // Restart starts the checkpoint's step over: its side effect is taken
 // not to have happened. Call it only when you know that it did not, or
 // that it may run again (a reset that the provider refused, a server
-// that a person reset by hand meanwhile).
+// that a person reset by hand meanwhile). What was written stays written:
+// Wrote is left as it is, and set where the installer was started and
+// nobody read its end, since it may have written meanwhile.
 func (cp *Checkpoint) Restart() {
+	if cp.Step == StepRunInstaller && cp.Started {
+		cp.Wrote = true
+	}
 	cp.Started = false
 	cp.Phase = ""
 }

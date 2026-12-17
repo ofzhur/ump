@@ -164,7 +164,7 @@ the layouts `lvm-linear`,
 `lvm-striped`, `lvm-raid1` and `lvm-example`, and for FreeBSD `zfs`,
 `zfs-mirror` and `zfs-raidz`, the firewalls `default`,
 `web` and `open`, the private network `default` (`10.0.0.0/24`, which
-every published profile names) and the user `ump`. They are templates: make your own
+every published profile but Talos's names) and the user `ump`. They are templates: make your own
 from them (`ump config os create`, `ump config user create`, ...), and
 `ump config os update` refreshes the published ones while keeping yours.
 
@@ -225,6 +225,7 @@ own](images/rescue/README.md#your-own-storage).
 | [ISPs](docs/isps.md) | what each provider type does in detail: IDs, prices, power, reverse DNS, the way into a rescue system, what reinstall needs |
 | [PXE serving](docs/pxe.md) | machines booted over the network on a private network: `pxe.yaml`, sites and jump hosts, unattended installations, `ump pxe serve`, the DHCP server's recipes (dnsmasq, ISC dhcpd, Kea), troubleshooting |
 | [Operating systems](docs/oses.md) | what ump installs out of the box: Ubuntu 26.04, 24.04, 22.04, Debian 13, 12, NixOS 25.11, Arch Linux and CachyOS (experimental), FreeBSD 15.1 and 14.5 (new, shown in QEMU), what every system gets, how each is installed, NixOS configuration and userdata as modules, FreeBSD's two rescue systems and what is not there yet |
+| [Talos](docs/talos.md) | the system for Kubernetes, which ump does not install yet: what it is and is not, the machine configuration and what ump checks and changes in it, from one server to a cluster of one, the network, upgrades |
 | [Benchmarks](docs/benchmarks.md) | the eight systems on one bare-metal server: installation times, tuning, CPU, memory, disk, network and HTTP results |
 | [Base images](images/base/README.md) | the Ubuntu and Debian systems UMP builds, what they hold and their defaults |
 

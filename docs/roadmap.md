@@ -110,8 +110,10 @@ As of December 2026, ump does what the [README](../README.md) and the
   steps a program records with a checkpoint and resumes after a
   restart, on an SSH transport of its own without OpenSSH, every host
   key checked or pinned on the way ([the
-  installation](library.md#the-installation)). The installer runs
-  detached in UMP's rescue system (`ump-install-run`), with its log and
+  installation](library.md#the-installation)), and UMP's rescue system
+  known by a word it was loaded with, as in the CLI ([host keys of
+  rescue systems](keys.md#host-keys-of-rescue-systems)). The installer
+  runs detached in UMP's rescue system (`ump-install-run`), with its log and
   its exit status kept there, so that a program that restarts
   reattaches to it instead of starting it again, and the new system's
   host keys come from the installer's record, pinned before the reboot.
@@ -145,9 +147,13 @@ As of December 2026, ump does what the [README](../README.md) and the
   storage (`ofzhur.ansible.facts`) and the server's own secrets, so
   that a server provisioned by ump stays configured
   ([provisioning](provisioning.md#servers-that-pull)).
+- **Talos.** The profile with its disk layout and the checks of a machine
+  configuration are there ([Talos](talos.md)); installing it is next:
+  the installer writes Talos's own disk image and the configuration,
+  and `ump server reinstall` and the library take the configuration.
 - **More images.** Ubuntu, Debian, NixOS, Arch Linux, CachyOS and
-  FreeBSD are there; Talos and cloud-init images may follow as userdata
-  types.
+  FreeBSD are there; cloud-init images may follow, with a userdata type
+  of their own.
 - **FreeBSD, the rest.** Real machines: every provider's firmware and
   the hardware of dedicated servers, which QEMU stands in for so far,
   and a check of a machine's network card and disk controller against

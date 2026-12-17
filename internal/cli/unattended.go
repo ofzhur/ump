@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ofzhur/ump/internal/config"
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/provider"
 	pxeprovider "github.com/ofzhur/ump/internal/provider/pxe"
 	"github.com/ofzhur/ump/internal/pxe"
@@ -506,8 +507,16 @@ func (a *app) unattendedFailed(ctx context.Context, m provider.Machine, oc *prov
 	return a.outcomeError(m, oc)
 }
 
+// cutLog is a length of a reported log that only one the report cut has:
+// the machine sends its last 64 KiB, and an installer that stops before
+// it writes says a page or two.
+const cutLog = 48 << 10
+
 // outcomeError is an installation that failed or did not report, in
-// words: nothing is recorded.
+// words: nothing is recorded. Exit status 2, the installer's or the disk
+// guard's, says that nothing was written, unless the log says otherwise
+// (an older installer's, after the wipe), or lost its beginning, where
+// it would.
 func (a *app) outcomeError(m provider.Machine, oc *provider.InstallOutcome) error {
 	var parts []string
 	if oc.Exit != nil {
@@ -523,9 +532,8 @@ func (a *app) outcomeError(m provider.Machine, oc *provider.InstallOutcome) erro
 	switch {
 	case oc.Phase == provider.InstallInterrupted:
 		return fmt.Errorf("the installation of %s did not report by %s; the machine boots its disk, which it may have written. Nothing is recorded (ump pxe status --log %s has its log)", m.Name, a.fmtTime(oc.Deadline), m.ID)
-	case oc.Exit != nil && *oc.Exit == 2:
-		// the installer's and the disk guard's refusals
-		return fmt.Errorf("the installation of %s was refused%s; nothing was written, nothing is recorded, and the machine stays in UMP's rescue system (ump pxe status --log %s has its log)", m.Name, why, m.ID)
+	case oc.Exit != nil && *oc.Exit == 2 && !inst.WritingBegan(oc.LogTail) && len(oc.LogTail) < cutLog:
+		return fmt.Errorf("the installation of %s stopped before anything was written to its disks%s; nothing is recorded, and the machine stays in UMP's rescue system (ump pxe status --log %s has its log)", m.Name, why, m.ID)
 	}
 	return fmt.Errorf("the installation of %s failed%s; nothing is recorded, and the machine stays in UMP's rescue system (ump pxe status --log %s has its log)", m.Name, why, m.ID)
 }
@@ -549,7 +557,7 @@ func (a *app) verifyUnattended(ctx context.Context, m provider.Machine, oc *prov
 	if err != nil {
 		return nil, err
 	}
-	r := a.route(addr)
+	r := a.route(addr).unpinned()
 	r.knownHosts = file
 	a.setRoute(addr, r)
 	fail := withExit(exitUnreachable, fmt.Errorf("the new system of %s does not answer at %s as %s with UMP's key and the host keys its installation reported; nothing is recorded (the next ump provision tries again)", m.Name, addr, admin))

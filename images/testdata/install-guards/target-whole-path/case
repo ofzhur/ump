@@ -1,0 +1,14 @@
+# /dev/sda is that disk, and not /dev/sdaa or /dev/sdab beside it; /dev/sdaa
+# is the installation's too, and gets nothing
+disk sda 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B31 wwid=naa.5000c500a1b2c3d1
+disk sdaa 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B32 wwid=naa.5000c500a1b2c3d2
+disk sdab 4000787030016 tran=sata rota=1 model=ST4000NM0035-1V4107 serial=ZC1A2B33 wwid=naa.5000c500a1b2c3d3
+dev sdaa1 part sdaa fs=ext4
+dev sdab1 part sdab fs=ext4
+wanted="/dev/sda /dev/sdaa"; install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: ["/dev/sda"], size: 100G, filesystem: ext4, mountpoint: /}
+	- {type: slice, target: ["/dev/sda"], size: rest, filesystem: xfs, mountpoint: /data}
+END

@@ -1,0 +1,3 @@
+install.sh: layout test, part 3 (slice): an ext4 part needs a mountpoint
+install.sh: nothing was written to the disks
+(exit status 2)

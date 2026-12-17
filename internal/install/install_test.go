@@ -5,11 +5,15 @@
 package install
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -54,6 +58,11 @@ func TestInstaller(t *testing.T) {
 		{"", 6, InstallerMissing},
 		{"install.sh: no disk matches\n", 2, InstallerRefused},
 		{"", 2, InstallerRefused},
+		{"==> releasing the disks\ninstall.sh: a swap file is still active\n", 2, InstallerRefused},
+		// an older installer: tar's own status after the wipe
+		{"==> releasing the disks\n==> wiping the disks\ntar: Error is not recoverable: exiting now\n", 2, InstallerFailed},
+		{"==> writing begins\r\n", 2, InstallerFailed},
+		{"==> keep-data: writing begins\n", 2, InstallerFailed},
 		{"==> partitioning\ninstall.sh: mkfs failed\n", 1, InstallerFailed},
 		{"", 1, InstallerFailed},
 		{"==> partitioning\n", 4, InstallerFailed},
@@ -65,17 +74,106 @@ func TestInstaller(t *testing.T) {
 	}
 }
 
+// TestWritingBegins: the lines that say that the installer writes, whole
+// and from their start alone; a specification can put the words elsewhere
+// (a hostname, a script's name).
+func TestWritingBegins(t *testing.T) {
+	for line, want := range map[string]bool{
+		"==> writing begins":               true,
+		"==> writing begins\n":             true,
+		"==> writing begins\r":             true,
+		"==> keep-data: writing begins":    true,
+		"==> wiping the disks":             true,
+		"":                                 false,
+		"==> ":                             false,
+		"writing begins":                   false,
+		" ==> writing begins":              false,
+		"==> writing begins soon":          false,
+		"==> userdata: ==> writing begins": false,
+		"==> releasing the disks":          false,
+		"==> keep-data: the old system":    false,
+		"install.sh: nothing was written to the disks":   false,
+		"install.sh: ==> wiping the disks":               false,
+		"==> wiping the disks, says the userdata's name": false,
+	} {
+		if got := WritingBegins(line); got != want {
+			t.Errorf("WritingBegins(%q) = %v", line, got)
+		}
+	}
+	for out, want := range map[string]bool{
+		"": false,
+		"==> releasing the disks\ninstall.sh: no\n":                     false,
+		"==> releasing the disks\n==> wiping the disks":                 true,
+		"==> releasing the disks\n==> writing begins\n==> partitioning": true,
+		"==> writing begins soon\n":                                     false,
+	} {
+		if got := WritingBegan(out); got != want {
+			t.Errorf("WritingBegan(%q) = %v", out, got)
+		}
+	}
+}
+
+// TestCapabilities: what the installer can do is said twice, in the
+// header of install.sh and in the file beside it on the storage, in the
+// same words; and the lines WritingBegins knows are its own.
+func TestCapabilities(t *testing.T) {
+	script, err := os.ReadFile("../../install/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("../../install/capabilities.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Format   int      `json:"format"`
+		Features []string `json:"features"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Format != 1 || !slices.Equal(file.Features, []string{"exact-disks", "writing-begins"}) {
+		t.Errorf("install/capabilities.json: %+v", file)
+	}
+	var header []string
+	for line := range strings.Lines(string(script)) {
+		if !strings.HasPrefix(line, "#") {
+			break
+		}
+		if f, ok := strings.CutPrefix(line, "# Features: "); ok {
+			if header != nil {
+				t.Errorf("install/install.sh names its features twice")
+			}
+			header = strings.Fields(f)
+		}
+	}
+	if !slices.Equal(header, file.Features) {
+		t.Errorf("install/install.sh: features %q, install/capabilities.json %q", header, file.Features)
+	}
+	if said := "install.sh: nothing was written to the disks"; !strings.Contains(string(script), `echo "`+said+`" >&2`) || !NothingWritten(said) || NothingWritten("install.sh: no disk matches") {
+		t.Errorf("install/install.sh does not say %q, or NothingWritten does not know it", said)
+	}
+	for _, line := range []string{`log "writing begins"`, `log "keep-data: writing begins"`, `log "wiping the disks"`} {
+		said, _ := strconv.Unquote(strings.TrimPrefix(line, "log "))
+		if !strings.Contains(string(script), line) || !WritingBegins("==> "+said) {
+			t.Errorf("install/install.sh does not say %s, or WritingBegins does not know it", line)
+		}
+	}
+}
+
 func TestCommands(t *testing.T) {
 	keys := []provider.PublicKey{{Data: "ssh-ed25519 AAAA ump"}, {Data: "ssh-ed25519 BBBB it's me"}}
-	entry := EntryCommand("https://ump.example.net/dl/rescue", "web-01", keys, false)
+	entry := EntryCommand("https://ump.example.net/dl/rescue", "web-01", keys, "", false)
 	want := `d=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 https://ump.example.net/dl/rescue/kexec-into-rescue.sh -o "$f"; else wget -q -T 10 -O "$f" https://ump.example.net/dl/rescue/kexec-into-rescue.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" -u https://ump.example.net/dl/rescue -H web-01 -K 'ssh-ed25519 AAAA ump' -K 'ssh-ed25519 BBBB it'\''s me'`
 	if entry != want {
 		t.Errorf("EntryCommand:\n%s\nwant\n%s", entry, want)
 	}
-	if sudo := EntryCommand("https://ump.example.net/dl/rescue", "", nil, true); !strings.HasPrefix(sudo, `sudo -n sh -c 'd=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; `) || strings.Contains(sudo, " -H ") {
+	if sudo := EntryCommand("https://ump.example.net/dl/rescue", "", nil, "", true); !strings.HasPrefix(sudo, `sudo -n sh -c 'd=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"; `) || strings.Contains(sudo, " -H ") {
 		t.Errorf("EntryCommand with sudo: %s", sudo)
 	}
-	versioned := EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue/v/2026.12.01", "", nil, false)
+	versioned := EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue/v/2026.12.01", "", nil, "", false)
 	if !strings.Contains(versioned, "curl -fsSL --connect-timeout 10 https://s.example/rescue/kexec-into-rescue.sh -o") || !strings.HasSuffix(versioned, `bash "$f" -u https://s.example/rescue/v/2026.12.01`) {
 		t.Errorf("EntryScriptCommand: %s", versioned)
 	}
@@ -130,7 +228,7 @@ func TestEntryScriptCommandRuns(t *testing.T) {
 	keys := []provider.PublicKey{{Data: "ssh-ed25519 AAAA it's me"}}
 	var seen []string
 	for _, sudo := range []bool{false, true, false} {
-		cmd := exec.Command(sh, "-c", EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue", "web-01", keys, sudo))
+		cmd := exec.Command(sh, "-c", EntryScriptCommand("https://s.example/rescue/kexec-into-rescue.sh", "https://s.example/rescue", "web-01", keys, "", sudo))
 		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+tmp)
 		out, err := cmd.Output()
 		var exit *exec.ExitError

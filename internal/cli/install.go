@@ -182,6 +182,13 @@ installation, recorded but not provisioned (ump provision --hosts
 HOSTNAME after the reboot). Asks for confirmation on a terminal;
 without one, --yes is required.
 
+The installer checks before it writes: that the layout fits the disks,
+that nothing a layout erases lies on a disk --disks leaves alone too (a
+volume group, a RAID array), that the storage has the image. Where it
+stops then, ump says that nothing was written to the disks; an
+installation that fails later may leave them half-written (exit status 1
+both; docs/disk-layouts.md).
+
 --keep-data replaces the old system and keeps its data
 (docs/keep-data.md): no disk is wiped or partitioned, and the profile's
 layout is not applied. After the first question the server goes into the
@@ -205,11 +212,10 @@ system the installer found by itself, or knows where --root names it,
 and that keeps what an earlier plan of a failed installation kept;
 --dry-run stops after the plan. Not with --layout, --disks or
 --unattended, and with the Ubuntu and Debian images alone (exit status
-2). A plan that is declined and an installer that refuses write nothing,
-and ump says how the old system starts again (exit status 3); so does a
-plan or an installation that fails before the installer began to write
-(exit status 1). One that fails after it (exit status 1 too; the
-installer's line "keep-data: writing begins" tells them apart) leaves
+2). A plan that is declined and an installer that stops before it writes
+leave the disks as they were, and ump says how the old system starts
+again (exit status 3). An installation that fails after the installer
+began to write (exit status 1; its line "writing begins" marks it) leaves
 the old root gone or moved aside and the volumes the plan keeps with
 their data, and the same command again plans from what the installer
 saved of the old system. The state records the layout keep-data.
@@ -676,6 +682,11 @@ func (a *app) resolveInstall(ctx context.Context, cmd *cobra.Command, cfg *confi
 	if err != nil {
 		return err
 	}
+	// the profile of Talos is there to be read and checked; the installer
+	// knows neither the system nor its layout
+	if profile.Family(spec.OS) == "talos" {
+		return withExit(exitUsage, fmt.Errorf("profile %s: this version of ump does not install Talos yet (%s). %s was not touched", prof.Name, spec.OS, p.m.Name))
+	}
 	// FreeBSD is installed in two steps, the second from the UMP FreeBSD
 	// rescue system (installStaged), and ump drives both over SSH: a
 	// machine that installs by itself would stop after the first, its
@@ -826,6 +837,9 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	}
 	a.warnNoRescue(m, prov)
 	a.warnPreflight(ctx, m, prov)
+	if !o.unattended {
+		a.noteBelieved(m, prov, o.via)
+	}
 	// the hostname is no group of another server in the state
 	if err := checkStateGroups(doc, hostname, m.Ref(), "give another --hostname"); err != nil {
 		return err
@@ -1082,9 +1096,9 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 	if err != nil {
 		return result, nil, err
 	}
-	// the installer ends with 1 (a failed step) or 2 (a bad specification
-	// or environment) and says so; anything else without a line of it is
-	// the fetch that failed
+	// the installer ends with 1 (a failure after writing had begun) or 2
+	// (nothing was written) and says why; anything else without a line of
+	// it is the fetch that failed
 	ran := installerRan(out)
 	result.written = !r.dryRun && (code == 0 || code == 255 && ran)
 	if p.spec.Layout.IsZFS() {
@@ -1099,7 +1113,7 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 	case inst.InstallerMissing:
 		return result, nil, a.noInstaller(p, e, code)
 	case inst.InstallerRefused:
-		return result, nil, fmt.Errorf("the installer refused the specification or the machine (exit status 2, see above); nothing was changed, %s stays in the UMP rescue system", m.Name)
+		return result, nil, fmt.Errorf("the installer stopped before anything was written to the disks of %s (exit status 2, see above); the server stays in the UMP rescue system (%s)", m.Name, e.staging)
 	case inst.InstallerFailed:
 		return result, nil, fmt.Errorf("the installation on %s failed (exit status %d, see above); the server stays in the UMP rescue system (%s)", m.Name, code, e.staging)
 	}
@@ -1180,7 +1194,9 @@ const installerSpec = inst.SpecPath
 // runInstaller fetches the installer from the storage and runs it in the
 // rescue system, with the specification on its stdin and args after
 // --spec; first is a shell command that runs before it. What it prints
-// goes to stderr as it comes, and comes back with its exit status.
+// goes to stderr as it comes, and comes back with its exit status. A
+// connection that ssh refused, since another system answers than the one
+// that is pinned, is an error (otherSystem).
 func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry, args []string, first string) (int, string, error) {
 	// the keys go into the rescue system too, so that it stays reachable
 	// with them while the installation runs
@@ -1189,7 +1205,11 @@ func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry,
 	var buf bytes.Buffer
 	w := io.MultiWriter(a.stderr, &buf)
 	code, err := a.sshExec(ctx, argv, bytes.NewReader(p.specJSON), w, w)
-	return code, buf.String(), err
+	out := buf.String()
+	if err == nil && code == 255 && !installerRan(out) {
+		err = a.otherSystem(e.addr, out)
+	}
+	return code, out, err
 }
 
 // installerRan says that the output is the installer's: a line of its

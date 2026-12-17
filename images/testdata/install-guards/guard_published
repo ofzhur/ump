@@ -1,0 +1,280 @@
+lvm-linear on nvme0n1:
+  partition 1 of /dev/nvme0n1: 1M bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 4 of /dev/nvme0n1: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-linear on nvme0n1 nvme1n1:
+  partition 1 of /dev/nvme0n1: 1M bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 4 of /dev/nvme0n1: rest lvm in vg0
+  partition 1 of /dev/nvme1n1: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-linear on sda:
+  partition 1 of /dev/sda: 1M bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 1G ext4 at /boot
+  partition 4 of /dev/sda: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-linear on sda sdb:
+  partition 1 of /dev/sda: 1M bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 1G ext4 at /boot
+  partition 4 of /dev/sda: rest lvm in vg0
+  partition 1 of /dev/sdb: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-linear on nvme0n1 sda:
+  partition 1 of /dev/nvme0n1: 1M bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 4 of /dev/nvme0n1: rest lvm in vg0
+  partition 1 of /dev/sda: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-linear on nvme0n1 nvme1n1 sda:
+  partition 1 of /dev/nvme0n1: 1M bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 4 of /dev/nvme0n1: rest lvm in vg0
+  partition 1 of /dev/nvme1n1: rest lvm in vg0
+  partition 1 of /dev/sda: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-linear on sda sdb sdc:
+  partition 1 of /dev/sda: 1M bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 1G ext4 at /boot
+  partition 4 of /dev/sda: rest lvm in vg0
+  partition 1 of /dev/sdb: rest lvm in vg0
+  partition 1 of /dev/sdc: rest lvm in vg0
+  volume /dev/vg0/root: rest raid none ext4 at /
+lvm-striped on nvme0n1:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in data
+  volume /dev/data/swap: 8G raid none swap
+  volume /dev/data/root: rest raid none ext4 at /
+lvm-striped on nvme0n1 nvme1n1:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 127 of /dev/nvme1n1: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 128 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in data
+  partition 1 of /dev/nvme1n1: rest lvm in data
+  volume /dev/data/swap: 8G raid 0 swap
+  volume /dev/data/root: rest raid 0 ext4 at /
+lvm-striped on sda: refused: layout lvm-striped, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda)
+lvm-striped on sda sdb: refused: layout lvm-striped, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda /dev/sdb)
+lvm-striped on nvme0n1 sda:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 127 of /dev/sda: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 128 of /dev/sda: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in data
+  volume /dev/data/swap: 8G raid none swap
+  volume /dev/data/root: rest raid none ext4 at /
+lvm-striped on nvme0n1 nvme1n1 sda:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 127 of /dev/nvme1n1: 1M bios
+  partition 127 of /dev/sda: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 128 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 128 of /dev/sda: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in data
+  partition 1 of /dev/nvme1n1: rest lvm in data
+  volume /dev/data/swap: 8G raid 0 swap
+  volume /dev/data/root: rest raid 0 ext4 at /
+lvm-striped on sda sdb sdc: refused: layout lvm-striped, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda /dev/sdb /dev/sdc)
+lvm-raid1 on nvme0n1: refused: layout lvm-raid1, part 6 (lvm): volume root: raid 1 needs 2 physical volumes in data, this machine gives 1
+lvm-raid1 on nvme0n1 nvme1n1:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 127 of /dev/nvme1n1: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 128 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in data
+  partition 1 of /dev/nvme1n1: rest lvm in data
+  volume /dev/data/swap: 8G raid 0 swap
+  volume /dev/data/root: rest raid 1 ext4 at /
+lvm-raid1 on sda: refused: layout lvm-raid1, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda)
+lvm-raid1 on sda sdb: refused: layout lvm-raid1, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda /dev/sdb)
+lvm-raid1 on nvme0n1 sda: refused: layout lvm-raid1, part 6 (lvm): volume root: raid 1 needs 2 physical volumes in data, this machine gives 1
+lvm-raid1 on nvme0n1 nvme1n1 sda:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 127 of /dev/nvme1n1: 1M bios
+  partition 127 of /dev/sda: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 128 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 128 of /dev/sda: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in data
+  partition 1 of /dev/nvme1n1: rest lvm in data
+  volume /dev/data/swap: 8G raid 0 swap
+  volume /dev/data/root: rest raid 1 ext4 at /
+lvm-raid1 on sda sdb sdc: refused: layout lvm-raid1, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda /dev/sdb /dev/sdc)
+lvm-example on nvme0n1: refused: layout lvm-example, part 5 (slice): no disk matches ["sd.*"] (disks: /dev/nvme0n1)
+lvm-example on nvme0n1 nvme1n1: refused: layout lvm-example, part 5 (slice): no disk matches ["sd.*"] (disks: /dev/nvme0n1 /dev/nvme1n1)
+lvm-example on sda: refused: layout lvm-example, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda)
+lvm-example on sda sdb: refused: layout lvm-example, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda /dev/sdb)
+lvm-example on nvme0n1 sda: refused: layout lvm-example, part 7 (lvm): volume root: raid 1 needs 2 physical volumes in vg1, this machine gives 1
+lvm-example on nvme0n1 nvme1n1 sda:
+  partition 127 of /dev/nvme0n1: 1M bios
+  partition 127 of /dev/nvme1n1: 1M bios
+  partition 127 of /dev/sda: 1M bios
+  partition 128 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 128 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 128 of /dev/sda: 512M efi at /boot/efi
+  partition 1 of /dev/nvme0n1: 1G ext4 at /boot
+  partition 2 of /dev/nvme0n1: rest lvm in vg1
+  partition 1 of /dev/nvme1n1: rest lvm in vg1
+  partition 1 of /dev/sda: rest lvm in vg2
+  volume /dev/vg1/swap: 16G raid 0 swap
+  volume /dev/vg1/root: 100G raid 1 ext4 at /
+  volume /dev/vg1/home: rest raid 0 ext4 at /home
+  volume /dev/vg2/data: rest raid none ext4 at /data
+lvm-example on sda sdb sdc: refused: layout lvm-example, part 4 (slice): no disk matches ["nvme.*"] (disks: /dev/sda /dev/sdb /dev/sdc)
+zfs on nvme0n1:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  pool zroot: stripe at /
+zfs on nvme0n1 nvme1n1:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 1 of /dev/nvme1n1: rest zfs
+  pool zroot: stripe at /
+zfs on sda:
+  partition 1 of /dev/sda: 512K bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 2G swap
+  partition 4 of /dev/sda: rest zfs
+  pool zroot: stripe at /
+zfs on sda sdb:
+  partition 1 of /dev/sda: 512K bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 2G swap
+  partition 4 of /dev/sda: rest zfs
+  partition 1 of /dev/sdb: rest zfs
+  pool zroot: stripe at /
+zfs on nvme0n1 sda:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 1 of /dev/sda: rest zfs
+  pool zroot: stripe at /
+zfs on nvme0n1 nvme1n1 sda:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 1 of /dev/nvme1n1: rest zfs
+  partition 1 of /dev/sda: rest zfs
+  pool zroot: stripe at /
+zfs on sda sdb sdc:
+  partition 1 of /dev/sda: 512K bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 2G swap
+  partition 4 of /dev/sda: rest zfs
+  partition 1 of /dev/sdb: rest zfs
+  partition 1 of /dev/sdc: rest zfs
+  pool zroot: stripe at /
+zfs-mirror on nvme0n1: refused: layout zfs-mirror, part 4 (zfs): mirror needs 2 disks, 1 match
+zfs-mirror on nvme0n1 nvme1n1:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 1 of /dev/nvme1n1: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 2 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 3 of /dev/nvme1n1: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 4 of /dev/nvme1n1: rest zfs
+  pool zroot: mirror at /
+zfs-mirror on sda: refused: layout zfs-mirror, part 4 (zfs): mirror needs 2 disks, 1 match
+zfs-mirror on sda sdb:
+  partition 1 of /dev/sda: 512K bios
+  partition 1 of /dev/sdb: 512K bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 2 of /dev/sdb: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 2G swap
+  partition 3 of /dev/sdb: 2G swap
+  partition 4 of /dev/sda: rest zfs
+  partition 4 of /dev/sdb: rest zfs
+  pool zroot: mirror at /
+zfs-mirror on nvme0n1 sda:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 1 of /dev/sda: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 3 of /dev/sda: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 4 of /dev/sda: rest zfs
+  pool zroot: mirror at /
+zfs-mirror on nvme0n1 nvme1n1 sda:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 1 of /dev/nvme1n1: 512K bios
+  partition 1 of /dev/sda: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 2 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 3 of /dev/nvme1n1: 2G swap
+  partition 3 of /dev/sda: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 4 of /dev/nvme1n1: rest zfs
+  partition 4 of /dev/sda: rest zfs
+  pool zroot: mirror at /
+zfs-mirror on sda sdb sdc:
+  partition 1 of /dev/sda: 512K bios
+  partition 1 of /dev/sdb: 512K bios
+  partition 1 of /dev/sdc: 512K bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 2 of /dev/sdb: 512M efi at /boot/efi
+  partition 2 of /dev/sdc: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 2G swap
+  partition 3 of /dev/sdb: 2G swap
+  partition 3 of /dev/sdc: 2G swap
+  partition 4 of /dev/sda: rest zfs
+  partition 4 of /dev/sdb: rest zfs
+  partition 4 of /dev/sdc: rest zfs
+  pool zroot: mirror at /
+zfs-raidz on nvme0n1: refused: layout zfs-raidz, part 4 (zfs): raidz needs 3 disks, 1 match
+zfs-raidz on nvme0n1 nvme1n1: refused: layout zfs-raidz, part 4 (zfs): raidz needs 3 disks, 2 match
+zfs-raidz on sda: refused: layout zfs-raidz, part 4 (zfs): raidz needs 3 disks, 1 match
+zfs-raidz on sda sdb: refused: layout zfs-raidz, part 4 (zfs): raidz needs 3 disks, 2 match
+zfs-raidz on nvme0n1 sda: refused: layout zfs-raidz, part 4 (zfs): raidz needs 3 disks, 2 match
+zfs-raidz on nvme0n1 nvme1n1 sda:
+  partition 1 of /dev/nvme0n1: 512K bios
+  partition 1 of /dev/nvme1n1: 512K bios
+  partition 1 of /dev/sda: 512K bios
+  partition 2 of /dev/nvme0n1: 512M efi at /boot/efi
+  partition 2 of /dev/nvme1n1: 512M efi at /boot/efi
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 3 of /dev/nvme0n1: 2G swap
+  partition 3 of /dev/nvme1n1: 2G swap
+  partition 3 of /dev/sda: 2G swap
+  partition 4 of /dev/nvme0n1: rest zfs
+  partition 4 of /dev/nvme1n1: rest zfs
+  partition 4 of /dev/sda: rest zfs
+  pool zroot: raidz at /
+zfs-raidz on sda sdb sdc:
+  partition 1 of /dev/sda: 512K bios
+  partition 1 of /dev/sdb: 512K bios
+  partition 1 of /dev/sdc: 512K bios
+  partition 2 of /dev/sda: 512M efi at /boot/efi
+  partition 2 of /dev/sdb: 512M efi at /boot/efi
+  partition 2 of /dev/sdc: 512M efi at /boot/efi
+  partition 3 of /dev/sda: 2G swap
+  partition 3 of /dev/sdb: 2G swap
+  partition 3 of /dev/sdc: 2G swap
+  partition 4 of /dev/sda: rest zfs
+  partition 4 of /dev/sdb: rest zfs
+  partition 4 of /dev/sdc: rest zfs
+  pool zroot: raidz at /

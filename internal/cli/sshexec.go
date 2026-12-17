@@ -7,6 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
+	"syscall"
+	"time"
 
 	inst "github.com/ofzhur/ump/internal/install"
 )
@@ -42,6 +45,10 @@ func runSSH(argv []string, interactive bool) (int, error) {
 // the entry script, version checks.
 type sshExecer func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
 
+// sshEndWait is how long an ssh run whose context has a deadline may
+// hold ump up once that passed, or once ssh itself ended.
+const sshEndWait = 2 * time.Second
+
 // execSSH is the real sshExecer.
 func execSSH(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	path, err := exec.LookPath("ssh")
@@ -50,7 +57,29 @@ func execSSH(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr
 	}
 	cmd := exec.CommandContext(ctx, path, argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	// ssh is asked to end, not killed (but where there is no asking, on
+	// Windows): then it ends the second ssh that goes to a jump host
+	// (ProxyJump) too, which a killed one leaves behind
+	cmd.Cancel = func() error {
+		err := cmd.Process.Signal(syscall.SIGTERM)
+		if err == nil || errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		return cmd.Process.Kill()
+	}
+	// that second ssh has ump's stderr open, and Run waits until nobody
+	// has. A run with a deadline waits for it no longer than sshEndWait;
+	// one without gets to its end however slowly its output is taken (a
+	// terminal that stands still), since the last lines of the entry
+	// script and the installer say what became of the machine
+	if _, ok := ctx.Deadline(); ok {
+		cmd.WaitDelay = sshEndWait
+	}
 	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// ssh itself ended well
+		return cmd.ProcessState.ExitCode(), nil
+	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode(), nil
@@ -76,8 +105,13 @@ func withSSHOptions(argv []string, opts ...string) []string {
 // with identitiesOnly the agent's other keys are not, so that they
 // cannot exhaust the server's authentication attempts first. Rescue and
 // staging systems have a fresh host key every boot, so insecureHostKey
-// skips host key checks for them, unless the route pins the keys the
-// system reported.
+// skips host key checks for them, unless the route pins the keys of the
+// system (or takes them, for its first login): then nothing but the
+// route's file says which keys those are, and no connection an ssh
+// configuration shares (ControlPath) stands in for a check. A first
+// login forwards nothing: with the agent of whoever runs ump, a system
+// that stands in for the rescue system could log in to the real one and
+// read there what proves it.
 func sshArgs(r sshRoute, user, addr string, identities []string, identitiesOnly, insecureHostKey bool, command []string) []string {
 	// Keepalives: a command that kexecs or reboots the machine ends the
 	// connection without a close, and the client must notice in seconds
@@ -94,7 +128,16 @@ func sshArgs(r sshRoute, user, addr string, identities []string, identitiesOnly,
 	}
 	switch {
 	case insecureHostKey && r.knownHosts != "":
-		argv = append(argv, "-o", "UserKnownHostsFile="+r.knownHosts, "-o", "StrictHostKeyChecking=yes", "-o", "LogLevel=ERROR")
+		argv = append(argv, "-o", "UserKnownHostsFile="+knownHostsValue(r.knownHosts), "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ControlPath=none")
+		if r.first {
+			argv = append(argv, "-o", "StrictHostKeyChecking=accept-new", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes")
+		} else {
+			argv = append(argv, "-o", "StrictHostKeyChecking=yes")
+		}
+		if len(r.algorithms) > 0 {
+			argv = append(argv, "-o", "HostKeyAlgorithms="+strings.Join(r.algorithms, ","))
+		}
+		argv = append(argv, "-o", "LogLevel=ERROR")
 	case insecureHostKey:
 		argv = append(argv, "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "LogLevel=ERROR")
 	}

@@ -22,9 +22,10 @@ An entry is a bash script (type `bash`) for Ubuntu, Debian, Arch
 Linux and FreeBSD, or a NixOS module
 (type `nix`) for [NixOS](oses.md#nixos), where it is merged with UMP's own
 module instead of run. A profile takes the type its system takes, and
-ump refuses a mix before it touches the machine. Other systems that take
-a declarative configuration (cloud-init, Talos) may follow as other
-types. The rest of this page is about bash userdata; [NixOS](oses.md#userdata-on-nixos)
+ump refuses a mix before it touches the machine. [Talos](talos.md) takes
+no userdata: it runs no scripts, and what it should do is in its machine
+configuration. cloud-init may follow as another type. The rest of this
+page is about bash userdata; [NixOS](oses.md#userdata-on-nixos)
 describes the modules.
 
 ## Where userdata lives

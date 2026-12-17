@@ -1,0 +1,9 @@
+# swap, and a partition that nothing is made on, have none
+disk nvme0n1 512110190592 tran=nvme "model=SAMSUNG MZVLB512HBJQ-00000" serial=S4EWNX0N123456 wwid=eui.0025388b01234567
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [first], size: 4G, filesystem: swap}
+	- {type: slice, target: [first], size: 10G, filesystem: none}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

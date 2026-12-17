@@ -1,0 +1,13 @@
+# and then there is not enough
+disk vda 21474836480
+disk vdb 21474836480
+disk vdc 21474836480
+disk vdd 21474836480
+disk vde 21474836480
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: 1G, filesystem: ext4, mountpoint: /boot}
+	- {type: slice, target: [".*"], size: rest, filesystem: lvm, vg: vg0}
+	- {type: lvm, vg: vg0, name: root, size: 30G, raid: 5, filesystem: ext4, mountpoint: /}
+	- {type: lvm, vg: vg0, name: data, size: 40G, raid: 6, filesystem: ext4, mountpoint: /data}
+END

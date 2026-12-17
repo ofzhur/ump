@@ -63,14 +63,15 @@ modprobe -q btrfs 2>/dev/null || true; modprobe -q xfs 2>/dev/null || true; modp
 # (a container has the device nodes it was started with, and no udev to make more)
 for i in $(seq 0 31); do [ -e "/dev/loop$i" ] || mknod "/dev/loop$i" b 7 "$i" 2>/dev/null || true; done
 
-# the keep-data section of the installer and format(), as the installer has them
-keep=1; kd_wrote=0; dying=""; plan_file=""; confirm=""
+# the keep-data section of the installer, format() and writing_begins(), as the installer has them
+keep=1; wrote=0; dying=""; plan_file=""; confirm=""
 log() { printf '==> %s\n' "$*" >> "$W/log"; }
 warn() { echo "install.sh: warning: $*" >> "$W/log"; }
 die() { echo "install.sh: $*" >> "$W/log"; exit 1; }
 eval "$(awk '/^# --- keep-data: /{on = 1; next} on && /^# --- /{exit} on' "$INSTALL")"
 eval "$(awk '/^format\(\) \{/{on = 1} on {print} on && /^}/{exit}' "$INSTALL")"
-[ "$(type -t kd_write)" = function ] && [ "$(type -t format)" = function ] || fail "no keep-data section or format() in $INSTALL"
+eval "$(awk '/^writing_begins\(\) \{/{on = 1} on {print} on && /^}/{exit}' "$INSTALL")"
+[ "$(type -t kd_write)" = function ] && [ "$(type -t format)" = function ] && [ "$(type -t writing_begins)" = function ] || fail "no keep-data section, format() or writing_begins() in $INSTALL"
 rm -rf "$KD_DIR"; mkdir -p "$KD_DIR" "$W/mnt"; : > "$W/log"
 # (a container has no udev to wait for)
 command -v udevadm >/dev/null || udevadm() { :; }
@@ -193,7 +194,7 @@ ok "the plan: the root (not unmounted cleanly) and /boot (named as the kernel na
 
 echo "=== root: an installation that fails while the root is formatted, and the next ones"
 # 1: the root is formatted, and nothing of the old system is on it yet
-kd_wrote=0
+wrote=0
 write 'kd_marker_write() { die "the test stops the installation here"; }' && fail "the installation that was to fail did not"
 [ -e "$KD_DIR/unsaved" ] && [ -f "$KD_DIR/old/etc/fstab" ] || fail "nothing of the old system is left in memory after a failure with nothing saved on the root"
 [ "$(uuid "$ROOTDEV")" != "$root_was" ] || fail "the root was not formatted"
@@ -246,7 +247,7 @@ else
 	echo "skipped: chattr +i is not possible here"
 fi
 plan || fail "the plan with --keep-root (status $?): $(jq -r '.refused // ""' "$W/plan.json")"
-kd_wrote=0
+wrote=0
 write 'mv() { case "$1" in */srv) return 1 ;; esac; command mv "$@"; }' && fail "the move that was to fail did not"
 mount -o ro "$ROOTDEV" "$W/mnt"
 kd_marker_ok "$W/mnt/$KD_MARK" && [ "$(kd_state "$W/mnt/$KD_MARK" root)" = old ] || fail "nothing was saved before the move began"
@@ -294,11 +295,11 @@ if command -v mkfs.btrfs >/dev/null && grep -qw btrfs /proc/filesystems; then
 	# a plan that formats the root's file system beside the subvolume: kd_write refuses it whole
 	good="$kd_plan"; before="$(sums)"
 	kd_plan="$(jq -c --arg u "$(uuid "$ROOTDEV")" '.format += [{device: .root.device, filesystem: "btrfs", mountpoint: "/home", how: "mkfs", was: "btrfs", uuid: $u, label: ""}]' <<< "$good")"
-	kd_wrote=0
+	wrote=0
 	write && fail "a plan that formats the root's file system beside its subvolume was written"
 	[ "$(sums)" = "$before" ] || fail "the refused plan changed a device"
 	ok "guard: --format of a subvolume of the root's btrfs is refused by the plan, and kd_write refuses such a plan with nothing written"
-	kd_plan="$good"; kd_wrote=0
+	kd_plan="$good"; wrote=0
 	write 'btrfs() { case "$1 $2" in "subvolume create") return 1 ;; esac; command btrfs "$@"; }' && fail "the installation that was to fail did not"
 	mount -o ro,subvolid=5 "$ROOTDEV" "$W/mnt"
 	[ ! -e "$W/mnt/@" ] && kd_marker_ok "$W/mnt/$KD_MARK" && [ "$(kd_state "$W/mnt/$KD_MARK" subvolume)" = @ ] || fail "after the deletion, nothing of the old system is saved at the top: $(ls -A "$W/mnt")"

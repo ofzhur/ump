@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/profile"
 	"github.com/ofzhur/ump/internal/provider"
 )
@@ -32,12 +33,8 @@ import (
 const keepLayout = profile.KeepDataLayout
 
 // keepPlanFile is where the installer writes its plan in the rescue
-// system, as JSON; keepWriting is the line it prints before its first
-// write.
-const (
-	keepPlanFile = "/tmp/ump-keep-data.json"
-	keepWriting  = "==> keep-data: writing begins"
-)
+// system, as JSON.
+const keepPlanFile = "/tmp/ump-keep-data.json"
 
 // keepFirst is what the first question of a keep-data installation says
 // after what is installed where.
@@ -264,9 +261,10 @@ func keepNoWay(first, why string, look bool) error {
 // shown, so a file with another hash than the installer printed is
 // refused. A machine the installer refuses, and whatever else keeps it
 // from planning, is an error that says that nothing was written and how
-// the old system starts again: exit status 3 for a refusal, where
-// nothing failed, 1 for what failed (the installer not fetched, a plan
-// run that ended badly, a plan file that cannot be read or used), 5 for
+// the old system starts again: exit status 3 where the installer stopped
+// by itself (its status 2: a refusal, or a plan it could not make), 1 for
+// what failed (the installer not fetched, an older installer's plan run
+// that ended otherwise, a plan file that cannot be read or used), 5 for
 // a connection that ended.
 func (a *app) planKeep(cmd *cobra.Command, p *installPlan, r installRun) (installResult, error) {
 	ctx := cmd.Context()
@@ -295,13 +293,16 @@ func (a *app) planKeep(cmd *cobra.Command, p *installPlan, r installRun) (instal
 	// the plan as JSON; a machine the installer refuses has one too, with
 	// the old systems it found
 	plan, perr := a.readKeepPlan(ctx, p, e)
+	if errors.Is(perr, errOtherSystem) {
+		return result, perr
+	}
 	switch {
 	case code == 2:
 		names := ""
 		if plan != nil && len(plan.Candidates) > 1 && p.keep.root == "" {
 			names = fmt.Sprintf(" --root names the old system to replace: %s.", strings.Join(plan.candidates(), ", "))
 		}
-		return result, withExit(exitAborted, fmt.Errorf("the installer refused to keep the data of %s (exit status 2, see above).%s %s", m.Name, names, a.keepUnwritten(ctx, p)))
+		return result, withExit(exitAborted, fmt.Errorf("the installer made no plan that keeps the data of %s (exit status 2, see above).%s %s", m.Name, names, a.keepUnwritten(ctx, p)))
 	case code != 0:
 		return result, fmt.Errorf("the installer's plan for %s failed (exit status %d, see above). %s", m.Name, code, a.keepUnwritten(ctx, p))
 	case perr != nil:
@@ -330,6 +331,8 @@ func (a *app) readKeepPlan(ctx context.Context, p *installPlan, e *installEntry)
 	switch {
 	case err != nil:
 		return nil, err
+	case code == 255 && a.otherSystem(e.addr, errb.String()) != nil:
+		return nil, a.otherSystem(e.addr, errb.String())
 	case code != 0:
 		return nil, errors.New(nonEmpty(strings.TrimSpace(errb.String()), fmt.Sprintf("exit status %d", code)))
 	}
@@ -456,8 +459,8 @@ func shortHash(hash string) string {
 // installKept runs the installer on a server whose keep-data plan was
 // confirmed, with the plan's hash: the installer finds everything again
 // and writes only when its plan is still that one. It says that it
-// writes before its first write (keepWriting), and its exit status says
-// the same: 2 is every end before the first write, 1 a failure after
+// writes before its first write (inst.WritingBegins), and its exit status
+// says the same: 2 is every end before the first write, 1 a failure after
 // it, when the old root is gone or moved aside and the volumes the plan
 // keeps hold their data; a second run then plans from what the first
 // saved of the old system. The error is worded by whether the line
@@ -476,7 +479,7 @@ func (a *app) installKept(ctx context.Context, p *installPlan, r installRun, e *
 	if err != nil {
 		return err
 	}
-	ran, began := installerRan(out), strings.Contains(out, keepWriting)
+	ran, began := installerRan(out), inst.WritingBegan(out)
 	result.written = code == 0 || began || code == 255 && ran
 	again := "run the same command again: the installer finds what it saved of the old system's fstab on the new root, plans anew, and ump asks again"
 	switch {

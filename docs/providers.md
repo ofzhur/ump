@@ -194,12 +194,16 @@ the binary does not pick up an SDK's dependency tree.
    `provider.RegisteredOnly`; `Preflight`, `KeylessRescue`), and put
    the host key fingerprints a rescue system's provider reports into
    `RescueInfo` both as text (`HostKeys`) and read
-   (`HostKeyFingerprints`, with `provider.NewHostKeyFingerprint`).
+   (`HostKeyFingerprints`, with `provider.NewHostKeyFingerprint`). Such
+   a provider also implements `RescueHostKeyReporter`: by it ump's plan
+   and the library know before the arm that host keys will come.
 3. Map the provider's objects to UMP's `Machine`: ID, name, addresses,
    kind, location, product, status, labels. Lower-case locations and
    statuses; keep product names as the provider spells them.
 4. Register the type in `internal/provider/all`, and add tests against
-   an `httptest` server with recorded API responses.
+   an `httptest` server with recorded API responses. A type with a rescue
+   system gets its name in `providerNames` (`internal/cli/hostkey.go`),
+   for what ump says of its host keys.
 
 Provider quirks stay inside the provider package. If one leaks into the
 rest of ump, the interface is missing something. Providers UMP does not

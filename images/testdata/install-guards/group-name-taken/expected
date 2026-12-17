@@ -1,0 +1,3 @@
+install.sh: layout test, part 3 (slice): a volume group vg0 is on /dev/sdc, which is left alone: give the new one another name
+install.sh: nothing was written to the disks
+(exit status 2)

@@ -1,0 +1,4 @@
+==> disks (2): /dev/nvme0n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000), /dev/nvme1n1 (476G SSD nvme SAMSUNG MZVLB512HBJQ-00000)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: 1G ext4 at /boot, 3: rest md0 member
+==>   /dev/nvme1n1: 1: rest md0 member
+==>   md0: raid 1 over /dev/nvme0n1 /dev/nvme1n1 , ext4 at /

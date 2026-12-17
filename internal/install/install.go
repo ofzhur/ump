@@ -24,10 +24,6 @@ import (
 // into the UMP rescue system.
 const BootMarker = "==> booting into the UMP rescue system"
 
-// VersionCommand asks a machine for the version of the UMP rescue
-// system it runs: the file exists only there.
-const VersionCommand = "cat /etc/ump-rescue-version"
-
 // SpecPath is where the installer's specification is put in the rescue
 // system, and InstallerPath where the installer is fetched to.
 const (
@@ -83,23 +79,27 @@ const entrySetup = `d=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"`
 // EntryCommand is what runs on a machine to load the UMP rescue image:
 // the entry script, fetched from the image's base URL, with the base
 // URL, the hostname and the keys to carry over; through sudo for a user
-// that is not root.
-func EntryCommand(url, hostname string, keys []provider.PublicKey, sudo bool) string {
-	return EntryScriptCommand(url+"/kexec-into-rescue.sh", url, hostname, keys, sudo)
+// that is not root. cmdline is EntryScriptCommand's.
+func EntryCommand(url, hostname string, keys []provider.PublicKey, cmdline string, sudo bool) string {
+	return EntryScriptCommand(url+"/kexec-into-rescue.sh", url, hostname, keys, cmdline, sudo)
 }
 
 // EntryScriptCommand is EntryCommand with the entry script fetched from
 // script: a version of the image (<base>/v/<version>) is loaded by the
 // script of the base URL, the only place the storage has it. The script
 // is fetched into a new private directory, and the command ends with its
-// exit status.
-func EntryScriptCommand(script, url, hostname string, keys []provider.PublicKey, sudo bool) string {
+// exit status. cmdline is what the script appends to the kernel command
+// line of the rescue system (WordCmdline); empty: nothing.
+func EntryScriptCommand(script, url, hostname string, keys []provider.PublicKey, cmdline string, sudo bool) string {
 	args := []string{"-u", url}
 	if hostname != "" {
 		args = append(args, "-H", hostname)
 	}
 	for _, k := range keys {
 		args = append(args, "-K", k.Data)
+	}
+	if cmdline != "" {
+		args = append(args, "-c", cmdline)
 	}
 	cmd := fetchRun(entrySetup, script, args)
 	if sudo {
@@ -206,13 +206,50 @@ const (
 	// none of its own: the rescue system could not fetch it from the
 	// storage. Nothing was changed.
 	InstallerMissing
-	// InstallerRefused: the installer refused the specification or the
-	// machine (status 2); nothing was changed.
+	// InstallerRefused: the installer stopped before anything was
+	// written to the disks (status 2, and no line of its said that writing
+	// begins): it refused the specification or the machine, or could not
+	// fetch the manifest or the image.
 	InstallerRefused
-	// InstallerFailed: a step of the installation failed (status 1, or
-	// another status after the installer's own lines).
+	// InstallerFailed: the installation failed after writing had begun
+	// (status 1), or may have (another status after the installer's own
+	// lines, or a 2 after the line that says that writing begins).
 	InstallerFailed
 )
+
+// WritingBegins says whether a line of the installer's output means that
+// it writes to the disks from there on: the line every way has, the one
+// keep-data has beside it, and the one before the wipe, which an
+// installer from before the first has alone. The line is compared whole.
+func WritingBegins(line string) bool {
+	switch strings.TrimRight(line, "\r\n") {
+	case "==> writing begins", "==> keep-data: writing begins", "==> wiping the disks":
+		return true
+	}
+	return false
+}
+
+// NothingWritten says whether a line of the installer's output is the
+// one it adds after its reason when it stops before it writes: it is no
+// reason itself. (An older installer has it with keep-data's name, for
+// keep-data alone.)
+func NothingWritten(line string) bool {
+	switch strings.TrimRight(line, "\r\n") {
+	case "install.sh: nothing was written to the disks", "install.sh: keep-data: nothing was written to the disks":
+		return true
+	}
+	return false
+}
+
+// WritingBegan is WritingBegins for an output: one of its lines says so.
+func WritingBegan(out string) bool {
+	for line := range strings.Lines(out) {
+		if WritingBegins(line) {
+			return true
+		}
+	}
+	return false
+}
 
 // InstallerRan says that the output is the installer's: a line of its
 // progress, or one of its errors.
@@ -221,23 +258,26 @@ func InstallerRan(out string) bool {
 }
 
 // Installer reads the outcome of the installer from its output and exit
-// status: 0 is done, 2 a refusal with nothing changed, 1 a failed step,
-// 255 a connection that ended, and any other status without a line of
-// the installer a fetch that failed.
+// status: 0 is done, 2 nothing written, 1 a failure after writing had
+// begun, 255 a connection that ended, and any other status without a
+// line of the installer a fetch that failed. The status alone is not
+// believed: an installer of a storage of one's own may be an older one,
+// which ended with 2 after the wipe too, where a command did.
 func Installer(out string, status int) InstallerResult {
-	return InstallerOutcome(InstallerRan(out), status)
+	return InstallerOutcome(InstallerRan(out), WritingBegan(out), status)
 }
 
 // InstallerOutcome is Installer from whether the output was the
-// installer's (InstallerRan). A reader that does not keep the whole
-// output (pkg/install) gives that.
-func InstallerOutcome(ran bool, status int) InstallerResult {
+// installer's (InstallerRan) and said that writing begins
+// (WritingBegins). A reader that does not keep the whole output
+// (pkg/install) gives these.
+func InstallerOutcome(ran, wrote bool, status int) InstallerResult {
 	switch {
 	case status == 255:
 		return InstallerLost
 	case status != 0 && !ran && status != 1 && status != 2:
 		return InstallerMissing
-	case status == 2:
+	case status == 2 && !wrote:
 		return InstallerRefused
 	case status != 0:
 		return InstallerFailed

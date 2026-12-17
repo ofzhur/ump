@@ -538,6 +538,7 @@ Installing freebsd-15.1 (profile freebsd-15.1 from the storage, layout zfs, priv
 ==>   made by the installer for FreeBSD in the UMP FreeBSD rescue system, whose boot image goes to /dev/vda and starts from there
 ...
 ==> releasing the disks
+==> writing begins
 ==> wiping the disks
 ==> writing the FreeBSD rescue system to /dev/vda
 ==> staged: the UMP FreeBSD rescue system is on the disks, with its boot config; a reboot starts it, and the installation goes on there
@@ -579,9 +580,9 @@ is on the disks then, and what ump says:
 
 | Where it stops | The disks | ump | Go on with |
 |---|---|---|---|
-| the installer in the UMP rescue system refuses (its exit status 2) | as they were | exit status 1, `nothing was changed`, the server in the UMP rescue system | the profile or the flags it names, and the same command |
+| the installer in the UMP rescue system, before it writes (its exit status 2) | as they were | exit status 1, `the installer stopped before anything was written to the disks of web-01`, the server in the UMP rescue system | the profile or the flags it names, and the same command |
 | the FreeBSD rescue system does not answer within the wait | that rescue system's boot image, nothing else | exit status 5: `the UMP FreeBSD rescue system on ... did not answer within 15m. The disks of web-01 hold that rescue system and nothing else: ...` | the same command again, or another profile; `ump server rescue web-01` to look first |
-| the installer for FreeBSD refuses (2) | the same; it wrote nothing | exit status 1, the server in the FreeBSD rescue system (`ump ssh web-01 --staging`) | what it names, and the same command |
+| the installer for FreeBSD, before it writes (2) | the same | exit status 1, the server in the FreeBSD rescue system (`ump ssh web-01 --staging`) | what it names, and the same command |
 | the installer for FreeBSD fails (1), or the connection to it ends | what it came to: a reboot finds no system | exit status 1, or 5 for the connection; the server in the FreeBSD rescue system | the same command again |
 
 Every next attempt goes through the provider's rescue system: no kexec
@@ -677,8 +678,9 @@ without ump, `make freebsd-install-test` the installer for FreeBSD.
 
 ## More systems
 
-Systems that take a declarative configuration (Talos,
-cloud-init images) may follow as further userdata types. An image of
-your own works too: the [storage layout](../images/rescue/README.md#your-own-storage)
+[Talos](talos.md), the system for Kubernetes, has a profile with its disk
+layout; this version of ump does not install it yet. cloud-init images
+may follow, with a userdata type of their own. An image of your own
+works too: the [storage layout](../images/rescue/README.md#your-own-storage)
 says what an `os/<name>/<arch>/` directory must hold, and any `os` name
 that follows it can be installed.
