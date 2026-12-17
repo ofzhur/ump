@@ -42,6 +42,10 @@
 # Needs bash 4 or later and jq. VERBOSE=1 names every case; UPDATE=1 writes
 # the expected files instead of comparing (review the diff).
 set -euo pipefail
+# GitHub's runner ignores SIGPIPE in all it runs, and a shell can neither
+# trap nor reset a signal that was ignored when it started: start again
+# with the signal as a server has it (env's option: GNU coreutils 8.31)
+if [ -n "$(trap -p PIPE)" ] && env --default-signal=PIPE true 2>/dev/null; then exec env --default-signal=PIPE bash "$0" "$@"; fi
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 CASES="$HERE/testdata/install-guards"
