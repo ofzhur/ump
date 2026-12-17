@@ -24,10 +24,6 @@ import (
 // into the UMP rescue system.
 const BootMarker = "==> booting into the UMP rescue system"
 
-// VersionCommand asks a machine for the version of the UMP rescue
-// system it runs: the file exists only there.
-const VersionCommand = "cat /etc/ump-rescue-version"
-
 // SpecPath is where the installer's specification is put in the rescue
 // system, and InstallerPath where the installer is fetched to.
 const (
@@ -83,23 +79,27 @@ const entrySetup = `d=$(mktemp -d) || exit 1; f="$d/kexec-into-rescue.sh"`
 // EntryCommand is what runs on a machine to load the UMP rescue image:
 // the entry script, fetched from the image's base URL, with the base
 // URL, the hostname and the keys to carry over; through sudo for a user
-// that is not root.
-func EntryCommand(url, hostname string, keys []provider.PublicKey, sudo bool) string {
-	return EntryScriptCommand(url+"/kexec-into-rescue.sh", url, hostname, keys, sudo)
+// that is not root. cmdline is EntryScriptCommand's.
+func EntryCommand(url, hostname string, keys []provider.PublicKey, cmdline string, sudo bool) string {
+	return EntryScriptCommand(url+"/kexec-into-rescue.sh", url, hostname, keys, cmdline, sudo)
 }
 
 // EntryScriptCommand is EntryCommand with the entry script fetched from
 // script: a version of the image (<base>/v/<version>) is loaded by the
 // script of the base URL, the only place the storage has it. The script
 // is fetched into a new private directory, and the command ends with its
-// exit status.
-func EntryScriptCommand(script, url, hostname string, keys []provider.PublicKey, sudo bool) string {
+// exit status. cmdline is what the script appends to the kernel command
+// line of the rescue system (WordCmdline); empty: nothing.
+func EntryScriptCommand(script, url, hostname string, keys []provider.PublicKey, cmdline string, sudo bool) string {
 	args := []string{"-u", url}
 	if hostname != "" {
 		args = append(args, "-H", hostname)
 	}
 	for _, k := range keys {
 		args = append(args, "-K", k.Data)
+	}
+	if cmdline != "" {
+		args = append(args, "-c", cmdline)
 	}
 	cmd := fetchRun(entrySetup, script, args)
 	if sudo {

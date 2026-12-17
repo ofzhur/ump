@@ -197,28 +197,69 @@ provider](library.md#keys-at-the-provider)).
 
 ### Host keys of rescue systems
 
-A provider's rescue system makes new SSH host keys at every boot, so
-ump connects to it without checking them
-([rescue](cli.md#rescue-ump-server-rescueunrescue)). Hetzner Robot
-reports their fingerprints when it arms the rescue system: its name for
-the key type (`RSA`, `ECDSA`, `ED25519`) and the fingerprint, which
-Robot's documentation gives as MD5 in colon-hex form, the form Robot
-identifies registered keys by. ump prints them for you to compare with
-what ssh shows (`ssh -o FingerprintHash=md5 ...`):
+A rescue system makes new SSH host keys at every boot, so no
+`known_hosts` file knows them. `ump server rescue`, `reinstall` and
+`multiinstall` check them in another way, take one key per system, and
+pin it: every later connection of the run takes that key alone. What is
+pinned is in the temporary directory (`TMPDIR`, else `/tmp`) and goes with
+the run. ump tries to write there before it changes anything on the
+server.
 
-```console
-Host key fingerprints: RSA c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce, ED25519 3f:9a:...
-```
+- **The provider's rescue system.** Hetzner Robot reports its host keys
+  when it arms it: its name for the key type (`RSA`, `ECDSA`, `ED25519`)
+  and the fingerprint, which Robot's documentation gives as MD5 in
+  colon-hex form, the form Robot identifies registered keys by. ump
+  prints them, compares them (MD5 or SHA256) with the key the rescue
+  system shows at a first login that does nothing, and sends nothing to
+  a system with another key (exit code 5, [what to
+  do](troubleshooting.md#a-rescue-system-is-not-the-one-ump-expects)):
 
-Hetzner Cloud reports none, and neither do the other providers' rescue
-systems. UMP's rescue system on a machine of `pxe.yaml` reports its host
-keys itself when it reports in, and ump pins them for the run ([PXE
-serving](pxe.md#how-a-machine-boots)). The provider library checks
-Robot's for programs ([host keys](library.md#host-keys)), and its
-installation checks every host key on the way: it pins the key of UMP's
-rescue system, which nothing reports, as it first answers, and the new
-system's key from the installer's record before the reboot (as it first
-answers only where the record holds none) ([host keys on the
+  ```console
+  Host key fingerprints: RSA c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce, ED25519 3f:9a:...
+  ```
+
+  Hetzner Cloud reports none, and neither do the other providers. The
+  first key is believed then, and the plan says so: `host key: Hetzner
+  Cloud reports none for its rescue system, so the first one is
+  believed`.
+- **UMP's rescue system** proves its key. ump passes a random word to the
+  entry script that loads it, over the connection it has already, and
+  the system that shows the word at the first login is the one that was
+  loaded. One that shows another word is not taken, and ump waits on.
+  One that shows none (a `kexec-into-rescue.sh` on a storage of your own
+  that passes no `-c` on, or another system that answers in its place)
+  is believed, with a warning. So is one that an earlier run loaded,
+  since ump keeps no word.
+- **UMP's rescue system on a machine of `pxe.yaml`** reports its host
+  keys itself when it reports in ([PXE
+  serving](pxe.md#how-a-machine-boots)).
+
+What this does not cover:
+
+- A system that shows no word is believed by the command line, with the
+  warning: somebody on the way can answer like that, and gets the
+  specification with its users and userdata. Only the library can refuse
+  it ([`RequireProvedImage`](library.md#host-keys-on-the-way)). [What the
+  warning means](troubleshooting.md#a-rescue-system-is-not-the-one-ump-expects).
+- Somebody on the way who answers in place of a provider's rescue system
+  whose key nothing reports (Hetzner Cloud) gets the word as well.
+- On the direct way, and after a provider's reinstall with its stock
+  Linux, ump does not check the running system's host key: somebody on
+  the way can stand in for it, and somebody who broke into that system
+  can stand in for UMP's rescue system.
+- The word is an argument of the entry script on the server, and of the
+  `ssh` that ump starts on your machine, so users of either can read it
+  in the list of processes while the script runs. After the first login
+  it opens nothing.
+- `ump ssh --staging`, the `ssh` commands ump prints for later, the
+  second rescue system of an installation of FreeBSD, and the first
+  login to the new system check no host key (an [unattended
+  installation](pxe.md#unattended-installations) reports the new
+  system's, and that login checks it).
+
+The provider library checks Robot's for programs ([host
+keys](library.md#host-keys)), and its installation checks the host key
+at every login ([host keys on the
 way](library.md#host-keys-on-the-way)).
 
 ## Using keys

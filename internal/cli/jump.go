@@ -26,17 +26,28 @@ import (
 // ~/.ssh/config), not those of the command line.
 
 // sshRoute is how ump reaches an address over SSH: through a jump host
-// (ProxyJump), and for the rescue system of a network boot with the
-// host keys it reported pinned (a known_hosts file of the run's)
-// instead of no host key check.
+// (ProxyJump), and for a rescue system with its host keys pinned (a
+// known_hosts file of the run's: the keys a network boot reported, or
+// the one that its first login proved, hostkey.go) instead of no host
+// key check.
 type sshRoute struct {
 	jump       string
 	knownHosts string
+	// first: the login that knownHosts is made for. ssh takes the host
+	// key the system shows and writes it there (loginFirst); no route of
+	// the run has it
+	first bool
+	// algorithms are the host key types ssh asks for with knownHosts;
+	// none: those of its configuration
+	algorithms []string
 }
 
+// unpinned is the route without its pinned host keys.
+func (r sshRoute) unpinned() sshRoute { return sshRoute{jump: r.jump} }
+
 // sshRoutes are the routes of a run, by address: the machines behind a
-// jump host, from their listing, and the rescue systems of network
-// boots; tmp is a directory of the run's for the pinned host keys,
+// jump host, from their listing, and the rescue systems; tmp is a
+// directory of the run's for the pinned host keys,
 // removed at its end (clean). An address that servers reached in
 // different ways share (shared: their jumps by ref, "" for none) has
 // the route of the server the run acts on (reach; claimed: its ref).
@@ -138,8 +149,7 @@ func reachedHow(jump string) string {
 // pinned for is gone (a rescue system rebooted into the new system).
 func (a *app) unpin(addr string) {
 	if r := a.route(addr); r.knownHosts != "" {
-		r.knownHosts = ""
-		a.setRoute(addr, r)
+		a.setRoute(addr, r.unpinned())
 	}
 }
 
@@ -153,9 +163,7 @@ func (a *app) sshTo(user, addr string, identities []string, identitiesOnly, inse
 // outlives the run: through the jump host, without the run's pinned
 // host keys.
 func (a *app) sshShown(user, addr string, identities []string, identitiesOnly, insecureHostKey bool, command []string) []string {
-	r := a.route(addr)
-	r.knownHosts = ""
-	return sshArgs(r, user, addr, identities, identitiesOnly, insecureHostKey, command)
+	return sshArgs(a.route(addr).unpinned(), user, addr, identities, identitiesOnly, insecureHostKey, command)
 }
 
 // answers reports whether SSH answers at addr: a connection to its SSH

@@ -703,6 +703,16 @@ err = install.Run(ctx, in, &cp)
   resumes by itself stops there and asks a person to look at the server;
   once they have, `Restart` starts the step over. After any other error
   the checkpoint is one `Run` resumes from, once the cause is gone.
+- **It starts over where UMP's rescue system cannot prove itself.** Two
+  ends of `wait-image` come back as long as the system that answered
+  runs, and neither a resume nor `Restart` changes that: `ErrNoHostKey`
+  (it shows no word, and `RequireProvedImage` is set), and an
+  `ErrWaited` that says it shows another word. A system that runs cannot
+  get a [word](#host-keys-on-the-way) later. The program gives up as
+  above (`LeaveRescue`, then a reset) and begins again with a new
+  checkpoint (`Start` or `FromRunningSystem`). Where the entry script of
+  a storage of your own passes no word on, publish the current one
+  first. `ErrNoHostKey` of `run-installer` ends the same way.
 - **It may wait in short calls.** A program that must not wait minutes
   in one call (a controller) sets the `Waits` short, 30 seconds for
   example, and calls the step again on `ErrWaited`, within a bound of
@@ -750,8 +760,8 @@ stops at the first that fails, the checkpoint saying where.
 | Step | Function | What it does | Resumed after its record |
 |---|---|---|---|
 | `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; a reset that may have gone out is not sent again |
-| `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again |
-| `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
+| `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
+| `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) and its word, and pins its host key | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
 | `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
 | `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
 | `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute) | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
@@ -797,6 +807,7 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
 ```json
 {"format":1,"server":"hetzner-robot/321","step":"load-image","way":"provider",
  "address":"203.0.113.10","user":"root",
+ "image_word":"84e0c0eafaa95a34...",
  "host_keys":{"running":"ssh-ed25519 AAAA...","rescue":"ssh-ed25519 AAAA..."},
  "rescue":{"host_key_fingerprints":[{"type":"ssh-ed25519","bits":256,"fingerprint":"c1:e4:08:...","hash":"md5"}],
            "registered_keys":["c1:e4:08:..."],"was_up":true}}
@@ -814,13 +825,17 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
 - `way` is `provider` or `direct`; `address` and `user` are where the
   server answers and who logs in there, `image_version` the version of
   UMP's rescue system.
+- `image_word` is the SHA-256 (64 lower-case hex digits) of the word the
+  entry script was given last. The word itself is in no checkpoint.
 - `host_keys` are the host keys pinned on the way, in `authorized_keys`
-  form ([host keys on the way](#host-keys-on-the-way)); `rescue` is what
-  the provider said when it armed its rescue system, and `armed` that
-  this checkpoint's arm may have gone out and was not seen disarmed
-  (`LeaveRescue` disarms it); `disk_boot` says that the reboot goes
-  through the provider; `system` is what `Verify` read: `name`, `root`,
-  `admin` and the `facts` of `/etc/ump/install`.
+  form ([host keys on the way](#host-keys-on-the-way)), and
+  `image_proved` in it says that the key of UMP's rescue system
+  (`image`) is proved.
+- `rescue` is what the provider said when it armed its rescue system,
+  and `armed` that this checkpoint's arm may have gone out and was not
+  seen disarmed (`LeaveRescue` disarms it); `disk_boot` says that the
+  reboot goes through the provider; `system` is what `Verify` read:
+  `name`, `root`, `admin` and the `facts` of `/etc/ump/install`.
 - `run` is the installer's run: its `id` (a new one per start),
   `detached`, `offset` (how far its log was read, always at the end of
   a line), `ended`, and `record_unread` (it ended with 0, and its
@@ -838,8 +853,11 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   `/dev`, of letters, digits and `. _ + : / -` only), `size` in bytes,
   `model` and `serial` (as `lsblk` tells them), `signatures` (`removed`
   or `failed`) and `discard` (`done`, `unsupported`, `missing` or
-  `failed`). The format stays 1: a checkpoint without `wipe` reads as
-  before.
+  `failed`).
+- The format stays 1. A checkpoint without `wipe`, `image_word` or
+  `image_proved` reads as before: at `wait-image`, one without
+  `image_word` has no word to compare, as if the system showed none. An
+  older version of the library ignores the fields it does not know.
 - A checkpoint marshals to `MaxCheckpointSize` (12 KiB) at most, so a
   program's own fields fit beside it in its record. The library keeps
   host keys of 1 KiB at most, and the facts to 4 KiB: whole facts are
@@ -884,10 +902,40 @@ Every login of the installation checks the server's host key:
   not taken in their place: before the reset, or, at a provider that
   reboots into its rescue system as it arms it, after that reboot.
 - **UMP's rescue system** makes new host keys when it boots, and
-  nothing reports them: `ImageHostKey` checks its key where the program
-  has a way, else the first key that answers with the version file is
-  taken. Either way it is pinned in the checkpoint for the rest of the
-  installation.
+  nothing reports them before. It proves its key by a word instead:
+  `LoadImage` makes 16 random bytes for each run of the entry script and
+  passes them as `-c ump.nonce=WORD`, over the connection whose host key
+  is checked already, and the script puts them on the kernel command
+  line of the system it loads. `WaitImage` takes the key the server
+  shows for one login, which runs only the command that says the version
+  and the word:
+
+  | The first login shows | Then |
+  |---|---|
+  | the word | the key is pinned, and proved (`host_keys.image_proved`) |
+  | another word | another run loaded this system, or an earlier run of the script by this installation (a `load-image` that was resumed while the first script still worked): its key is not taken, and the wait goes on. At its end the error (`ErrWaited`) says `the system on 203.0.113.10 was not loaded by this installation (it shows another word); its host key was not taken` |
+  | no word: an entry script that passes none on (`-c`, of a storage of your own), or another system | the first key that answers is believed and pinned, and a progress line warns. With `RequireProvedImage`: `ErrNoHostKey`, and nothing is sent |
+
+  `ImageHostKey` checks the key as well where the program has a way: a
+  key it refuses is not taken, with the word or without, and one it
+  accepts needs no word, but another word is refused all the same.
+- **`RequireProvedImage`** is for a program that nobody watches: no
+  installation goes on with a key that is only believed. `RunInstaller`
+  checks it again before it sends anything of the specification (its
+  users, its user data), so that it holds for a checkpoint that was
+  recorded without it: a key that was believed is refused with
+  `ErrNoHostKey`, unless `ImageHostKey` accepts it, which is asked about
+  the pinned key then.
+- **What the word does not cover:** it is as good as the connection it
+  went through. Where `RescueHostKey` takes the first key (Hetzner Cloud
+  reports none), somebody on the way who answered in that system's place
+  learns the word. On the direct way the running system learns it:
+  somebody who broke into that system can stand in for UMP's rescue
+  system. The word is an argument of the entry script and on the rescue
+  system's `/proc/cmdline`, so users of the two systems can read it;
+  after the first login it opens nothing. `Progress`, `Output`, errors
+  and the checkpoint do not hold it: should the entry script print it,
+  `…` stands there.
 - **The new system's key comes from the installer's record.** The
   installer writes the new system's host keys into its record
   (`--record`); once it ended with 0, `RunInstaller` reads them
@@ -1174,9 +1222,10 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
 
 - **`Machine`** is an SSH server on 127.0.0.1 that plays the server's
   running system, its provider's rescue system, UMP's rescue system
-  (the version file, the entry script's markers and exit statuses, the
-  runner, the installer run attached, the record) and the installed
-  system (the administrator's login and what `Verify` asks). Each has
+  (the version file, the word of the entry script's arguments, the
+  script's markers and exit statuses, the runner, the installer run
+  attached, the record) and the installed system (the administrator's
+  login and what `Verify` asks). Each has
   its own Ed25519 and ECDSA host keys and its own authorized keys; each
   boot of a rescue system makes new host keys, and the installation the
   new system's, which go into the record. `Dial` routes the machine's
@@ -1202,9 +1251,11 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   without the runner; the outcomes of the entry script and of the
   installer (refused, failed, a fetch that failed, a lost connection);
   how long a detached run takes; a record without keys; a reset that
-  does not take; the running system's port. `Exec` answers the commands
-  the machine does not know, such as a program's own script in the
-  provider's rescue system.
+  does not take; the running system's port; UMP's rescue system without
+  a word (`NoWord`, as an entry script that passes none on leaves it) or
+  with another one (`OtherWord`, as a system that somebody else loaded).
+  `Exec` answers the commands the machine does not know, such as a
+  program's own script in the provider's rescue system.
 - **The wipe:** the provider's rescue system knows the wipe script by
   its first line and answers it as `Options.Wipe` (a `WipeAnswer`) says:
   the disks it reports (`DefaultDisks`, an NVMe SSD and a hard disk,
@@ -1278,3 +1329,10 @@ not export is not part of the library, even where ump's own packages
 have it. A checkpoint carries its `format`: a version that changes it
 says so in its release notes, and reads the formats before it or
 refuses them with `ErrCheckpoint`.
+
+New after v0.11.0, in `pkg/install`: `Checkpoint.ImageWord`,
+`HostKeys.ImageProved` and `Installation.RequireProvedImage`, and in
+`pkg/install/installtest` `Options.NoWord` and `Options.OtherWord`
+([host keys on the way](#host-keys-on-the-way)). Nothing that was there
+changed its name; a program that sets none of them installs as before,
+with UMP's rescue system checked by its word.

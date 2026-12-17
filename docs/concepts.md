@@ -60,6 +60,15 @@ through the provider is needed: the **direct way**, as opposed to the
 `ump server reinstall` installs from there. See [the rescue
 image](../images/rescue/README.md).
 
+UMP's rescue system makes new host keys at its boot. ump knows it by a
+random word that it passes along when it loads the image: the system
+that shows the word at the first login is the one that was loaded, and
+its host key is pinned for the run. One that shows another word is not
+taken; one that shows none is, with a warning. The word is as good as the
+connection it goes through, so on the direct way somebody who broke into
+the running system can stand in for UMP's rescue system. See [host keys
+of rescue systems](keys.md#host-keys-of-rescue-systems).
+
 ## The storage
 
 The **storage** is one base URL that serves everything a server fetches:
