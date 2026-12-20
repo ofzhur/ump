@@ -291,15 +291,13 @@ providers, one rescue system, one profile, one inventory and one state.
 Where it comes from, and what it does not claim: [unus
 mundus](docs/unus-mundus.md).
 
-## Author, support and services
+## Author
 
 UMP is made by Oleg Zhurko <oleg@zhurko.de>, a DevOps and infrastructure
-engineer. Issues and pull requests are welcome here (see
-[contributing](CONTRIBUTING.md); security problems go privately, see
-[security](SECURITY.md)). For paid work
-around it, such as setting UMP up for your fleet, a provider or an OS
-image of your own, profiles and the provisioning that follows, or
-running your infrastructure with it, write to the address above.
+engineer, as a learning and research project; there is no paid
+installation, support or consulting around it. Issues and pull requests
+are welcome here (see [contributing](CONTRIBUTING.md); security problems
+go privately, see [security](SECURITY.md)).
 
 ## License
 

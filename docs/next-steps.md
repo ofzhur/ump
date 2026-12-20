@@ -202,20 +202,3 @@ Disk encryption (LUKS with remote unlock) is on the
 - **Everything else the providers offer** (DNS, load balancers,
   networks, object storage): Terraform or the providers' tools, with the
   addresses ump lists as inputs.
-
-## Getting help
-
-UMP is built and maintained by an independent DevOps engineer. If you
-would rather not build all of this alone, help is available on a
-commercial basis:
-
-- designing the infrastructure repository and the hand-over from ump to
-  your configuration management;
-- migrating an existing fleet to profiles, layouts and reinstallable
-  machines;
-- Ansible roles, hardening and security baselines, monitoring;
-- support for more providers, operating systems or setups in ump itself;
-- operating a fleet, or training your team to.
-
-Inquiries are welcome through the contact form at
-[zhurko.de/contact](https://zhurko.de/contact/).
