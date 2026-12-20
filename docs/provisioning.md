@@ -850,10 +850,6 @@ deploy them with `nixos-rebuild --target-host`, `deploy-rs` or
 `colmena`. ump puts a NixOS server into the inventory all the same:
 give it a group the plays leave out ([above](#groups-and-playbooks)).
 
-## Help
+## See also
 
-Larger setups, migrations of an existing fleet to profiles and groups,
-or a provisioning design of your own: help is available from the author
-of UMP on a commercial basis, through the contact form at
-[zhurko.de/contact](https://zhurko.de/contact/). See also [next
-steps](next-steps.md).
+- [Next steps](next-steps.md): what comes after ump.
