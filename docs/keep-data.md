@@ -500,4 +500,11 @@ such a decision in QEMU.
 | Options | `--keep-root`, `--format`, a second attempt after a failure, the refusals | `--root` among several systems |
 | Firmware | UEFI (arm64); BIOS with GPT and with MBR (amd64) | md under BIOS; GRUB on several disks |
 
-The machines are QEMU's; no run was on real hardware yet.
+The machines are QEMU's. A real server was reinstalled twice, at Hetzner
+Cloud (BIOS): from Debian 13 to Ubuntu 26.04 with `ump server
+reinstall`, and back with the library, by a program that was killed
+during the shutdown, before the reset and after writing had begun, and
+went on from its checkpoint. LVM with `/home` and an xfs volume under
+`/var/lib/postgresql`, a plain partition, a volume without a file system
+and a locked LUKS volume were the same afterwards, byte for byte. No
+dedicated server has been done yet.

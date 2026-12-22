@@ -83,7 +83,11 @@ As of December 2026, ump does what the [README](../README.md) and the
   partitions, LVM, md, LUKS data volumes, btrfs subvolumes, ZFS pools),
   a plan with a hash shown and confirmed before anything is written;
   Ubuntu and Debian as the new system ([keeping the
-  data](keep-data.md)).
+  data](keep-data.md)). Since v0.12.0 programs can do the same with the
+  library: a decision that names what is replaced and what stays, the
+  running system shut down before the reset, and the installer's own
+  plan compared with the decision before the first write ([keeping the
+  data](library.md#keeping-the-data)).
 - **Provisioning:** Ansible from the infrastructure repository: `ump
   server reinstall` (`--group`) puts the server into the inventory, as
   a host file in the repository or in a central storage, or with ump as
@@ -189,8 +193,8 @@ As of December 2026, ump does what the [README](../README.md) and the
   during the installation; unattended installations that keep the
   data; a shutdown of the running system before the kexec of the direct
   way, which today syncs and remounts read-only and stops no service;
-  runs on real hardware, which the QEMU test's machines stand in for
-  so far ([what was tested](keep-data.md#tests)).
+  runs on dedicated servers: so far it ran in QEMU and on one cloud
+  server ([what was tested](keep-data.md#tests)).
 - **Network.** IPv6 addresses from the provider's network information
   where the rescue system cannot see them; bonds and VLANs.
 - **A way into locked-out servers.** At DigitalOcean (and for servers
