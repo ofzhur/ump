@@ -48,6 +48,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -164,7 +165,11 @@ type Installation struct {
 	// (ErrNoHostKey). Where the provider reports them (Hetzner Robot),
 	// they are checked (provider.HostKeyCallback) and RescueHostKey is
 	// never asked: an arm for which such a provider reports none is
-	// disarmed again, and the step fails with ErrNoHostKey.
+	// disarmed again, and the step fails with ErrNoHostKey. With a decision
+	// of the way keep it should refuse the keys that the program knows as
+	// the server's own: after the reset the server may start its old system
+	// again, and nothing else tells it from the rescue system where the
+	// server was off at first.
 	RescueHostKey ssh.HostKeyCallback
 	// ImageHostKey checks the host key of UMP's rescue system, and
 	// SystemHostKey that of the new system. Both make new keys at their
@@ -240,6 +245,19 @@ type Installation struct {
 	// asks no password. Only with a decision of the way keep; on the direct
 	// way FromRunningSystem is told the user.
 	RunningUser string
+	// RunningHostKey checks the host key of the system that is shut down
+	// before the reset, for a program that knows the server's key from
+	// before: whoever else answers at its address is told nothing, and the
+	// server is not reset (ErrRefused, and the callback's error). A key that
+	// it refuses is not the end where the server has another one, of
+	// another type, that it takes. It gets plain keys, never a certificate:
+	// where Client.HostKey is an *ssh.Certificate, its Key is the one. It
+	// is asked about whatever runs there, also UMP's rescue system of an
+	// earlier installation, whose key Checkpoint.HostKeys has, and the
+	// provider's. Without it the installation takes the key that it read
+	// before the arm, or shown at that login. Only with a decision of the
+	// way keep.
+	RunningHostKey ssh.HostKeyCallback
 	// Waits are how long the steps wait; zero values are the defaults.
 	Waits Waits
 }
@@ -253,7 +271,9 @@ type Waits struct {
 	// stop answering; 90 seconds. The host key tells the systems apart
 	// as well, so the wait goes on after it. A step that resumes after
 	// its record tries as long to reach the system its side effect may
-	// have ended before it takes that system for gone.
+	// have ended before it takes that system for gone. The provider has as
+	// long to say that the rescue system is armed, before a server that was
+	// shut down is reset.
 	Down time.Duration
 	// Shutdown is how long the system that the server runs may take to shut
 	// down, where that comes before the reset (PhaseShutdown); 5 minutes.
@@ -745,9 +765,9 @@ func keepable(key ssh.PublicKey) bool {
 
 // refusing wraps a host key check so that it refuses the keys of the
 // systems named (by their key lines), any key the provider reported for
-// its rescue system (rescue: Checkpoint.Rescue) and a key too long for a
-// checkpoint (keepable), before it asks check; a nil check accepts every
-// other key.
+// its rescue system and any that the server showed earlier (rescue:
+// Checkpoint.Rescue), and a key too long for a checkpoint (keepable),
+// before it asks check; a nil check accepts every other key.
 func refusing(keys map[string]string, rescue *Rescue, check ssh.HostKeyCallback) ssh.HostKeyCallback {
 	gone := map[string]string{}
 	for system, line := range keys {
@@ -756,8 +776,9 @@ func refusing(keys map[string]string, rescue *Rescue, check ssh.HostKeyCallback)
 		}
 	}
 	var reported []provider.HostKeyFingerprint
+	var earlier []string
 	if rescue != nil {
-		reported = rescue.HostKeyFingerprints
+		reported, earlier = rescue.HostKeyFingerprints, rescue.EarlierHostKeys
 	}
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		if !keepable(key) {
@@ -768,6 +789,9 @@ func refusing(keys map[string]string, rescue *Rescue, check ssh.HostKeyCallback)
 		}
 		if len(reported) > 0 && iprov.CheckHostKey(reported, key) == nil {
 			return &errGoneSystem{system: sysRescue, key: ssh.FingerprintSHA256(key)}
+		}
+		if fp := ssh.FingerprintSHA256(key); slices.Contains(earlier, fp) {
+			return &errGoneSystem{system: sysRunning, key: fp}
 		}
 		if check == nil {
 			return nil

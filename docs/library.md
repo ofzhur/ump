@@ -791,7 +791,7 @@ stops at the first that fails, the checkpoint saying where.
 
 | Step | Function | What it does | Resumed after its record |
 |---|---|---|---|
-| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, shuts the running system down where its [data is kept](#keeping-the-data), resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; where a shutdown may have gone out and a system still answers, the step starts over; a server that an earlier call shut down is looked at again before the reset; a reset that may have gone out is not sent again |
+| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, shuts the running system down where its [data is kept](#keeping-the-data), resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; where a shutdown may have gone out and a system still answers, the step waits for one that took the command, and starts over; a server that an earlier call shut down is looked at again before the reset, and a rescue system that is not armed any more is armed again; a reset that may have gone out is not sent again |
 | `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
 | `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) and its word, and pins its host key | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
 | `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision, and with the way `keep` the installer's plan too; writes nothing | looks again |
@@ -1041,6 +1041,7 @@ d, plan := survey.Decide(disks.Wish{Way: disks.WayKeep})
 // show plan.Gone, plan.Stays and plan.Warnings, and ask
 in.Disks = d
 in.RunningUser = "admin"                // who may shut the running system down; root when empty
+in.RunningHostKey = ssh.FixedHostKey(k) // the server's host key, where the program knows it
 in.Planned = func(text []byte) { /* keep the installer's plan */ }
 cp, err := install.Start(in)
 err = install.Run(ctx, in, &cp)
@@ -1058,12 +1059,14 @@ err = install.Run(ctx, in, &cp)
 - **The running system is shut down before the reset** (the phase
   `shutdown`), so that its file systems are unmounted. `RunningUser` logs
   in on `RunningPort`, as root or with a `sudo` that asks no password, and
-  with the host key that was read before, where one could be read ([host
-  keys on the way](#host-keys-on-the-way)). The system is down when it took
-  the command (its exit status, or a port that refuses connections since)
-  and nothing answered after that for `Waits.Quiet`, 10 seconds. It has
+  with a host key that `RunningHostKey` takes ([host keys on the
+  way](#host-keys-on-the-way)). The system is down when it took the command
+  (its exit status, or a port that refuses connections since) and nothing
+  answered after that for `Waits.Quiet`, 10 seconds. It has
   `Waits.Shutdown` for that, 5 minutes. A server that is off needs no
-  shutdown. From there until the reset the server runs nothing: a program
+  shutdown. One that somebody restarts meanwhile, into the rescue system
+  that is armed, needs no reset, where the provider reports that system's
+  host keys. From there until the reset the server runs nothing: a program
   that gives up then resets it, as after every step before the installer.
 - **A server that was not shut down is not reset.** Where its system lets
   nobody in, or is not down after `Waits.Shutdown`, the step ends with
@@ -1073,12 +1076,25 @@ err = install.Run(ctx, in, &cp)
   is refused until somebody switches the server off or resets it. Where
   there is no way to the server from here, nothing is known about it: the
   step ends with `ErrWaited` and keeps its place.
-- **Another call looks again.** Between the shutdown and the reset of a
-  later call somebody may have started the old system. So that call looks
-  for `Waits.Down` whether the server is still down, and shuts down what
-  runs there. Where the provider's rescue system runs already, it goes on
-  without a reset. A server that starts and is silent for longer than that
-  looks like one that is down.
+- **Another call looks again.** A system that took the command and still
+  answers has `Waits.Shutdown` to go down. Between the shutdown and the
+  reset of a later call somebody may have started the old system. So that
+  call looks for `Waits.Down` whether the server is still down, and shuts
+  down what runs there. Where the provider's rescue system runs already, and
+  the provider reported its host keys, it goes on without a reset. After
+  `Restart` the step looks in the same way, then arms and resets again. A
+  server that starts and is silent for longer than that looks like one that
+  is down.
+- **It is reset only while the rescue system is armed:** a reset without it
+  starts the old system. A start in between may use the arm up, somebody
+  may disarm it, and Hetzner's runs out after an hour. So the step asks the
+  provider (`RescueEnabled`) right before the reset. Where nothing is armed,
+  it looks again whether the server is still down, and arms once more. Where
+  the provider denies that arm too, the step ends with `ErrWaited`, and
+  where it does not answer, with its error. The server is not reset then,
+  and stays down; another call goes on from there. A provider of your own
+  has to answer `RescueEnabled` truthfully; its answer may lag behind the
+  arm by `Waits.Down`.
 - **A `Dial` of your own** is asked whether the server is down: a timeout
   and "no route to host" are silence, and "connection refused" is a kernel
   that runs. Any other error, and one that names another address (a jump
@@ -1144,8 +1160,24 @@ one is the login that shuts the running system down before the reset, where
 its [data is kept](#keeping-the-data). It holds the server to the key that
 it showed before the arm. Where none could be read then, and on port 22
 beside another `RunningPort`, it holds it to the one that it shows at that
-login. Nobody checked either. It sends no password, and nothing but the
-commands for the shutdown. The others:
+login, and keeps that one: it tells the old system from the rescue system
+after the reset. The step may start over while the rescue system of an
+earlier attempt runs, so the keys that the server showed before count as
+well (`Rescue.EarlierHostKeys`, 8 at most). The login sends no password, and
+nothing but the commands for the shutdown. Nobody checked the key, though.
+Another machine that answers at the address, and lets the keys in, could be
+shut down in the server's place, and the server reset while it runs. So give
+`RunningHostKey` where the program knows the server's key, from the login of
+its look at the disks at the latest: `Client.HostKey` has it (where that is
+an `*ssh.Certificate`, take its `Key`: the callback gets plain keys only). A
+key that it refuses is no obstacle where the server has another one, of
+another type, that it takes. With none that it takes the step ends with
+`ErrRefused` and the callback's error, and the server is not reset. It is
+asked about whatever runs there, also about UMP's rescue system where an
+earlier installation left the server in it (`Checkpoint.HostKeys.Image`).
+The provider's own rescue system, of an earlier attempt that did not get in,
+has a key that nobody knows: then somebody starts the server from its disks,
+or switches it off, and the next call goes on. The others:
 
 - **The provider's rescue system:** against the fingerprints the
   provider reported (`HostKeyCallback` of the [host keys](#host-keys)).
@@ -1156,7 +1188,11 @@ commands for the shutdown. The others:
   the rescue system is disarmed again and the step fails with
   `ErrNoHostKey`, also when the program gave a `RescueHostKey`, which is
   not taken in their place: before the reset, or, at a provider that
-  reboots into its rescue system as it arms it, after that reboot.
+  reboots into its rescue system as it arms it, after that reboot. Where the
+  data is kept, a `RescueHostKey` should refuse the keys that the program
+  knows as the server's own: after the reset the server may start its old
+  system again. Of a server that was off at first nothing else tells that
+  one from the rescue system, and the jump would end it without a shutdown.
 - **UMP's rescue system** makes new host keys when it boots, and
   nothing reports them before. It proves its key by a word instead:
   `LoadImage` makes 16 random bytes for each run of the entry script and
@@ -1908,16 +1944,17 @@ New in v0.12.0. Nothing that was there changed its name.
 `Decision.Covers` with `KeepPlan` and `ParseKeepPlan`,
 `Decision.Replaced`, the differences `DiffPlan` and `DiffNotMounted`, and
 of a `System` its `Subvol`, its `Mounts` (`SystemMount`), `Scratch` and
-`ScratchNames`. In `pkg/install`: `Installation.Planned` and
-`RunningUser`, `Waits.Shutdown` and `Waits.Quiet`, `PhaseShutdown`,
-`Rescue.Halted` and `Rescue.Down`, and `Plan`, `Root` and `Places` of
-`CheckedDisks`. In `pkg/provider`: `RescueRebooter`. In
-`pkg/install/installtest`: `LVMSurvey`, `Options.Plan`,
+`ScratchNames`. In `pkg/install`: `Installation.Planned`, `RunningUser`
+and `RunningHostKey`, `Waits.Shutdown` and `Waits.Quiet`, `PhaseShutdown`,
+`Rescue.Halted`, `Rescue.Down` and `Rescue.EarlierHostKeys`, and `Plan`,
+`Root` and `Places` of `CheckedDisks`. In `pkg/provider`:
+`RescueRebooter`. In `pkg/install/installtest`: `LVMSurvey`, `Options.Plan`,
 `Options.ShutdownTime`, `SystemStopping`, `SystemHalted` and
 `Provider.RescueReboots`; a machine that is off lets connections run out
-of time, where v0.11.1 refused them, and with `Provider.ArmReboots` the
-rescue system is on until `DisableRescue`, which resets the machine, where
-v0.11.1 had it used up by the boot. It needs a storage whose `install.sh`
+of time, where v0.11.1 refused them, an arm changes the keys of the next
+rescue system alone, and with `Provider.ArmReboots` the rescue system is on
+until `DisableRescue`, which resets the machine, where v0.11.1 had it used
+up by the boot. It needs a storage whose `install.sh`
 has the feature `keep-plan` as well. A version that does not know the phase
 `shutdown` refuses such a checkpoint (`ErrCheckpoint`), and changes nothing.
 

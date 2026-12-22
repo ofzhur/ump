@@ -677,12 +677,16 @@ func TestAnotherDecision(t *testing.T) {
 }
 
 // TestOldSystemStarts: the new system is installed, and the machine starts
-// the one it ran before.
+// the one it ran before, also where the provider's rescue system of an earlier
+// attempt showed its key since.
 func TestOldSystemStarts(t *testing.T) {
-	for _, port := range []int{0, 2222} {
+	for i, port := range []int{0, 2222, 0} {
 		r := newDisksRig(t, installtest.Options{OldSystemStarts: true, RunningPort: port})
 		r.in.RunningPort, r.in.Waits.System = port, 400*time.Millisecond
 		cp := r.to(StepVerify)
+		if i == 2 {
+			cp.runs(hostKeyLine(newSigner(t).PublicKey()))
+		}
 		err := Verify(context.Background(), r.in, &cp)
 		if !errors.Is(err, ErrOldSystem) || !errors.Is(err, ErrWaited) || cp.Step != StepVerify || !cp.MayHaveWritten() ||
 			err.Error() != "the new system is installed, but web-01 started the system it ran before: an old system on a disk that stays may start first" {

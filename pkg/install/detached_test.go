@@ -706,6 +706,10 @@ func TestLargestCheckpoint(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		registered = append(registered, ssh.FingerprintLegacyMD5(rsaKey))
 	}
+	var earlier []string
+	for range maxEarlierHostKeys {
+		earlier = append(earlier, ssh.FingerprintSHA256(rsaKey))
+	}
 	for _, f := range []func(*Checkpoint){
 		func(cp *Checkpoint) { cp.Recorded.Facts = keptFacts(facts) },
 		func(cp *Checkpoint) {
@@ -719,7 +723,7 @@ func TestLargestCheckpoint(t *testing.T) {
 			ImageVersion: strings.Repeat("v", 64),
 			ImageWord:    strings.Repeat("f", 64),
 			HostKeys:     HostKeys{Running: long, Rescue: long, Image: long, ImageProved: true, System: recorded[2]},
-			Rescue:       &Rescue{HostKeyFingerprints: fps, RegisteredKeys: registered, WasUp: true, Armed: true},
+			Rescue:       &Rescue{HostKeyFingerprints: fps, RegisteredKeys: registered, WasUp: true, Halted: true, Down: true, Armed: true, EarlierHostKeys: earlier},
 			DiskBoot:     true,
 			Run:          &InstallerRun{ID: strings.Repeat("r", 64), Detached: true, Offset: 1 << 40, Ended: true, RecordUnread: true},
 			Wrote:        true,

@@ -96,7 +96,9 @@ func RegisteredOnly(fingerprints []string) *RescueInfo {
 
 // Rescue is implemented by providers that can boot a machine into a
 // rescue system. EnableRescue only arms it for the next boot; the caller
-// reboots the machine.
+// reboots the machine. RescueEnabled says whether it is armed: an
+// installation that shut the machine down to keep its data does not reset
+// it otherwise.
 type Rescue interface {
 	Provider
 	RescueEnabled(ctx context.Context, m Machine) (bool, error)

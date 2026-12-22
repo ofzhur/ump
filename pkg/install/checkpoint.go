@@ -338,6 +338,12 @@ type Rescue struct {
 	// then, and an entry that finds such an arm replaces it, since it is
 	// its own.
 	Armed bool `json:"armed,omitempty"`
+	// EarlierHostKeys are the SHA-256 fingerprints of the host keys that the
+	// server showed before HostKeys.Running, and of those that
+	// RunningHostKey refused; 8 at most. After the reset a system that shows
+	// one is not taken for the rescue system: it ran before, and may have
+	// started again.
+	EarlierHostKeys []string `json:"earlier_host_keys,omitempty"`
 }
 
 // System is what the new system says of itself.

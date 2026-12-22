@@ -7,6 +7,11 @@ package install
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +82,17 @@ func TestShutdownHangs(t *testing.T) {
 		t.Errorf("the side effects: %s", got)
 	}
 	r.check()
+
+	// it answers on, on port 22, where it was told
+	r = newKeepRig(t, installtest.Options{Exec: func(c *installtest.Command) (int, bool) {
+		return 0, c.Line == iinst.HaltCommand(false, false)
+	}})
+	r.in.RunningPort, r.in.Waits.Shutdown = 2222, 200*time.Millisecond
+	if cp, err = Start(r.in); err != nil {
+		t.Fatal(err)
+	}
+	err = Run(context.Background(), r.in, &cp)
+	r.notReset(cp, err, "db-01 did not shut down within "+fmtWait(200*time.Millisecond)+". Nothing was written and it was not reset: stop what hangs there, or choose another way")
 }
 
 // TestShutdownNotLetIn: a running system that does not let the installation
@@ -158,6 +174,339 @@ func TestShutdownOtherSystem(t *testing.T) {
 	r.notReset(cp, err, err.Error())
 	if n := other.Count("shutdown"); n != 0 {
 		t.Error("another server was shut down")
+	}
+}
+
+// TestShutdownKnownHostKey: a program that knows the server's host key has
+// nobody else shut down in its place, also one that answered before the arm
+// already.
+func TestShutdownKnownHostKey(t *testing.T) {
+	errNotIt := errors.New("not the key of the last look")
+	knows := func(keys ...ssh.PublicKey) (ssh.HostKeyCallback, *[]string) {
+		var asked []string
+		return func(host string, remote net.Addr, key ssh.PublicKey) error {
+			if remote == nil {
+				return errors.New("no address")
+			}
+			asked = append(asked, key.Type())
+			if slices.ContainsFunc(keys, func(k ssh.PublicKey) bool { return bytes.Equal(k.Marshal(), key.Marshal()) }) {
+				return nil
+			}
+			return errNotIt
+		}, &asked
+	}
+	run := func(r *rig) (Checkpoint, error) {
+		cp, err := Start(r.in)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return cp, Run(context.Background(), r.in, &cp)
+	}
+	const all, notKnown = "arm,shutdown,reset,entry,install,reboot", "db-01 could not be shut down: what answers there is not known as its system ("
+
+	for i, want := range []string{"ssh-ed25519", "ssh-ed25519 ecdsa-sha2-nistp256"} {
+		t.Run("it has the key as "+want, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{})
+			var asked *[]string
+			r.in.RunningHostKey, asked = knows(r.m.HostKeys(installtest.SystemRunning)[i])
+			if _, err := run(r); err != nil || r.effects() != all {
+				t.Fatalf("%v, %s\n%s", err, r.effects(), r.lines())
+			}
+			if got := strings.Join(*asked, " "); got != want {
+				t.Errorf("asked about %s", got)
+			}
+			r.check()
+		})
+	}
+	t.Run("the way is gone between two types", func(t *testing.T) {
+		r := newKeepRig(t, installtest.Options{})
+		check, _ := knows(r.m.HostKeys(installtest.SystemRunning)[1])
+		var fail, failed bool
+		r.in.RunningHostKey = func(host string, remote net.Addr, key ssh.PublicKey) error {
+			err := check(host, remote, key)
+			fail = err != nil && !failed
+			return err
+		}
+		r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if fail {
+				fail, failed = false, true
+				return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ETIMEDOUT}
+			}
+			return r.m.Dial(ctx, network, addr)
+		}
+		if _, err := run(r); err != nil || !failed || r.effects() != all {
+			t.Fatalf("%v, failed %v, %s\n%s", err, failed, r.effects(), r.lines())
+		}
+		r.check()
+	})
+	t.Run("the way is gone after a key that is refused", func(t *testing.T) {
+		r := newKeepRig(t, installtest.Options{})
+		r.in.Waits.Down = 100 * time.Millisecond
+		var gone bool
+		r.in.RunningHostKey = func(string, net.Addr, ssh.PublicKey) error {
+			gone = true
+			return errNotIt
+		}
+		r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if gone {
+				return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+			}
+			return r.m.Dial(ctx, network, addr)
+		}
+		cp, err := run(r)
+		if !errors.Is(err, errNotIt) || !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Errorf("%v", err)
+		}
+		r.notReset(cp, err, "db-01 could not be shut down: the login on port 22 failed (ssh root@"+r.in.address()+":22: dial tcp: connection refused), and a host key that port 22 showed is not known as its system's (host key ssh-ed25519 "+ssh.FingerprintSHA256(r.m.HostKey(installtest.SystemRunning))+": not the key of the last look). Nothing was written and it was not reset: let the installation in on port 22, or switch the server off, and call again. If a rescue system answers on port 22, start the server from its disks first")
+	})
+	t.Run("another server answers", func(t *testing.T) {
+		r := newKeepRig(t, installtest.Options{})
+		other, err := installtest.Start(installtest.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		other.Allow(installtest.SystemRunning, "root", r.key.PublicKey())
+		var asked *[]string
+		r.in.RunningHostKey, asked = knows(r.m.HostKeys(installtest.SystemRunning)...)
+		r.in.Dial = other.Dial
+		cp, err := run(r)
+		if !errors.Is(err, errNotIt) {
+			t.Errorf("%v", err)
+		}
+		r.notReset(cp, err, "db-01 could not be shut down: what answers there is not known as its system (host key ssh-ed25519 "+ssh.FingerprintSHA256(other.HostKey(installtest.SystemRunning))+": not the key of the last look). Nothing was written and it was not reset: look at what answers at "+r.in.address()+". If it is a rescue system, start the server from its disks, or switch it off, and call again")
+		if got := strings.Join(*asked, " "); got != "ssh-ed25519 ecdsa-sha2-nistp256" || r.effects() != "arm,disarm" || other.Count("shutdown") != 0 {
+			t.Errorf("asked about %s; the side effects: %s, there %d shutdowns", got, r.effects(), other.Count("shutdown"))
+		}
+	})
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("on port 22 beside the system's own/%v", closed), func(t *testing.T) {
+			// another server on 22, and on the system's port nothing, or the
+			// system, whose user has no shell
+			r := newKeepRig(t, installtest.Options{RunningPort: 2222})
+			other, err := installtest.Start(installtest.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			other.Allow(installtest.SystemRunning, "root", r.key.PublicKey())
+			r.in.RunningPort, r.in.Waits.Down = 2222, 100*time.Millisecond
+			r.in.RunningHostKey, _ = knows(r.m.HostKeys(installtest.SystemRunning)...)
+			why := "dial tcp: connection refused"
+			if closed {
+				why = "it did not say who logged in (exit status 1)"
+				r.m.Configure(func(o *installtest.Options) {
+					o.Exec = func(c *installtest.Command) (int, bool) {
+						fmt.Fprintln(c.Stdout, "This account is closed.")
+						return 1, true
+					}
+				})
+			}
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				switch {
+				case strings.HasSuffix(addr, ":22"):
+					return other.Dial(ctx, network, addr)
+				case closed:
+					return r.m.Dial(ctx, network, addr)
+				}
+				return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+			}
+			cp, err := run(r)
+			if !errors.Is(err, errNotIt) {
+				t.Errorf("%v", err)
+			}
+			r.notReset(cp, err, "db-01 could not be shut down: the login on port 2222 failed ("+why+"), and a host key that port 22 showed is not known as its system's (host key ssh-ed25519 "+ssh.FingerprintSHA256(other.HostKey(installtest.SystemRunning))+": not the key of the last look). Nothing was written and it was not reset: let the installation in on port 2222, or switch the server off, and call again. If a rescue system answers on port 22, start the server from its disks first")
+			if r.effects() != "arm,disarm" || other.Count("shutdown") != 0 {
+				t.Errorf("the side effects: %s, there %d shutdowns", r.effects(), other.Count("shutdown"))
+			}
+		})
+	}
+	for _, types := range []string{"both types", "one type"} {
+		t.Run("another server answers since the arm/"+types, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{})
+			other, err := installtest.Start(installtest.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			other.Allow(installtest.SystemRunning, "root", r.key.PublicKey())
+			there := other.Dial
+			if types == "one type" {
+				// not that of the key that was read before the arm
+				there, _ = keyServer(t, ecSigner(t, elliptic.P256()))
+			}
+			r.in.RunningHostKey, _ = knows(r.m.HostKeys(installtest.SystemRunning)...)
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if r.count("arm") > 0 {
+					return there(ctx, network, addr)
+				}
+				return r.m.Dial(ctx, network, addr)
+			}
+			cp, err := run(r)
+			if !errors.Is(err, errNotIt) || !strings.HasPrefix(err.Error(), notKnown) {
+				t.Fatalf("%v", err)
+			}
+			r.notReset(cp, err, err.Error())
+			if other.Count("shutdown") != 0 {
+				t.Error("another server was shut down")
+			}
+		})
+	}
+	t.Run("the login is refused", func(t *testing.T) {
+		r := newKeepRig(t, installtest.Options{})
+		r.in.RunningHostKey, _ = knows(r.m.HostKeys(installtest.SystemRunning)[1])
+		key := newSigner(t)
+		r.in.Signers, r.in.Keys = []ssh.Signer{key}, nil
+		r.in.Spec.Users[0].Keys = []string{hostKeyLine(key.PublicKey())}
+		cp, err := run(r)
+		if !errors.Is(err, ErrAuth) || !strings.HasPrefix(err.Error(), "db-01 could not be shut down: its system does not let the installation in to do it (") {
+			t.Fatalf("%v", err)
+		}
+		r.notReset(cp, err, err.Error())
+	})
+}
+
+// keyServer is an SSH server with these host keys that lets everybody in and
+// runs nothing. n counts the connections to it.
+func keyServer(t *testing.T, keys ...ssh.Signer) (dial func(ctx context.Context, network, addr string) (net.Conn, error), n *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	cfg := &ssh.ServerConfig{NoClientAuth: true}
+	for _, k := range keys {
+		cfg.AddHostKey(k)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if _, chans, reqs, err := ssh.NewServerConn(conn, cfg); err == nil {
+					go ssh.DiscardRequests(reqs)
+					for c := range chans {
+						c.Reject(ssh.Prohibited, "it runs nothing")
+					}
+				}
+				conn.Close()
+			}()
+		}
+	}()
+	n = &atomic.Int32{}
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		n.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+	}, n
+}
+
+func ecSigner(t *testing.T, curve elliptic.Curve) ssh.Signer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// TestDialRunning: the login finds the one host key that the program knows
+// among those that the server has, with a connection for each that is refused
+// and one more: a firewall may count them.
+func TestDialRunning(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := ssh.NewSignerFromKey(rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed, before := newSigner(t), newSigner(t)
+	ec256, ec384 := ecSigner(t, elliptic.P256()), ecSigner(t, elliptic.P384())
+	errNotIt := errors.New("not the key of the last look")
+	for _, c := range []struct {
+		name  string
+		has   []ssh.Signer
+		shown ssh.Signer // before the login
+		knows ssh.Signer // nil: another server's
+		asked string
+		dials int32
+		err   error // else errNotIt where it knows none
+	}{
+		{"the one that it showed", []ssh.Signer{ed, rs}, ed, ed, "ssh-ed25519", 1, nil},
+		{"the last type", []ssh.Signer{ed, rs}, ed, rs, "ssh-ed25519 ssh-rsa", 2, nil},
+		{"after two others", []ssh.Signer{rs, ec384, ed}, ed, rs, "ssh-ed25519 ecdsa-sha2-nistp384 ssh-rsa", 3, nil},
+		{"the first type", []ssh.Signer{ed, rs}, rs, ed, "ssh-rsa ssh-ed25519", 2, nil},
+		{"none", []ssh.Signer{ed, ec256, rs}, ed, nil, "ssh-ed25519 ecdsa-sha2-nistp256 ssh-rsa", 4, nil},
+		{"none, and it has one", []ssh.Signer{ed}, ed, nil, "ssh-ed25519", 2, nil},
+		{"none, and it has no key of the type that was shown", []ssh.Signer{ec256, rs}, before, nil, "ecdsa-sha2-nistp256", 1, nil},
+		{"another one than was shown", []ssh.Signer{ec256}, before, ec256, "ecdsa-sha2-nistp256", 1, errOtherHostKey},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dial, dials := keyServer(t, c.has...)
+			var asked []string
+			e := &RescueEntry{Machine: provider.Machine{IPv4: "203.0.113.10"}, Signers: []ssh.Signer{newSigner(t)}, Dial: dial, runningHostKey: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+				asked = append(asked, key.Type())
+				if c.knows != nil && bytes.Equal(key.Marshal(), c.knows.PublicKey().Marshal()) {
+					return nil
+				}
+				return errNotIt
+			}}
+			got, err := e.dialRunning(context.Background(), login{"root", 22}, hostKeyLine(c.shown.PublicKey()))
+			if err == nil {
+				got.Close()
+			}
+			want := c.err
+			if c.knows == nil {
+				want = errNotIt
+				if other, ok := err.(*otherServerError); !ok || other.port != 22 || !bytes.Equal(other.key.Marshal(), c.has[0].PublicKey().Marshal()) {
+					t.Errorf("the key that was refused: %v", err)
+				}
+			}
+			if !errors.Is(err, want) || (err == nil) != (want == nil) {
+				t.Errorf("the login: %v", err)
+			}
+			if got := strings.Join(asked, " "); got != c.asked || dials.Load() != c.dials {
+				t.Errorf("asked about %s over %d connections, not about %s over %d", got, dials.Load(), c.asked, c.dials)
+			}
+		})
+	}
+}
+
+// TestShutdownWayOut: the server is in the rescue system of an earlier
+// attempt, whose key the program does not know. Somebody starts it from its
+// disks, as the error says, and the next call goes on, also while the server
+// starts.
+func TestShutdownWayOut(t *testing.T) {
+	r := newKeepRig(t, installtest.Options{})
+	r.p.Report, r.in.RescueHostKey = installtest.ReportNothing, ssh.InsecureIgnoreHostKey()
+	r.in.RunningHostKey = ssh.FixedHostKey(r.m.HostKey(installtest.SystemRunning))
+	r.in.Waits.Down = time.Minute
+	if _, err := r.m.Arm([]string{hostKeyLine(r.key.PublicKey())}); err != nil {
+		t.Fatal(err)
+	}
+	r.m.Reset()
+	r.upWith(installtest.SystemRescue)
+	cp, err := Start(r.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), r.in, &cp); !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "what answers there is not known as its system (") {
+		t.Fatalf("%v", err)
+	}
+	r.m.PowerOff()
+	r.m.Configure(func(o *installtest.Options) { o.BootDials, o.BootTime = 10, time.Hour })
+	r.m.PowerOn()
+	before := len(r.m.Effects())
+	if err := Run(context.Background(), r.in, &cp); err != nil || strings.Join(r.m.Effects()[before:], ",") != "arm,shutdown,reset,entry,install,reboot" {
+		t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
 	}
 }
 
@@ -345,6 +694,8 @@ func TestShutdownRescueOn(t *testing.T) {
 				r.p.Fail(c.fail, c.err)
 				if err := Run(context.Background(), r.in, &cp); !errors.Is(err, c.err) || errors.Is(err, ErrRefused) || cp.Step != StepEnterProviderRescue || cp.Phase != c.phase || cp.Rescue.Down != (c.phase != "") {
 					t.Fatalf("%v, %+v, %+v", err, cp, cp.Rescue)
+				} else if shut := r.m.System() == installtest.SystemHalted; shut != strings.Contains(err.Error(), "is shut down") {
+					t.Errorf("%s runs: %v", r.m.System(), err)
 				}
 			}
 			if err := Run(context.Background(), r.in, &cp); err != nil || !strings.HasPrefix(r.effects(), first+twice) || r.made(before) != allMade {
@@ -514,12 +865,18 @@ func (r *rig) startedAgain() {
 	r.m.Disarm()
 	r.m.PowerOff()
 	r.m.PowerOn()
-	for deadline := time.Now().Add(10 * time.Second); r.m.System() != installtest.SystemRunning; time.Sleep(5 * time.Millisecond) {
+	r.upWith(installtest.SystemRunning)
+}
+
+// upWith waits until the server has started this system.
+func (r *rig) upWith(system string) {
+	r.t.Helper()
+	for deadline := time.Now().Add(time.Minute); r.m.System() != system; time.Sleep(5 * time.Millisecond) {
 		if conn, err := r.m.Dial(context.Background(), "tcp", r.m.Address()+":22"); err == nil {
 			conn.Close()
 		}
 		if time.Now().After(deadline) {
-			r.t.Fatalf("the old system does not start: %s", r.m.System())
+			r.t.Fatalf("%s does not start: %s", system, r.m.System())
 		}
 	}
 }
@@ -791,8 +1148,570 @@ func TestShutdownStartedAgain(t *testing.T) {
 	}
 }
 
+// TestShutdownStillAnswers: the program ends right after the system took the
+// command to shut down. The system may answer for as long as a shutdown
+// takes, and the next call waits for its end.
+func TestShutdownStillAnswers(t *testing.T) {
+	for _, report := range []installtest.Report{installtest.ReportMD5, installtest.ReportNothing} {
+		for _, shows := range []string{"its host key", "nothing"} {
+			t.Run(fmt.Sprintf("%v/%s", report, shows), func(t *testing.T) {
+				var halts atomic.Int32
+				r := newKeepRig(t, installtest.Options{Exec: func(c *installtest.Command) (int, bool) {
+					if c.Line != iinst.HaltCommand(false, false) {
+						return 0, false
+					}
+					halts.Add(1)
+					return 0, true
+				}})
+				r.p.Report, r.in.RescueHostKey = report, ssh.InsecureIgnoreHostKey()
+				r.in.Waits.Down, r.in.Waits.Shutdown = time.Millisecond, time.Minute
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				r.onRecord(func(cp Checkpoint) error {
+					if cp.Phase == PhaseShutdown && cp.Rescue.Halted {
+						cancel()
+					}
+					return nil
+				})
+				cp, err := Start(r.in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Run(ctx, r.in, &cp); !errors.Is(err, context.Canceled) || !cp.Rescue.Halted || cp.Phase != PhaseShutdown {
+					t.Fatalf("%v, %+v, %+v", err, cp, cp.Rescue)
+				}
+				dials := 0
+				r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if dials++; dials == 40 {
+						r.m.PowerOff() // it is down
+					}
+					if dials < 40 && shows == "nothing" {
+						conn, ended := net.Pipe()
+						ended.Close()
+						return conn, nil
+					}
+					return r.m.Dial(ctx, network, addr)
+				}
+				if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != "arm,power-off,reset,entry,install,reboot" || halts.Load() != 1 {
+					t.Errorf("%v, %s, told %d times\n%s", err, r.effects(), halts.Load(), r.lines())
+				}
+				r.check()
+			})
+		}
+	}
+}
+
+// saysArmed is a provider that answers whether its rescue system is armed as
+// says does, which gets the truth.
+type saysArmed struct {
+	*installtest.Provider
+	says func(armed bool) bool
+}
+
+func (p saysArmed) RescueEnabled(ctx context.Context, m provider.Machine) (bool, error) {
+	on, err := p.Provider.RescueEnabled(ctx, m)
+	return p.says(on), err
+}
+
+// atReset calls f once, at the first record of a server that is down and
+// waits for its reset.
+func (r *rig) atReset(f func() error) {
+	var once sync.Once
+	r.onRecord(func(cp Checkpoint) (err error) {
+		if cp.Phase == PhaseReset && !cp.Started {
+			once.Do(func() { err = f() })
+		}
+		return err
+	})
+}
+
+// TestShutdownArmGone: the rescue system is not armed any more when a server
+// that was shut down waits for its reset, which would start the old system.
+// It is armed again first, and what runs there by then is not cut off.
+func TestShutdownArmGone(t *testing.T) {
+	ended := errors.New("the program ends")
+	disarmed := func(r *rig) { r.m.Disarm() }
+	for _, c := range []struct {
+		name      string
+		off, ends bool // the server is off at first; the program ends meanwhile
+		meanwhile func(r *rig)
+		want      string
+	}{
+		{"disarmed", false, false, disarmed, "arm,shutdown,disarm,arm,reset,entry,install,reboot"},
+		{"disarmed between two calls", false, true, disarmed, "arm,shutdown,disarm,arm,reset,entry,install,reboot"},
+		{"the server was off", true, false, disarmed, "arm,disarm,arm,reset,entry,install,reboot"},
+		{"the server was off, between two calls", true, true, disarmed, "arm,disarm,arm,reset,entry,install,reboot"},
+		{"started into the rescue system", false, false, func(r *rig) {
+			r.m.PowerOff()
+			r.m.PowerOn()
+			r.upWith(installtest.SystemRescue)
+		}, "arm,shutdown,power-off,power-on,entry,install,reboot"},
+		{"started from its disks", false, false, (*rig).startedAgain, "arm,shutdown,disarm,power-off,power-on,arm,shutdown,reset,entry,install,reboot"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{Off: c.off})
+			r.atReset(func() error {
+				c.meanwhile(r)
+				if c.ends {
+					return ended
+				}
+				return nil
+			})
+			cp, err := Start(r.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = Run(context.Background(), r.in, &cp)
+			if c.ends {
+				if !errors.Is(err, ended) {
+					t.Fatalf("%v", err)
+				}
+				cp = r.last()
+				err = Run(context.Background(), r.in, &cp)
+			}
+			if err != nil || r.effects() != c.want {
+				t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
+			}
+			r.check()
+		})
+	}
+}
+
+// noKeys is a provider that reports the host keys of its rescue systems, but
+// for the arm none.
+type noKeys struct {
+	*installtest.Provider
+	arms, none int
+}
+
+func (p *noKeys) EnableRescue(ctx context.Context, m provider.Machine, o provider.RescueOptions) (*provider.RescueInfo, error) {
+	info, err := p.Provider.EnableRescue(ctx, m, o)
+	if p.arms++; info != nil && p.arms == p.none {
+		info.HostKeys, info.HostKeyFingerprints = nil, nil
+	}
+	return info, err
+}
+
+// TestShutdownStartsOver: the step starts over with a server that was shut
+// down for it. Where the server is down still it needs no other shutdown, also
+// where the rescue system is not armed any more. What was started since is
+// shut down first, and where nobody can tell nothing is done.
+func TestShutdownStartsOver(t *testing.T) {
+	lost := func(r *rig) {
+		r.p.Fail("Reboot", &provider.APIError{Provider: "installtest", Status: 504, Message: "gateway timeout"})
+	}
+	const again = ",arm,reset,entry,install,reboot"
+	for _, c := range []struct {
+		name  string
+		setup func(r *rig)
+		calls int   // that fail
+		is    error // the last one's
+		then  func(r *rig)
+		want  string
+	}{
+		{"the reset is lost, and the arm runs out", lost, 2, ErrLookAtServer, func(r *rig) { r.m.Disarm() }, "arm,shutdown,disarm" + again},
+		{"the reset is lost, and somebody starts the server", lost, 2, ErrLookAtServer, (*rig).startedAgain, "arm,shutdown,disarm,power-off,power-on,arm,shutdown,reset,entry,install,reboot"},
+		{"nothing comes up after an arm that reboots", func(r *rig) {
+			r.p.ArmReboots = true
+			r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })
+		}, 1, ErrLookAtServer, func(r *rig) {
+			r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
+		}, "shutdown,arm,reset,disarm,reset,shutdown,arm,reset,entry,install,reset,reset"},
+		{"the second arm reports no host keys", func(r *rig) {
+			r.in.Provider = &noKeys{Provider: r.p, none: 2}
+			r.atReset(func() error { r.m.Disarm(); return nil })
+		}, 1, ErrNoHostKey, func(*rig) {}, "arm,shutdown,disarm,arm,disarm" + again},
+		{"an arm that reboots reports no host keys, and the old system starts", func(r *rig) {
+			r.p.ArmReboots = true
+			r.in.Provider = &noKeys{Provider: r.p, none: 1}
+			r.m.Configure(func(o *installtest.Options) { o.BootDials, o.BootTime = 1<<20, time.Hour })
+			dial := r.in.Dial
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				c, err := dial(ctx, network, addr)
+				if err != nil && r.m.System() == installtest.SystemBooting {
+					err = &net.OpError{Op: "dial", Net: network, Err: errors.New("i/o timeout")}
+				}
+				return c, err
+			}
+		}, 2, ErrRefused, func(r *rig) {
+			r.m.Configure(func(o *installtest.Options) { o.BootTime = time.Millisecond })
+			r.upWith(installtest.SystemRunning)
+		}, "shutdown,arm,reset,reset,shutdown,arm,reset,entry,install,reset,reset"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{})
+			r.in.Waits.Down, r.in.Waits.Rescue = 50*time.Millisecond, 100*time.Millisecond
+			c.setup(r)
+			cp, err := Start(r.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range c.calls {
+				err = Run(context.Background(), r.in, &cp)
+			}
+			if !errors.Is(err, c.is) {
+				t.Fatalf("%v", err)
+			}
+			c.then(r)
+			cp.Restart()
+			if cp.Rescue.Down {
+				// a way that fails says nothing about the server
+				broken, before := r.breakable(), r.effects()
+				broken(errNoNetwork)
+				if err := Run(context.Background(), r.in, &cp); !errors.Is(err, ErrWaited) || !cp.Rescue.Down || r.effects() != before {
+					t.Errorf("without a way: %v, %+v, %s", err, cp.Rescue, r.effects())
+				}
+				broken(nil)
+			}
+			r.in.Waits.Rescue = 5 * time.Second
+			if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != c.want {
+				t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
+			}
+			r.neverCut()
+			r.check()
+		})
+	}
+}
+
+// TestShutdownArmFails: the provider refuses what comes before the reset, or
+// reports no host keys. The error says so where the server's system is shut
+// down by then.
+func TestShutdownArmFails(t *testing.T) {
+	no := &provider.APIError{Provider: "installtest", Status: 403, Message: "not granted"}
+	const shut, refused = "account one: the system of db-01 is shut down, and ", " failed: installtest: not granted (HTTP 403)"
+	late := func(r *rig, method string) {
+		r.in.Waits.Rescue = 50 * time.Millisecond
+		r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })
+		r.onRecord(func(cp Checkpoint) error {
+			if cp.Phase == PhaseWait {
+				r.p.Fail(method, no)
+			}
+			return nil
+		})
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(r *rig)
+		over  bool // the step waits in vain, and starts over
+		want  string
+	}{
+		{"the arm", func(r *rig) { r.p.Fail("EnableRescue", no) }, false, "account one: installtest: not granted (HTTP 403)"},
+		{"the second arm", func(r *rig) {
+			r.atReset(func() error {
+				r.m.Disarm()
+				r.p.Fail("EnableRescue", no)
+				return nil
+			})
+		}, false, shut + "arming the rescue system" + refused},
+		{"an arm that reboots", func(r *rig) {
+			r.p.ArmReboots = true
+			r.p.Fail("EnableRescue", no)
+		}, false, shut + "arming the rescue system" + refused},
+		{"the disarm", func(r *rig) { late(r, "DisableRescue") }, true, shut + "disarming the rescue system" + refused},
+		{"switching it off", func(r *rig) {
+			r.p.ArmReboots = true
+			late(r, "DisableRescue")
+		}, true, shut + "switching the rescue system off" + refused},
+		{"no host keys", func(r *rig) {
+			r.atReset(func() error { r.m.Disarm(); return nil })
+			r.in.Provider = &noKeys{Provider: r.p, none: 2}
+		}, false, "; the rescue system was disarmed, nothing was reset, and the system of db-01 is shut down"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{})
+			r.in.Waits.Down = 50 * time.Millisecond
+			c.setup(r)
+			cp, err := Start(r.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = Run(context.Background(), r.in, &cp)
+			if c.over {
+				if !errors.Is(err, ErrLookAtServer) {
+					t.Fatalf("%v", err)
+				}
+				cp.Restart()
+				err = Run(context.Background(), r.in, &cp)
+			}
+			if err == nil || !strings.HasSuffix(err.Error(), c.want) || strings.HasPrefix(c.want, "account") && err.Error() != c.want {
+				t.Errorf("%v\nnot: %s", err, c.want)
+			}
+			if down := r.m.System() == installtest.SystemHalted; down != strings.Contains(c.want, "is shut down") {
+				t.Errorf("%s runs", r.m.System())
+			}
+			r.check(err)
+		})
+	}
+}
+
+// TestShutdownArmUnknown: a server that was shut down is not reset while its
+// provider does not say that the rescue system is armed, and keeps its place.
+func TestShutdownArmUnknown(t *testing.T) {
+	const all = "arm,shutdown,reset,entry,install,reboot"
+	waits := func(r *rig, cp Checkpoint) {
+		t.Helper()
+		if last := r.last(); r.count("reset") != 0 || r.count("shutdown") != 1 || !r.m.Armed() || cp.Phase != PhaseReset || cp.Started || !cp.Rescue.Down || last.Phase != PhaseReset || last.Started {
+			t.Errorf("%s, armed %v, %+v, %+v", r.effects(), r.m.Armed(), cp, cp.Rescue)
+		}
+	}
+
+	// it does not answer
+	away := errors.New("the provider is away")
+	r := newKeepRig(t, installtest.Options{})
+	r.atReset(func() error { r.p.Fail("RescueEnabled", away); return nil })
+	cp, err := Start(r.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		err := Run(context.Background(), r.in, &cp)
+		if !errors.Is(err, away) || err.Error() != "account one: the system of db-01 is shut down, and it was not reset, since whether the rescue system is still armed cannot be told: the provider is away" {
+			t.Errorf("%v", err)
+		}
+		waits(r, cp)
+		r.p.Fail("RescueEnabled", away)
+	}
+	r.p.RescueEnabled(context.Background(), r.in.Machine) // (takes the error that is left)
+	if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != all {
+		t.Errorf("it answers again: %v, %s\n%s", err, r.effects(), r.lines())
+	}
+	r.check()
+
+	// it always says that nothing is armed
+	r = newKeepRig(t, installtest.Options{})
+	r.in.Provider = saysArmed{r.p, func(bool) bool { return r.count("arm") > 5 }} // (a step that arms on and on ends)
+	if cp, err = Start(r.in); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		err := Run(context.Background(), r.in, &cp)
+		if !errors.Is(err, ErrWaited) || errors.Is(err, ErrRefused) || !strings.HasSuffix(err.Error(), "the provider says that its rescue system of db-01 is not armed, also after it was armed again. The system of db-01 is shut down, and it was not reset: look at it at its provider; calling again goes on from here") || r.count("arm") != 2+i {
+			t.Errorf("%v, %s", err, r.effects())
+		}
+		waits(r, cp)
+	}
+	r.in.Provider = r.p
+	if err := Run(context.Background(), r.in, &cp); err != nil || r.count("shutdown") != 1 || r.count("reset") != 1 {
+		t.Errorf("it says what is so: %v, %s\n%s", err, r.effects(), r.lines())
+	}
+	r.check()
+
+	// its answer lags behind the arm
+	r = newKeepRig(t, installtest.Options{})
+	asked := 0
+	r.in.Provider = saysArmed{r.p, func(armed bool) bool {
+		if armed {
+			asked++
+		}
+		return asked > 5
+	}}
+	r.in.Waits.Down = time.Minute
+	if cp, err = Start(r.in); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != all {
+		t.Errorf("it lags: %v, %s\n%s", err, r.effects(), r.lines())
+	}
+	r.check()
+}
+
+// TestShutdownKeyOfTheLogin: before the arm nothing showed the key of the
+// system that lets the installation in, and the provider reports none. The
+// key that the login saw then tells that system from the rescue system, once
+// somebody starts it from its disks after the reset.
+func TestShutdownKeyOfTheLogin(t *testing.T) {
+	ended := errors.New("the program ends")
+	for _, c := range []struct {
+		name string
+		port int // RunningPort; on 2222 the old system runs another SSH server
+		ends bool
+	}{
+		{"nothing answers before the arm", 22, false},
+		{"nothing answers before the arm, and the program ends", 22, true},
+		{"another key on its port", 2222, false},
+		{"another key on its port, and the program ends", 2222, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{})
+			guest, err := installtest.Start(installtest.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer guest.Close()
+			r.p.Report, r.in.RescueHostKey = installtest.ReportNothing, ssh.InsecureIgnoreHostKey()
+			r.in.RunningPort, r.in.Waits.Rescue = c.port, 200*time.Millisecond
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				switch {
+				case strings.HasSuffix(addr, ":2222") && r.m.System() == installtest.SystemRunning:
+					return guest.Dial(ctx, network, strings.Replace(addr, ":2222", ":22", 1))
+				case c.port == 22 && r.count("arm") == 0:
+					return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("i/o timeout")}
+				}
+				return r.m.Dial(ctx, network, addr)
+			}
+			again := false
+			r.onRecord(func(cp Checkpoint) error {
+				if cp.Phase != PhaseWait || again {
+					return nil
+				}
+				again = true
+				r.m.PowerOff()
+				r.m.PowerOn()
+				r.upWith(installtest.SystemRunning)
+				if c.ends {
+					return ended
+				}
+				return nil
+			})
+			cp, err := Start(r.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = Run(context.Background(), r.in, &cp)
+			if c.ends {
+				if !errors.Is(err, ended) {
+					t.Fatalf("%v", err)
+				}
+				cp = r.last()
+				err = Run(context.Background(), r.in, &cp)
+			}
+			if !errors.Is(err, ErrLookAtServer) || !strings.Contains(err.Error(), "db-01 still runs the system it ran before") || r.effects() != "arm,shutdown,reset,power-off,power-on" {
+				t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
+			}
+			if cp.HostKeys.Running != hostKeyLine(r.m.HostKey(installtest.SystemRunning)) {
+				t.Errorf("the key: %s", cp.HostKeys.Running)
+			}
+			r.check(err)
+		})
+	}
+}
+
+// TestShutdownEarlierKey: the key of the old system was seen, and the call
+// that resets the server does not see it: it starts over in the provider's
+// rescue system, which shows another one, or somebody switched the server off
+// meanwhile. Once the old system starts after that reset, it is not taken for
+// the rescue system, whose keys the provider does not report.
+func TestShutdownEarlierKey(t *testing.T) {
+	ended := errors.New("the program ends")
+	restart := func(r *rig, system string) {
+		r.m.PowerOff()
+		r.m.PowerOn()
+		r.upWith(system)
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(r *rig)
+		is    error // the first call's
+		then  func(r *rig, cp *Checkpoint)
+		ports []int // RunningPort
+	}{
+		{"the program ends before the reset", func(r *rig) {
+			r.atReset(func() error { return ended })
+		}, ended, func(r *rig, cp *Checkpoint) {
+			restart(r, installtest.SystemRescue)
+		}, []int{22, 2222}},
+		{"the rescue system comes late", func(r *rig) {
+			r.in.Waits.Rescue = time.Millisecond
+			r.m.Configure(func(o *installtest.Options) { o.BootDials, o.BootTime = 1<<20, 200*time.Millisecond })
+		}, ErrLookAtServer, func(r *rig, cp *Checkpoint) {
+			r.upWith(installtest.SystemRescue)
+			cp.Restart()
+		}, []int{22, 2222}},
+		{"somebody restarts the server while it shuts down", func(r *rig) {
+			r.in.Waits.Shutdown = 300 * time.Millisecond
+			var once sync.Once
+			r.onRecord(func(cp Checkpoint) error {
+				if cp.Phase == PhaseShutdown && cp.Rescue.Halted {
+					once.Do(func() { restart(r, installtest.SystemRescue) })
+				}
+				return nil
+			})
+		}, ErrRefused, func(*rig, *Checkpoint) {}, []int{22, 2222}},
+		{"the key is refused, and somebody switches the server off", func(r *rig) {
+			r.in.RunningHostKey, r.in.Waits.Down = ssh.FixedHostKey(newSigner(r.t).PublicKey()), 100*time.Millisecond
+		}, ErrRefused, func(r *rig, cp *Checkpoint) {
+			r.m.PowerOff()
+		}, []int{22, 2222, 2200}},
+		{"an arm that reboots, and the old system does not come up without it", func(r *rig) {
+			r.p.ArmReboots, r.in.Waits.Rescue, r.in.Waits.Shutdown, r.in.Waits.Down = true, 50*time.Millisecond, 100*time.Millisecond, 50*time.Millisecond
+			r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })
+		}, ErrLookAtServer, func(r *rig, cp *Checkpoint) {
+			cp.Restart()
+			if err := Run(context.Background(), r.in, cp); !errors.Is(err, ErrRefused) || cp.HostKeys.Running != "" || r.effects() != "shutdown,arm,reset,disarm,reset" {
+				r.t.Fatalf("%v, %s", err, r.effects())
+			}
+			r.m.PowerOff()
+			r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
+		}, []int{22}},
+	} {
+		for _, port := range c.ports {
+			t.Run(fmt.Sprintf("%s/%d", c.name, port), func(t *testing.T) {
+				r := newKeepRig(t, installtest.Options{RunningPort: map[int]int{2222: 2222}[port]})
+				r.p.Report, r.in.RescueHostKey, r.in.RunningPort = installtest.ReportNothing, ssh.InsecureIgnoreHostKey(), port
+				r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if port == 2222 && r.m.System() == installtest.SystemRunning {
+						// its SSH server listens on both
+						addr = strings.TrimSuffix(strings.TrimSuffix(addr, ":22"), ":2222") + ":2222"
+					}
+					return r.m.Dial(ctx, network, addr)
+				}
+				c.setup(r)
+				cp, err := Start(r.in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Run(context.Background(), r.in, &cp); !errors.Is(err, c.is) {
+					t.Fatalf("%v", err)
+				}
+				c.then(r, &cp)
+				data, err := json.Marshal(cp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cp, err = ParseCheckpoint(data); err != nil {
+					t.Fatal(err)
+				}
+
+				r.in.Waits.Rescue = 200 * time.Millisecond
+				r.m.Configure(func(o *installtest.Options) { o.BootDials, o.BootTime = 0, 0 })
+				resets := r.count("reset")
+				var once sync.Once
+				r.onRecord(func(cp Checkpoint) error {
+					if cp.Phase == PhaseWait {
+						once.Do(func() { restart(r, installtest.SystemRunning) })
+					}
+					return nil
+				})
+				err = Run(context.Background(), r.in, &cp)
+				if !errors.Is(err, ErrLookAtServer) || !strings.Contains(err.Error(), "db-01 still runs the system it ran before") || r.count("reset") != resets+1 || r.count("entry") != 0 {
+					t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
+				}
+			})
+		}
+	}
+}
+
+// TestEarlierHostKeys: each key once, and the first ones stay.
+func TestEarlierHostKeys(t *testing.T) {
+	cp := Checkpoint{Rescue: &Rescue{}}
+	var keys, want []string
+	for range 12 {
+		key := newSigner(t).PublicKey()
+		keys, want = append(keys, hostKeyLine(key)), append(want, ssh.FingerprintSHA256(key))
+	}
+	for _, key := range keys {
+		cp.runs(key)
+		cp.runs(key)
+		cp.runs(keys[0])
+	}
+	if got := cp.Rescue.EarlierHostKeys; !slices.Equal(got, want[:8]) || cp.HostKeys.Running != keys[0] {
+		t.Errorf("%q of %q", got, want)
+	}
+}
+
 // TestShutdownStartedIntoRescue: the person's start is the one that the
-// rescue system was armed for: there is nothing to reset.
+// rescue system was armed for: there is nothing to reset, where its host key
+// proves it. Otherwise the step starts over with what runs there.
 func TestShutdownStartedIntoRescue(t *testing.T) {
 	for _, report := range []installtest.Report{installtest.ReportMD5, installtest.ReportNothing} {
 		r := newKeepRig(t, installtest.Options{})
@@ -808,9 +1727,220 @@ func TestShutdownStartedIntoRescue(t *testing.T) {
 		}
 		r.m.PowerOff()
 		r.m.PowerOn()
-		if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != "arm,shutdown,power-off,power-on,entry,install,reboot" {
+		want := "arm,shutdown,power-off,power-on,entry,install,reboot"
+		if report == installtest.ReportNothing {
+			want = "arm,shutdown,power-off,power-on,arm,shutdown,reset,entry,install,reboot"
+		}
+		if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != want {
 			t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
 		}
+	}
+}
+
+// TestShutdownRestartedMeanwhile: somebody restarts the server while its
+// system shuts down, which boots the rescue system that is armed. The
+// installation goes on there where the provider reported its host keys.
+// Otherwise nothing proves what answers, and the old system that comes back
+// did not shut down.
+func TestShutdownRestartedMeanwhile(t *testing.T) {
+	restarted := func(t *testing.T, port int, report installtest.Report, hangs time.Duration, disarmed bool) (*rig, Checkpoint, error) {
+		r := newKeepRig(t, installtest.Options{RunningPort: port, ShutdownTime: hangs})
+		r.in.RunningPort = port
+		r.p.Report = report
+		r.in.RescueHostKey = ssh.InsecureIgnoreHostKey()
+		r.in.RunningHostKey = ssh.FixedHostKey(r.m.HostKey(installtest.SystemRunning))
+		r.in.Waits.Quiet = 5 * time.Second
+		if report == installtest.ReportNothing {
+			r.in.Waits.Shutdown = 500 * time.Millisecond
+		}
+		var once sync.Once
+		r.onRecord(func(cp Checkpoint) error {
+			if cp.Phase == PhaseShutdown && cp.Rescue.Halted {
+				once.Do(func() {
+					if disarmed {
+						r.startedAgain()
+						return
+					}
+					r.m.PowerOff()
+					r.m.PowerOn()
+					if report == installtest.ReportNothing {
+						r.upWith(installtest.SystemRescue)
+					}
+				})
+			}
+			return nil
+		})
+		cp, err := Start(r.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, cp, Run(context.Background(), r.in, &cp)
+	}
+	const own = "db-01 took the command to shut down, and another system answers there now: somebody may have restarted it into the provider's rescue system. Nothing was written and it was not reset: start the server from its disks, or switch it off, and call again"
+	const beside = "db-01 took the command to shut down, its port 2222 takes no connections any more, and another SSH server answers on port 22. Nothing was written and it was not reset: look at what runs there. If somebody restarted it into the provider's rescue system, start the server from its disks, or switch it off, and call again; else stop what hangs there"
+	for _, c := range []struct {
+		port  int
+		hangs time.Duration
+		want  string
+	}{{22, 0, own}, {22, -1, own}, {2222, 0, beside}, {2222, -1, beside}} {
+		r, _, err := restarted(t, c.port, installtest.ReportMD5, c.hangs, false)
+		if err != nil || r.effects() != "arm,shutdown,power-off,power-on,entry,install,reboot" {
+			t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
+		}
+		r.check()
+
+		r, cp, err := restarted(t, c.port, installtest.ReportNothing, c.hangs, false)
+		r.notReset(cp, err, c.want)
+		if r.m.System() != installtest.SystemRescue {
+			t.Errorf("%s runs", r.m.System())
+		}
+
+		r, cp, err = restarted(t, c.port, installtest.ReportNothing, c.hangs, true)
+		r.notReset(cp, err, "db-01 did not shut down within "+fmtWait(500*time.Millisecond)+". Nothing was written and it was not reset: stop what hangs there, or choose another way")
+		if r.m.System() != installtest.SystemRunning {
+			t.Errorf("%s runs", r.m.System())
+		}
+	}
+}
+
+// TestShutdownNotTheRescueSystem: where the provider reports no host keys,
+// nothing that answers before the reset is taken for its rescue system: not
+// the system that was just told to shut down and still answers, and not
+// another machine.
+func TestShutdownNotTheRescueSystem(t *testing.T) {
+	const all = "arm,shutdown,reset,entry,install,reboot"
+	setup := func(t *testing.T, opts installtest.Options) (*rig, *installtest.Machine) {
+		r := newKeepRig(t, opts)
+		r.p.Report = installtest.ReportNothing
+		other, err := installtest.Start(installtest.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { other.Close() })
+		return r, other
+	}
+	// first remembers the first key that it is shown, and takes no other
+	first := func() ssh.HostKeyCallback {
+		var key []byte
+		return func(_ string, _ net.Addr, k ssh.PublicKey) error {
+			if key == nil {
+				key = k.Marshal()
+			}
+			if !bytes.Equal(key, k.Marshal()) {
+				return errors.New("another key than the first one")
+			}
+			return nil
+		}
+	}
+	for _, known := range []bool{false, true} {
+		check := func(r *rig) {
+			if known {
+				r.in.RunningHostKey = ssh.FixedHostKey(r.m.HostKey(installtest.SystemRunning))
+			}
+		}
+		t.Run(fmt.Sprintf("another machine/%v", known), func(t *testing.T) {
+			r, other := setup(t, installtest.Options{})
+			check(r)
+			other.Allow(installtest.SystemRunning, "root", r.key.PublicKey())
+			r.in.RescueHostKey, r.in.Waits.Shutdown = ssh.InsecureIgnoreHostKey(), 500*time.Millisecond
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if r.count("shutdown") > 0 {
+					return other.Dial(ctx, network, addr)
+				}
+				return r.m.Dial(ctx, network, addr)
+			}
+			cp, err := Start(r.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = Run(context.Background(), r.in, &cp)
+			if err == nil || !strings.HasPrefix(err.Error(), "db-01 took the command to shut down, and another system answers there now") {
+				t.Fatalf("%v", err)
+			}
+			r.notReset(cp, err, err.Error())
+			if got := other.Effects(); len(got) != 0 {
+				t.Errorf("done to the other machine: %s", got)
+			}
+		})
+		for _, letsIn := range []bool{false, true} {
+			t.Run(fmt.Sprintf("a guest on port 22/%v/%v", known, letsIn), func(t *testing.T) {
+				r, guest := setup(t, installtest.Options{RunningPort: 2222})
+				check(r)
+				r.in.RunningPort, r.in.RescueHostKey = 2222, first()
+				if letsIn {
+					guest.Allow(installtest.SystemRunning, "root", r.key.PublicKey())
+				}
+				r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if strings.HasSuffix(addr, ":22") && (r.m.System() == installtest.SystemRunning || r.m.System() == installtest.SystemStopping) {
+						return guest.Dial(ctx, network, addr)
+					}
+					return r.m.Dial(ctx, network, addr)
+				}
+				cp, err := Start(r.in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != all || len(guest.Effects()) != 0 {
+					t.Errorf("%v, %s, done to the guest: %s\n%s", err, r.effects(), guest.Effects(), r.lines())
+				}
+				r.check()
+			})
+		}
+	}
+	// the system answers for a moment after it took the command, on port 22,
+	// where the installation got in beside a RunningPort that lets nobody in
+	for _, cut := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the old system itself/%v", cut), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// a call that is cut off by the command leaves nothing that says
+			// that the system took it: the next one tells it again
+			last := map[bool]int32{false: 1, true: 2}[cut]
+			var told atomic.Int32
+			r, closed := setup(t, installtest.Options{Exec: func(c *installtest.Command) (int, bool) {
+				if c.System != installtest.SystemRunning || c.Line != iinst.HaltCommand(false, false) {
+					return 0, false
+				}
+				told.Add(1)
+				if cut {
+					cancel()
+				}
+				return 0, true
+			}})
+			r.in.RunningPort, r.in.RescueHostKey, r.in.Waits.Shutdown = 2222, ssh.InsecureIgnoreHostKey(), time.Minute
+			r.in.RunningHostKey = func(host string, a net.Addr, key ssh.PublicKey) error {
+				return ssh.FixedHostKey(r.m.HostKey(installtest.SystemRunning))(host, a, key)
+			}
+			since := 0
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if strings.HasSuffix(addr, ":2222") && r.m.System() == installtest.SystemRunning {
+					return closed.Dial(ctx, network, strings.Replace(addr, ":2222", ":22", 1))
+				}
+				if told.Load() == last && r.m.System() == installtest.SystemRunning {
+					if since++; since == 20 {
+						r.m.PowerOff() // it is down now
+					}
+				}
+				return r.m.Dial(ctx, network, addr)
+			}
+			cp, err := Start(r.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = Run(ctx, r.in, &cp)
+			want := "arm,power-off,reset,entry,install,reboot"
+			if cut {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("%v, %s", err, r.effects())
+				}
+				cp, want = r.last(), "arm,disarm,"+want
+				err = Run(context.Background(), r.in, &cp)
+			}
+			if err != nil || r.effects() != want || told.Load() != last {
+				t.Errorf("%v, %s, told %d times\n%s", err, r.effects(), told.Load(), r.lines())
+			}
+			r.check()
+		})
 	}
 }
 
