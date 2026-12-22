@@ -141,6 +141,19 @@ func TestBoots(t *testing.T) {
 	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || !strings.HasPrefix(out, "0\nDebian GNU/Linux 12") {
 		t.Errorf("the rescue system's probe: %q %d", out, status)
 	}
+	// another arm is for the next boot, and what runs keeps its key
+	other := newKey(t)
+	next, err := m.Arm([]string{line(other.PublicKey())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := login(t, m, 22, "root", key, ssh.FixedHostKey(keys[0]), ssh.KeyAlgoED25519); err != nil {
+		t.Errorf("the rescue system that runs, after another arm: %v", err)
+	}
+	m.Reset()
+	if _, err := login(t, m, 22, "root", other, ssh.FixedHostKey(next[0]), ssh.KeyAlgoED25519); err != nil {
+		t.Errorf("the rescue system of the second arm: %v", err)
+	}
 	// the arm was used up: the next reset boots the disks
 	m.Reset()
 	if _, err := login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemRunning)), ssh.KeyAlgoED25519); err != nil {
@@ -158,7 +171,7 @@ func TestBoots(t *testing.T) {
 	if _, err := login(t, m, 22, "root", key, ssh.FixedHostKey(m.HostKey(SystemRunning)), ssh.KeyAlgoED25519); err != nil {
 		t.Errorf("the running system after PowerOn: %v", err)
 	}
-	want := []string{"arm", "reset", "reset", "power-off", "power-on"}
+	want := []string{"arm", "reset", "arm", "reset", "reset", "power-off", "power-on"}
 	if got := m.Effects(); !slices.Equal(got, want) {
 		t.Errorf("effects: %v, want %v", got, want)
 	}
@@ -167,6 +180,51 @@ func TestBoots(t *testing.T) {
 	m.Reset()
 	if m.System() != SystemRunning {
 		t.Errorf("a reset that does not take: %s", m.System())
+	}
+}
+
+// TestRescueSystemThatRuns: HostKey and Allow reach the rescue system that
+// runs once nothing is armed for the next boot, also after an arm that was
+// taken back.
+func TestRescueSystemThatRuns(t *testing.T) {
+	m := start(t, Options{})
+	key, later, disarmed := newKey(t), newKey(t), newKey(t)
+	keys, err := m.Arm([]string{line(key.PublicKey())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Reset()
+	in := func(key ssh.Signer, host ssh.PublicKey) error {
+		t.Helper()
+		c, err := login(t, m, 22, "root", key, ssh.FixedHostKey(host), ssh.KeyAlgoED25519)
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+	if err := in(key, m.HostKey(SystemRescue)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := m.Arm([]string{line(key.PublicKey())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(m.HostKey(SystemRescue).Marshal(), next[0].Marshal()) {
+		t.Error("while it is armed, HostKey is not the next boot's")
+	}
+	m.Allow(SystemRescue, "root", later.PublicKey())
+	if err := in(later, keys[0]); err != nil {
+		t.Errorf("a key that was let in while it is armed again: %v", err)
+	}
+	m.Disarm()
+	if !bytes.Equal(m.HostKey(SystemRescue).Marshal(), keys[0].Marshal()) {
+		t.Error("once it is disarmed, HostKey is not that of the system that runs")
+	}
+	m.Allow(SystemRescue, "root", disarmed.PublicKey())
+	for name, key := range map[string]ssh.Signer{"the arm's key": key, "one let in before": later, "one let in now": disarmed} {
+		if err := in(key, m.HostKey(SystemRescue)); err != nil {
+			t.Errorf("disarmed, %s: %v", name, err)
+		}
 	}
 }
 

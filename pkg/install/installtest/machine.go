@@ -277,8 +277,12 @@ type Machine struct {
 	stopping     time.Time
 	keys         map[string]hostKeys
 	users        map[string]map[string][]string
-	armed        bool
-	disks        string // old, new, broken, wiped
+	// rescueKeys and rescueUsers are those of the rescue system that booted
+	// last: another arm changes the next one's alone
+	rescueKeys  *hostKeys
+	rescueUsers map[string][]string
+	armed       bool
+	disks       string // old, new, broken, wiped
 	// survey is what is on the disks (SetDisks), boot the ID of this boot
 	survey   *disks.Survey
 	boot     string
@@ -434,8 +438,8 @@ func (m *Machine) Power() provider.PowerState {
 }
 
 // HostKey is the Ed25519 host key of a system: the rescue system's for
-// its next boot once it is armed, UMP's rescue system's of its last
-// boot; nil for a system that has none yet.
+// its next boot while it is armed, else of its last boot, as UMP's rescue
+// system's; nil for a system that has none yet.
 func (m *Machine) HostKey(system string) ssh.PublicKey {
 	keys := m.HostKeys(system)
 	if len(keys) == 0 {
@@ -456,19 +460,28 @@ func (m *Machine) HostKeys(system string) []ssh.PublicKey {
 }
 
 // Allow lets a key in to a system as user, the running system's root
-// for one.
+// for one. The rescue system lets it in where it runs and at its next boot,
+// until another arm.
 func (m *Machine) Allow(system, user string, key ssh.PublicKey) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.allowLocked(system, user, key)
+	if system == SystemRescue && m.rescueUsers != nil {
+		allow(m.rescueUsers, user, key)
+	}
 }
 
 func (m *Machine) allowLocked(system, user string, key ssh.PublicKey) {
 	if m.users[system] == nil {
 		m.users[system] = map[string][]string{}
 	}
-	if !slices.Contains(m.users[system][user], string(key.Marshal())) {
-		m.users[system][user] = append(m.users[system][user], string(key.Marshal()))
+	allow(m.users[system], user, key)
+}
+
+// allow adds a key to those of user.
+func allow(users map[string][]string, user string, key ssh.PublicKey) {
+	if !slices.Contains(users[user], string(key.Marshal())) {
+		users[user] = append(users[user], string(key.Marshal()))
 	}
 }
 
@@ -587,7 +600,8 @@ func (m *Machine) unlock() {
 
 // Arm arms the provider's rescue system for the next boot, with keys
 // (authorized_keys lines) for root, and returns the host keys it will
-// show (Ed25519, then ECDSA), for a fake provider to report.
+// show (Ed25519, then ECDSA), for a fake provider to report. A rescue
+// system that runs keeps its own.
 func (m *Machine) Arm(keys []string) ([]ssh.PublicKey, error) {
 	var parsed []ssh.PublicKey
 	for _, k := range keys {
@@ -620,6 +634,9 @@ func (m *Machine) Disarm() {
 	if m.armed {
 		m.sideLocked("disarm")
 		m.armed = false
+		if m.rescueKeys != nil {
+			m.keys[SystemRescue], m.users[SystemRescue] = *m.rescueKeys, m.rescueUsers
+		}
 	}
 }
 
@@ -685,6 +702,8 @@ func (m *Machine) bootLocked() {
 	switch {
 	case m.armed:
 		next, m.armed = SystemRescue, false
+		hk := m.keys[SystemRescue]
+		m.rescueKeys, m.rescueUsers = &hk, m.users[SystemRescue]
 	case m.disks == "old", m.disks == "new" && m.opts.OldSystemStarts:
 		next = SystemRunning
 	case m.disks == "new":
@@ -832,7 +851,11 @@ func (m *Machine) configLocked(system string) *ssh.ServerConfig {
 		PublicKeyCallback: func(meta ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if slices.Contains(m.users[system][meta.User()], string(k.Marshal())) {
+			users := m.users[system]
+			if system == SystemRescue && m.rescueKeys != nil {
+				users = m.rescueUsers
+			}
+			if slices.Contains(users[meta.User()], string(k.Marshal())) {
 				return nil, nil
 			}
 			return nil, errors.New("key refused")
@@ -842,6 +865,9 @@ func (m *Machine) configLocked(system string) *ssh.ServerConfig {
 	if !ok {
 		hk, _ = newHostKeys()
 		m.keys[system] = hk
+	}
+	if system == SystemRescue && m.rescueKeys != nil {
+		hk = *m.rescueKeys
 	}
 	cfg.AddHostKey(hk.ed)
 	cfg.AddHostKey(hk.ec)

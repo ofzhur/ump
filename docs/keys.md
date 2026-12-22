@@ -251,6 +251,10 @@ What this does not cover:
   `ssh` that ump starts on your machine, so users of either can read it
   in the list of processes while the script runs. After the first login
   it opens nothing.
+- With `--keep-data --via provider` ump does not check the host key of the
+  system that it shuts down before the reset. Another machine that answers
+  at the address and lets the key in is shut down in its place, and the
+  server is reset while it runs.
 - `ump server disks` without `--rescue`, and of a server that is in the
   UMP rescue system already, checks no host key: somebody on the way can
   say that other things are on the disks.
@@ -262,8 +266,8 @@ What this does not cover:
 
 The provider library checks Robot's for programs ([host
 keys](library.md#host-keys)), and its installation checks the host key
-at every login ([host keys on the
-way](library.md#host-keys-on-the-way)).
+at every login, at the one for that shutdown where the program knows the
+key ([host keys on the way](library.md#host-keys-on-the-way)).
 
 ## Using keys
 

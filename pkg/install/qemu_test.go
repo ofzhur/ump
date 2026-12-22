@@ -94,13 +94,17 @@ func inQEMU(t *testing.T) *Installation {
 // reset is where the test of the shutdown ends.
 type qemuRescue struct {
 	qemuProvider
+	armed  bool
 	resets int
 }
 
 var errQEMUReset = errors.New("the machine would be reset now")
 
-func (*qemuRescue) RescueEnabled(context.Context, provider.Machine) (bool, error) { return false, nil }
-func (*qemuRescue) EnableRescue(context.Context, provider.Machine, provider.RescueOptions) (*provider.RescueInfo, error) {
+func (p *qemuRescue) RescueEnabled(context.Context, provider.Machine) (bool, error) {
+	return p.armed, nil
+}
+func (p *qemuRescue) EnableRescue(context.Context, provider.Machine, provider.RescueOptions) (*provider.RescueInfo, error) {
+	p.armed = true
 	return &provider.RescueInfo{User: "root"}, nil
 }
 func (*qemuRescue) DisableRescue(context.Context, provider.Machine) error { return nil }
