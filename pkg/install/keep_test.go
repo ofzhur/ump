@@ -9,12 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/pkg/disks"
 	"github.com/ofzhur/ump/pkg/install/installtest"
@@ -799,5 +802,149 @@ func TestCheckedPlanJSON(t *testing.T) {
 		if _, err := ParseCheckpoint(data); !errors.Is(err, ErrCheckpoint) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestRebootWhatRuns: where another system than UMP's rescue system answers
+// at the reboot, its host key says whether the server started from its disks.
+// The provider's rescue system is reset, also one that was armed anew and
+// whose key nobody reported; the new system and the old one are left alone,
+// the old one also where it answers on a port of its own.
+func TestRebootWhatRuns(t *testing.T) {
+	const rescue, old, installed = installtest.SystemRescue, installtest.SystemRunning, installtest.SystemInstalled
+	keep, erase, noKeys := newKeepRig, newDisksRig, func(t *testing.T, opts installtest.Options) *rig {
+		r := newKeepRig(t, opts)
+		r.p.Report, r.in.RescueHostKey = installtest.ReportNothing, ssh.InsecureIgnoreHostKey()
+		return r
+	}
+	for _, c := range []struct {
+		name  string
+		rig   func(*testing.T, installtest.Options) *rig
+		opts  installtest.Options
+		port  int // Installation.RunningPort
+		setup func(r *rig, cp *Checkpoint)
+		runs  string // once somebody started the server
+		reset bool
+		is    error
+	}{
+		{"the new system", keep, installtest.Options{}, 0, nil, installed, false, nil},
+		{"the new system, its host key not recorded", keep, installtest.Options{NoRecordKeys: true}, 0, nil, installed, false, nil},
+		{"the provider's rescue system", keep, installtest.Options{}, 0, nil, rescue, true, nil},
+		{"the provider's rescue system with the key it had", noKeys, installtest.Options{NoRecordKeys: true}, 0, func(r *rig, cp *Checkpoint) {
+			cp.HostKeys.Rescue = hostKeyLine(r.m.HostKey(rescue))
+		}, rescue, true, nil},
+		{"the provider's rescue system, no host key of the old system known", erase, installtest.Options{Off: true}, 0, nil, rescue, true, nil},
+		{"some system, no host key of the old system known", keep, installtest.Options{}, 0, func(_ *rig, cp *Checkpoint) {
+			cp.HostKeys.Running = ""
+		}, rescue, false, ErrWaited},
+		{"the old system", keep, installtest.Options{}, 0, nil, old, false, ErrOldSystem},
+		{"the old system by an earlier host key", erase, installtest.Options{}, 0, func(_ *rig, cp *Checkpoint) {
+			cp.runs(hostKeyLine(newSigner(t).PublicKey()))
+		}, old, false, ErrOldSystem},
+		{"the old system on another port", keep, installtest.Options{RunningPort: 2222}, 2222, func(r *rig, _ *Checkpoint) {
+			r.in.Waits.Down = 200 * time.Millisecond
+		}, old, false, ErrOldSystem},
+		{"the old system on another port, and something else on 22", keep, installtest.Options{RunningPort: 2222}, 2222, func(r *rig, _ *Checkpoint) {
+			other, dial := newRig(t, installtest.Options{}), r.in.Dial
+			r.in.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if r.m.System() == old && strings.HasSuffix(addr, ":22") {
+					return other.m.Dial(ctx, network, addr)
+				}
+				return dial(ctx, network, addr)
+			}
+		}, old, false, ErrOldSystem},
+		{"the old system on 22, not on its port", keep, installtest.Options{}, 2222, nil, old, false, ErrOldSystem},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := c.rig(t, c.opts)
+			r.in.RunningPort = c.port
+			cp := r.to(StepReboot)
+			if (cp.HostKeys.System == "") != c.opts.NoRecordKeys || (cp.HostKeys.Running == "") != c.opts.Off {
+				t.Fatalf("host keys: %+v", cp.HostKeys)
+			}
+			// somebody starts the server
+			r.m.Record(Checkpoint{Step: StepReboot, Started: true})
+			switch c.runs {
+			case rescue:
+				if _, err := r.m.Arm([]string{hostKeyLine(r.key.PublicKey())}); err != nil {
+					t.Fatal(err)
+				}
+			case old:
+				r.m.Configure(func(o *installtest.Options) { o.OldSystemStarts = true })
+			}
+			r.m.Reset()
+			r.upWith(c.runs)
+			want := r.effects()
+			if c.reset {
+				want += ",reset"
+			}
+			r.in.Waits.Down = time.Minute
+			if c.setup != nil {
+				c.setup(r, &cp)
+			}
+			if c.is != nil {
+				r.in.Waits.System = 400 * time.Millisecond
+			}
+			err := Run(context.Background(), r.in, &cp)
+			if !errors.Is(err, c.is) || (cp.Step == StepDone) != (c.is == nil) {
+				t.Errorf("%v, step %s\n%s", err, cp.Step, r.lines())
+			}
+			if got := r.effects(); got != want {
+				t.Errorf("effects: %s\nnot: %s\n%s", got, want, r.lines())
+			}
+		})
+	}
+}
+
+// TestRebootEndsInTheWait: a call that ends while the step waits for UMP's
+// rescue system, which does not answer any more, or while it asks what runs
+// there instead, recorded no reboot: nothing went out. The next call has the
+// provider reset the server.
+func TestRebootEndsInTheWait(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		runs  string
+		dials int32 // the one the call ends at
+	}{
+		{"nothing answers", installtest.SystemImage, 1},
+		{"the provider's rescue system answers", installtest.SystemRescue, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newKeepRig(t, installtest.Options{})
+			cp := r.to(StepReboot)
+			if c.runs == installtest.SystemRescue {
+				r.m.Record(Checkpoint{Step: StepEnterProviderRescue, Started: true}) // as an arm has
+				if _, err := r.m.Arm([]string{hostKeyLine(r.key.PublicKey())}); err != nil {
+					t.Fatal(err)
+				}
+				r.m.Reset()
+				r.upWith(c.runs)
+			}
+			ctx, end := context.WithCancel(context.Background())
+			defer end()
+			var dials atomic.Int32
+			dial := r.in.Dial
+			r.in.Dial = func(dctx context.Context, network, addr string) (net.Conn, error) {
+				n := dials.Add(1)
+				if n == c.dials {
+					end()
+				}
+				if n == c.dials || r.m.System() == installtest.SystemImage {
+					return nil, errNoNetwork
+				}
+				return dial(dctx, network, addr)
+			}
+			r.in.Waits.Down = time.Minute
+			before := r.effects()
+			if err := Reboot(ctx, r.in, &cp); !errors.Is(err, context.Canceled) || cp.Step != StepReboot || cp.Started || r.last().Started || r.effects() != before {
+				t.Fatalf("%v, step %s, started %v, %s", err, cp.Step, cp.Started, r.effects())
+			}
+			r.in.Waits.Down = 50 * time.Millisecond
+			cp = r.last()
+			if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != before+",reset" {
+				t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
+			}
+			r.check()
+		})
 	}
 }

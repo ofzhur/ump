@@ -271,9 +271,13 @@ type Waits struct {
 	// stop answering; 90 seconds. The host key tells the systems apart
 	// as well, so the wait goes on after it. A step that resumes after
 	// its record tries as long to reach the system its side effect may
-	// have ended before it takes that system for gone. The provider has as
-	// long to say that the rescue system is armed, before a server that was
-	// shut down is reset.
+	// have ended before it takes that system for gone. Reboot tries as long
+	// to reach UMP's rescue system, and has the provider reset a server that
+	// answers nothing until then: where the provider starts the server
+	// itself as its rescue system is disarmed (OVHcloud's instances), the
+	// new system has to boot within it. The provider has as long to say that
+	// the rescue system is armed, before a server that was shut down is
+	// reset.
 	Down time.Duration
 	// Shutdown is how long the system that the server runs may take to shut
 	// down, where that comes before the reset (PhaseShutdown); 5 minutes.

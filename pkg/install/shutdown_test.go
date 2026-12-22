@@ -1316,7 +1316,7 @@ func TestShutdownStartsOver(t *testing.T) {
 			r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = true })
 		}, 1, ErrLookAtServer, func(r *rig) {
 			r.m.Configure(func(o *installtest.Options) { o.ResetDoesNotTake = false })
-		}, "shutdown,arm,reset,disarm,reset,shutdown,arm,reset,entry,install,reset,reset"},
+		}, "shutdown,arm,reset,disarm,reset,shutdown,arm,reset,entry,install,reset"},
 		{"the second arm reports no host keys", func(r *rig) {
 			r.in.Provider = &noKeys{Provider: r.p, none: 2}
 			r.atReset(func() error { r.m.Disarm(); return nil })
@@ -1336,7 +1336,7 @@ func TestShutdownStartsOver(t *testing.T) {
 		}, 2, ErrRefused, func(r *rig) {
 			r.m.Configure(func(o *installtest.Options) { o.BootTime = time.Millisecond })
 			r.upWith(installtest.SystemRunning)
-		}, "shutdown,arm,reset,reset,shutdown,arm,reset,entry,install,reset,reset"},
+		}, "shutdown,arm,reset,reset,shutdown,arm,reset,entry,install,reset"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newKeepRig(t, installtest.Options{})
@@ -1364,6 +1364,12 @@ func TestShutdownStartsOver(t *testing.T) {
 				broken(nil)
 			}
 			r.in.Waits.Rescue = 5 * time.Second
+			r.onRecord(func(cp Checkpoint) error {
+				if cp.Step == StepReboot {
+					r.in.Waits.Down = time.Minute // the new system may boot by itself
+				}
+				return nil
+			})
 			if err := Run(context.Background(), r.in, &cp); err != nil || r.effects() != c.want {
 				t.Errorf("%v, %s\n%s", err, r.effects(), r.lines())
 			}
