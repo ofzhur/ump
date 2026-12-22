@@ -666,6 +666,56 @@ func TestRebootWays(t *testing.T) {
 	}
 }
 
+// TestRebootStartedAlready: once the installer is done, somebody may start
+// the server before the step does. The new system is not reset as it runs,
+// also where it boots still, or has no host key of the image's type; the
+// provider's rescue system is, for the server would stay in it.
+func TestRebootStartedAlready(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name     string
+		dials    int // that get no answer first
+		ecdsa    bool
+		recorded bool   // the new system's host key
+		started  string // what runs then
+		down     time.Duration
+		want     string // effects after the installer
+	}{
+		{"it runs", 0, false, true, stInstalled, time.Minute, "disarm"},
+		{"it boots", 3, false, true, stInstalled, time.Minute, "disarm"},
+		{"a host key of another type", 0, true, true, stInstalled, 200 * time.Millisecond, "disarm"},
+		{"the way is gone for a moment", 3, false, true, stImage, time.Minute, "disarm,reboot"},
+		{"the provider's rescue system runs", 0, false, true, stRescue, time.Minute, "disarm,reset"},
+		{"nothing answers", 1 << 30, false, true, "", 200 * time.Millisecond, "disarm,reset"},
+		{"no host key was recorded", 0, false, false, stInstalled, time.Minute, "disarm,reset"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSetup(t)
+			cp := toStep(t, s, StepReboot)
+			s.in.Waits.Down = c.down
+			s.m.mu.Lock()
+			if c.ecdsa {
+				s.m.hostKeys[stInstalled] = s.m.ecdsaKeys[stInstalled]
+			}
+			if c.recorded {
+				cp.HostKeys.System = hostKeyLine(s.m.hostKeys[stInstalled].PublicKey())
+			}
+			s.m.goDownLocked(c.started, c.dials)
+			s.m.mu.Unlock()
+			if err := Reboot(ctx, s.in, &cp); err != nil || cp.Step != StepVerify {
+				t.Fatalf("%v, step %s\n%s", err, cp.Step, s.lines())
+			}
+			got := strings.Join(s.m.effects, ",")
+			if got != "arm,reset,entry,install,"+c.want {
+				t.Errorf("effects: %s\n%s", got, s.lines())
+			}
+			if said := strings.Contains(s.lines(), "web-01 was started already."); said != (c.want == "disarm") {
+				t.Errorf("lines:\n%s", s.lines())
+			}
+		})
+	}
+}
+
 // runAll runs a setup's installation from the start.
 func runAll(ctx context.Context, s *setup) error {
 	cp, err := Start(s.in)

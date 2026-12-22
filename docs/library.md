@@ -755,7 +755,11 @@ err = install.Run(ctx, in, &cp)
   still answers is a verdict only once the program's own bound has
   passed; before that, the program calls again. `Waits.Shutdown` is no
   such wait: leave it at its 5 minutes. A system that is not down by then
-  is `ErrRefused` ([keeping the data](#keeping-the-data)).
+  is `ErrRefused` ([keeping the data](#keeping-the-data)). Leave `Waits.Down`
+  at its 90 seconds, or make it longer, where the provider starts the server
+  itself as its rescue system is disarmed (OVHcloud's instances): `Reboot` has
+  a server reset that answers nothing for so long, also one whose new system
+  still boots.
 - **It picks UMP's rescue system.** Images with the runner
   (`install-run` in the image's `features`) run the installer detached
   from the SSH session, so a program that restarts reattaches to it.
@@ -797,7 +801,7 @@ stops at the first that fails, the checkpoint saying where.
 | `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision, and with the way `keep` the installer's plan too; writes nothing | looks again |
 | `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; it is started again, with `wrote` set before, where the server has an ended run of another ID instead and no call read this one's log; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
 | `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
-| `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute) | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
+| `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute, or no answer for `Waits.Down`); a server that shows the host key of the new system or of the old one runs from its disks already, and is not rebooted, but for a `DiskBooter` | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
 | `verify` | `Verify` | waits until the new system lets the administrator in, with the host key the installer recorded pinned, and reads its name, its root device and `/etc/ump/install` | waits again; when the wait runs out and UMP's rescue system still answers, the checkpoint goes back to `reboot` |
 
 `Start` checks the installation and the way through the provider's
@@ -1957,6 +1961,13 @@ until `DisableRescue`, which resets the machine, where v0.11.1 had it used
 up by the boot. It needs a storage whose `install.sh`
 has the feature `keep-plan` as well. A version that does not know the phase
 `shutdown` refuses such a checkpoint (`ErrCheckpoint`), and changes nothing.
+With every way, `Reboot` leaves a server alone that was started from its disks
+since the installer was done, by somebody or by the provider as its rescue
+system was disarmed (OVHcloud's instances). It has to show a host key the
+checkpoint knows as the new system's or the old one's, within `Waits.Down`; with
+the way `keep`, any key does where one of these is not known. v0.11.1 had the
+provider reset it. A server that answers nothing for so long is reset still, and
+a `DiskBooter` reboots every server as before.
 
 New in v0.11.1. Nothing that was there changed its name.
 

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	iinst "github.com/ofzhur/ump/internal/install"
+	iprov "github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/pkg/provider"
 )
 
@@ -121,7 +122,8 @@ func (in *Installation) probe(ctx context.Context, deadline time.Time, addr, use
 }
 
 // reach logs in to the system pinned at line, at addr and port, when a
-// step resumes after its record, and says whether that system is gone:
+// step resumes after its record and before UMP's rescue system is
+// rebooted, and says whether that system is gone:
 // it shows another host key, or nothing answers there for w.Down. A
 // failure that may pass (a login that timed out, a network that failed)
 // is tried again for that long, so that the step takes its side effect
@@ -431,11 +433,16 @@ func BootFromDisks(ctx context.Context, in *Installation, cp *Checkpoint) error 
 // Reboot reboots the server from UMP's rescue system into the new
 // system: over SSH, or through the provider's reset where the provider
 // was switched to boot from the disks or the reboot over SSH failed (or
-// did not end within half a minute). The checkpoint is recorded before;
-// a step that resumes after that record takes the reboot for done once
-// UMP's rescue system is gone (the server shows another host key, or
-// nothing answers for Waits.Down), and reboots again while it still
-// answers with its pinned key, which says that the reboot did not take.
+// did not end within half a minute, or nothing answered for Waits.Down).
+// Where the server runs a system on its disks already, it is not rebooted,
+// for that one has them mounted: a provider may start it as its rescue system
+// is disarmed (OVHcloud's instances), or somebody else. Its host key tells
+// (startedFromDisks), within Waits.Down. A provider that was switched to boot
+// from the disks reboots the server all the same. The checkpoint is recorded
+// right before either reboot; a step that resumes after that record takes the
+// reboot for done once UMP's rescue system is gone (the server shows another
+// host key, or nothing answers for Waits.Down), and reboots again while it
+// still answers with its pinned key, which says that the reboot did not take.
 // Next: Verify.
 func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepReboot
@@ -463,16 +470,19 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		}
 		in.say(step, "UMP's rescue system on %s still answers: the reboot of an earlier run did not take.", cp.Address)
 	}
-	if err := in.started(ctx, cp); err != nil {
-		return err
-	}
 	in.say(step, "Rebooting %s into %s.", m.Name, in.Spec.OS)
 	lead := m.Name + " is installed"
 	byProvider := cp.DiskBoot
 	if !byProvider {
 		rebooted := false
 		if cp.HostKeys.Image != "" {
-			if c, err := in.dialPinned(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image); err == nil {
+			c, _, err := in.reach(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image, in.Waits.withDefaults())
+			switch {
+			case c != nil:
+				if err := in.started(ctx, cp); err != nil {
+					c.Close()
+					return err
+				}
 				// a reboot that does not end within the bound is not taken
 				// for one: the provider resets the server
 				rctx, cancel := context.WithTimeout(ctx, probeTimeout)
@@ -480,6 +490,9 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 				cancel()
 				c.Close()
 				rebooted = rerr == nil && (status == 0 || status == 255) || errors.Is(rerr, ErrConnectionLost)
+			case in.startedFromDisks(ctx, cp, err) && ctx.Err() == nil:
+				in.say(step, "Another system than UMP's rescue system answers on %s: %s was started already.", cp.Address, m.Name)
+				return in.next(ctx, cp, StepVerify)
 			}
 		}
 		if !rebooted {
@@ -496,6 +509,9 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			cp.Started = false
 			return errors.Join(fmt.Errorf("%s, but could not be rebooted over SSH, and provider type %s cannot reboot it; reboot it yourself", lead, m.Provider), in.record(ctx, cp))
 		}
+		if err := in.started(ctx, cp); err != nil {
+			return err
+		}
 		if err := pw.Reboot(ctx, m, provider.RebootHard); err != nil && !errors.Is(err, provider.ErrActionAccepted) {
 			err = fmt.Errorf("account %s: %s, but the reboot failed: %w", m.Account, lead, err)
 			if refused(err) {
@@ -506,6 +522,44 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		}
 	}
 	return in.next(ctx, cp, StepVerify)
+}
+
+// startedFromDisks says whether the server runs a system on its disks where
+// UMP's rescue system does not answer any more, with err: the new system,
+// whose host key the installer recorded, or the old one, which started again.
+// The provider's rescue system is none: somebody may have reset the server
+// into it, and some providers boot it until it is disarmed (OVHcloud's
+// dedicated servers). It shows the key that it had, one that the provider
+// reported, or one that nobody knows. Where the key of the new system or of
+// the old one is not known either, a key that nobody knows is taken for theirs
+// only if the disks keep their data.
+func (in *Installation) startedFromDisks(ctx context.Context, cp *Checkpoint, err error) bool {
+	system, running := cp.HostKeys.System, cp.HostKeys.Running
+	if !errors.Is(err, errOtherHostKey) && !errors.As(err, new(*ssh.AlgorithmNegotiationError)) {
+		// nothing answers there: the old system may on its own port
+		return in.runningPort() != sshPort && in.stillShows(ctx, cp.Address, in.runningPort(), running)
+	}
+	var key ssh.PublicKey
+	if system != "" {
+		key = in.scanHostKey(ctx, cp.Address, sshPort, algorithmsFor(system))
+	}
+	if key == nil {
+		key = in.scanHostKey(ctx, cp.Address, sshPort, hostKeyPreference)
+	}
+	if key == nil {
+		return true
+	}
+	var r Rescue
+	if cp.Rescue != nil {
+		r = *cp.Rescue
+	}
+	switch line := hostKeyLine(key); {
+	case line == cp.HostKeys.Rescue, len(r.HostKeyFingerprints) > 0 && iprov.CheckHostKey(r.HostKeyFingerprints, key) == nil:
+		return false
+	case line == system, line == running, slices.Contains(r.EarlierHostKeys, ssh.FingerprintSHA256(key)), in.stillShows(ctx, cp.Address, in.runningPort(), running):
+		return true
+	}
+	return in.keeps() && (system == "" || running == "")
 }
 
 // Verify waits until the new system lets the specification's
