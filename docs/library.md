@@ -1900,7 +1900,7 @@ or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
 
-New after v0.11.1. Nothing that was there changed its name.
+New in v0.12.0. Nothing that was there changed its name.
 
 [Keeping the data](#keeping-the-data). In `pkg/disks`: `WayKeep`, `Keep`,
 `KeepWish`, `Mount`, `NeedsUnlock`, `Decision.Keep`, `Wish.Keep`,
