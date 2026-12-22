@@ -204,8 +204,17 @@ As of December 2026, ump does what the [README](../README.md) and the
   own hardware through Redfish virtual media (PXE is there), and a
   static list of SSH hosts as the universal fallback. The provider interface is in
   place; see [adding a provider type](providers.md#adding-a-provider-type).
-- **Cloud instances.** Creating and destroying instances for providers
-  that have them, for convenience; Terraform remains the usual way.
+- **Servers at the ISP.** Creating and deleting cloud instances, and
+  ordering and cancelling bare-metal servers where the ISP's API allows
+  it: the instances of Hetzner Cloud, DigitalOcean, Linode, Vultr and
+  OVHcloud; Hetzner Robot (new servers and the server auction),
+  OVHcloud's dedicated servers, Vultr bare metal and Scaleway Elastic
+  Metal; AWS EC2 and GCP with their providers. It lives in the library,
+  like everything else, and the command line offers it; meshi orders and
+  deletes through the same functions. An order is sent once, also when a
+  program stops midway. A deletion or a cancellation loses the disks, so
+  it follows the same decisions about the disks as an install. Terraform
+  stays a way for those who keep their servers there.
 - **Configuration management.** Handing an installed machine over to the
   tool that keeps it configured (Ansible, Salt, Puppet, NixOS's own
   deployments), with the facts ump knows about it (provider, profile,
