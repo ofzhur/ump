@@ -189,11 +189,12 @@ the binary does not pick up an SDK's dependency tree.
    `HardwareReporter` as the API allows. The CLI checks them with type
    assertions, and a command that needs one the provider lacks says so
    instead of failing half-way. Where they apply, add the optional
-   interfaces (`KeyRemover` for the keys `EnableRescue` registers, which
-   it names in `RescueInfo.RegisteredKeys`, after a failure too with
-   `provider.RegisteredOnly`; `Preflight`, `KeylessRescue`), and put
-   the host key fingerprints a rescue system's provider reports into
-   `RescueInfo` both as text (`HostKeys`) and read
+   interfaces (`KeyRegistrar` where the account keeps SSH keys to be
+   chosen for new servers; `KeyRemover` for the keys `EnableRescue`
+   registers, which it names in `RescueInfo.RegisteredKeys`, after a
+   failure too with `provider.RegisteredOnly`; `Preflight`,
+   `KeylessRescue`), and put the host key fingerprints a rescue system's
+   provider reports into `RescueInfo` both as text (`HostKeys`) and read
    (`HostKeyFingerprints`, with `provider.NewHostKeyFingerprint`). Such
    a provider also implements `RescueHostKeyReporter`: by it ump's plan
    and the library know before the arm that host keys will come. One

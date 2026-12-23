@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	iprov "github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/pkg/provider"
 )
 
@@ -37,9 +38,10 @@ const (
 )
 
 // Provider is the provider of a Machine: provider.Provider,
-// provider.Rescue, provider.Power, provider.KeyRemover,
-// provider.RescueHostKeyReporter and provider.RescueRebooter. Its account keeps the keys an arm
-// registers, until RemoveKey. Set its fields before it is used.
+// provider.Rescue, provider.Power, provider.KeyRegistrar,
+// provider.KeyRemover, provider.RescueHostKeyReporter and
+// provider.RescueRebooter. Its account keeps the keys an arm or
+// RegisterKey registers, until RemoveKey. Set its fields before it is used.
 type Provider struct {
 	// Machine is the server.
 	Machine *Machine
@@ -55,7 +57,7 @@ type Provider struct {
 	mu      sync.Mutex
 	on      bool // the mode of ArmReboots
 	fail    map[string][]error
-	account map[string]bool
+	account map[string]string // the keys' names by their fingerprints
 	calls   []string
 }
 
@@ -66,8 +68,8 @@ func NewProvider(m *Machine) *Provider {
 
 // Fail makes the next call of the method named (RescueEnabled,
 // EnableRescue, DisableRescue, PowerState, Reboot, PowerOn, PowerOff,
-// RemoveKey) fail with err, once; errors given for one method come in
-// order. An error that matches provider.ErrActionAccepted comes after
+// RegisterKey, RemoveKey) fail with err, once; errors given for one method
+// come in order. An error that matches provider.ErrActionAccepted comes after
 // the action took effect, as from a provider that accepted it; any
 // other comes before, and nothing happens (a *provider.APIError of 429
 // or 403, for one). An EnableRescue that fails registers the keys first
@@ -89,7 +91,7 @@ func (p *Provider) Calls() []string {
 }
 
 // AccountKeys are the MD5 fingerprints of the keys the account has,
-// those the arms registered and RemoveKey did not remove.
+// those the arms and RegisterKey registered and RemoveKey did not remove.
 func (p *Provider) AccountKeys() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -173,15 +175,9 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 		}
 		lines = append(lines, k.Data)
 		fp := ssh.FingerprintLegacyMD5(pk)
-		p.mu.Lock()
-		if !p.account[fp] {
-			if p.account == nil {
-				p.account = map[string]bool{}
-			}
-			p.account[fp] = true
+		if _, created := p.register(fp, k.Name); created {
 			registered = append(registered, fp)
 		}
-		p.mu.Unlock()
 	}
 	err := p.call(ctx, "EnableRescue")
 	if err != nil && !errors.Is(err, provider.ErrActionAccepted) {
@@ -279,19 +275,54 @@ func (p *Provider) PowerOff(ctx context.Context, m provider.Machine, hard bool) 
 	return err
 }
 
+// register puts a key into the account unless it is there, and returns
+// the name the account has for it and whether this call put it there.
+func (p *Provider) register(fp, name string) (have string, created bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if have, ok := p.account[fp]; ok {
+		return have, false
+	}
+	if p.account == nil {
+		p.account = map[string]string{}
+	}
+	p.account[fp] = name
+	return name, true
+}
+
+// RegisterKey registers a key at the account; one it has stays as it is,
+// under the name it has there. As at Hetzner, a key without an MD5
+// fingerprint to find it by is refused before the provider is asked, and
+// one the account does not have is refused without its Data.
+func (p *Provider) RegisterKey(ctx context.Context, key provider.PublicKey) (provider.RegisteredKey, error) {
+	fp, err := iprov.KeyFingerprint(key)
+	if err != nil {
+		return provider.RegisteredKey{}, err
+	}
+	err = p.call(ctx, "RegisterKey")
+	if err != nil && !errors.Is(err, provider.ErrActionAccepted) {
+		return provider.RegisteredKey{}, err
+	}
+	if _, _, _, _, perr := ssh.ParseAuthorizedKey([]byte(key.Data)); perr != nil && !slices.Contains(p.AccountKeys(), fp) {
+		return provider.RegisteredKey{}, &provider.APIError{Provider: p.Type(), Status: 422, Message: "invalid key " + key.Name}
+	}
+	name, created := p.register(fp, key.Name)
+	if err != nil {
+		return provider.RegisteredKey{}, err
+	}
+	return provider.RegisteredKey{Name: name, Fingerprint: fp, Created: created}, nil
+}
+
 // RemoveKey removes a key from the account; one it does not have is no
-// error.
+// error, and one without an MD5 fingerprint to find it by is refused
+// before the provider is asked.
 func (p *Provider) RemoveKey(ctx context.Context, key provider.PublicKey) error {
-	if err := p.call(ctx, "RemoveKey"); err != nil {
+	fp, err := iprov.KeyFingerprint(key)
+	if err != nil {
 		return err
 	}
-	fp := key.Fingerprint
-	if fp == "" {
-		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(key.Data))
-		if err != nil {
-			return err
-		}
-		fp = ssh.FingerprintLegacyMD5(pk)
+	if err := p.call(ctx, "RemoveKey"); err != nil {
+		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -303,6 +334,7 @@ func (p *Provider) RemoveKey(ctx context.Context, key provider.PublicKey) error 
 var (
 	_ provider.Rescue                = (*Provider)(nil)
 	_ provider.Power                 = (*Provider)(nil)
+	_ provider.KeyRegistrar          = (*Provider)(nil)
 	_ provider.KeyRemover            = (*Provider)(nil)
 	_ provider.RescueHostKeyReporter = (*Provider)(nil)
 	_ provider.RescueRebooter        = (*Provider)(nil)

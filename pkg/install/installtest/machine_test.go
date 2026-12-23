@@ -640,6 +640,54 @@ func TestProvider(t *testing.T) {
 	if err := p.RemoveKey(ctx, keys[0]); err != nil || len(p.AccountKeys()) != 0 {
 		t.Errorf("RemoveKey: %v %v", err, p.AccountKeys())
 	}
+	// a key registered without an arm: refused, registered, found under
+	// the name it has, also by the next arm
+	p.Fail("RegisterKey", &provider.APIError{Provider: "installtest", Status: 403, Message: "read only"})
+	if reg, err := p.RegisterKey(ctx, keys[0]); !errors.As(err, &apiErr) || reg != (provider.RegisteredKey{}) || len(p.AccountKeys()) != 0 {
+		t.Errorf("a refused registration: %+v %v %v", reg, err, p.AccountKeys())
+	}
+	want := provider.RegisteredKey{Name: "ump", Fingerprint: ssh.FingerprintLegacyMD5(key.PublicKey()), Created: true}
+	if reg, err := p.RegisterKey(ctx, keys[0]); err != nil || reg != want {
+		t.Errorf("RegisterKey: %+v %v; want %+v", reg, err, want)
+	}
+	want.Created = false
+	if reg, err := p.RegisterKey(ctx, provider.PublicKey{Name: "other", Fingerprint: want.Fingerprint}); err != nil || reg != want {
+		t.Errorf("RegisterKey of a key the account has: %+v %v; want %+v", reg, err, want)
+	}
+	if reg, err := p.RegisterKey(ctx, provider.PublicKey{Name: "other", Fingerprint: strings.ToUpper(want.Fingerprint)}); err != nil || reg != want {
+		t.Errorf("RegisterKey with the fingerprint in upper case: %+v %v; want %+v", reg, err, want)
+	}
+	if info, err := p.EnableRescue(ctx, m.Listed(), provider.RescueOptions{Keys: keys}); err != nil || len(info.RegisteredKeys) != 0 {
+		t.Errorf("an arm with a registered key: %+v %v", info, err)
+	}
+	// refused as at Hetzner: a fingerprint that is not MD5 before the
+	// provider is asked, a missing key without its data by the provider
+	calls := len(p.Calls())
+	for _, fp := range []string{ssh.FingerprintSHA256(key.PublicKey()), "nonsense"} {
+		bad := provider.PublicKey{Name: "bad", Fingerprint: fp, Data: keys[0].Data}
+		if reg, err := p.RegisterKey(ctx, bad); err == nil || reg != (provider.RegisteredKey{}) {
+			t.Errorf("RegisterKey with the fingerprint %s: %+v %v", fp, reg, err)
+		}
+		if err := p.RemoveKey(ctx, bad); err == nil {
+			t.Errorf("RemoveKey with the fingerprint %s: no error", fp)
+		}
+	}
+	if got := p.Calls(); len(got) != calls {
+		t.Errorf("calls for fingerprints that are not MD5: %v", got[calls:])
+	}
+	missing := provider.PublicKey{Name: "missing", Fingerprint: ssh.FingerprintLegacyMD5(newKey(t).PublicKey())}
+	if reg, err := p.RegisterKey(ctx, missing); !errors.As(err, &apiErr) || apiErr.Status != 422 || reg != (provider.RegisteredKey{}) {
+		t.Errorf("RegisterKey of a missing key without its data: %+v %v", reg, err)
+	}
+	if got := p.AccountKeys(); len(got) != 1 || got[0] != want.Fingerprint {
+		t.Errorf("the account's keys after refusals: %v", got)
+	}
+	if err := p.RemoveKey(ctx, provider.PublicKey{Fingerprint: strings.ToUpper(want.Fingerprint)}); err != nil || len(p.AccountKeys()) != 0 {
+		t.Errorf("RemoveKey with the fingerprint in upper case: %v %v", err, p.AccountKeys())
+	}
+	if err := p.DisableRescue(ctx, m.Listed()); err != nil {
+		t.Error(err)
+	}
 	if on, err := p.RescueEnabled(ctx, m.Listed()); on || err != nil {
 		t.Errorf("RescueEnabled: %v %v", on, err)
 	}

@@ -289,13 +289,13 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 	}
 	var fingerprints, registered []string
 	for _, k := range opts.Keys {
-		fp, created, err := p.client.EnsureKey(ctx, k)
+		key, created, err := p.client.EnsureKey(ctx, k)
 		if err != nil {
 			return provider.RegisteredOnly(registered), err
 		}
-		fingerprints = append(fingerprints, fp)
+		fingerprints = append(fingerprints, key.Fingerprint)
 		if created {
-			registered = append(registered, fp)
+			registered = append(registered, key.Fingerprint)
 		}
 	}
 	r, err := p.client.EnableRescue(ctx, n, fingerprints)
@@ -318,6 +318,21 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 // ReportsRescueHostKeys implements provider.RescueHostKeyReporter:
 // arming the rescue system answers with its host keys' fingerprints.
 func (p *Provider) ReportsRescueHostKeys(m provider.Machine) bool { return true }
+
+// RegisterKey implements provider.KeyRegistrar: the account's keys are
+// listed (GET /key), and a key that is not among them is registered in
+// Robot's key management (POST /key). One request for a key the account
+// has, two for one it does not.
+func (p *Provider) RegisterKey(ctx context.Context, k provider.PublicKey) (provider.RegisteredKey, error) {
+	key, created, err := p.client.EnsureKey(ctx, k)
+	if err != nil {
+		return provider.RegisteredKey{}, err
+	}
+	if key.Fingerprint == "" { // an empty answer, say: nothing tells whether the key is there
+		return provider.RegisteredKey{}, &provider.APIError{Provider: TypeName, Message: "unexpected response: no key in it"}
+	}
+	return provider.RegisteredKey{Name: key.Name, Fingerprint: strings.ToLower(key.Fingerprint), Created: created}, nil
+}
 
 // RemoveKey implements provider.KeyRemover: DELETE /key/{fingerprint}
 // removes the key from Robot's key management, one request.
@@ -1040,31 +1055,31 @@ func (c *Client) ListKeys(ctx context.Context) ([]Key, error) {
 	return out, nil
 }
 
-// EnsureKey returns the fingerprint of the registered key with k's MD5
-// fingerprint (its Fingerprint, else that of its Data), registering k
+// EnsureKey returns the registered key with k's MD5 fingerprint (its
+// Fingerprint, else that of its Data) as Robot has it, registering k
 // when the account does not have it yet; created says that it did. A
 // key without a fingerprint to find it by is refused before any request.
-func (c *Client) EnsureKey(ctx context.Context, k provider.PublicKey) (fingerprint string, created bool, err error) {
+func (c *Client) EnsureKey(ctx context.Context, k provider.PublicKey) (key Key, created bool, err error) {
 	fp, err := provider.KeyFingerprint(k)
 	if err != nil {
-		return "", false, fmt.Errorf("%s: %w", TypeName, err)
+		return Key{}, false, fmt.Errorf("%s: %w", TypeName, err)
 	}
 	keys, err := c.ListKeys(ctx)
 	if err != nil {
-		return "", false, err
+		return Key{}, false, err
 	}
 	for _, have := range keys {
 		if strings.EqualFold(have.Fingerprint, fp) {
-			return have.Fingerprint, false, nil
+			return have, false, nil
 		}
 	}
 	var raw struct {
 		Key Key `json:"key"`
 	}
 	if err := c.postForm(ctx, "/key", url.Values{"name": {k.Name}, "data": {k.Data}}, &raw); err != nil {
-		return "", false, err
+		return Key{}, false, err
 	}
-	return raw.Key.Fingerprint, true, nil
+	return raw.Key, true, nil
 }
 
 // DeleteKey removes a key from the account's key management (DELETE

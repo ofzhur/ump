@@ -51,9 +51,10 @@ import (
 - **The capability interfaces** a provider implements, checked with type
   assertions: `Inventory`, `Describer`, `Renamer`, `ReverseDNS`,
   `Power`, `Rescue` and `HardwareReporter` (see
-  [below](#capabilities)), and the optional `KeyRemover`, `Preflight`,
-  `KeylessRescue`, `DiskBooter`, `RescueHostKeyReporter` and
-  `RescueRebooter` ([optional interfaces](#optional-interfaces)).
+  [below](#capabilities)), and the optional `KeyRegistrar`,
+  `KeyRemover`, `Preflight`, `KeylessRescue`, `DiskBooter`,
+  `RescueHostKeyReporter` and `RescueRebooter` ([optional
+  interfaces](#optional-interfaces)).
 - **Rescue host keys:** `RescueInfo.HostKeyFingerprints`,
   `CheckHostKey`, `HostKeyCallback` and `HostKeyAlgorithms`, which check
   the host key of a rescue system against the fingerprints its provider
@@ -186,9 +187,9 @@ provider a `Warner` (`Warnings` says what its last listing lacked).
 The methods take the `Machine` as `List` returned it; they need its
 `ID`, and some read more of it (an address to check, the product). The
 methods that change something (`Rename`, `SetPTR`, `Reboot`, `PowerOn`,
-`PowerOff`, `EnableRescue`, `DisableRescue`, `RemoveKey`) act at once:
-the library asks no questions, so a program that needs a confirmation
-asks for it before the call.
+`PowerOff`, `EnableRescue`, `DisableRescue`, `RegisterKey`, `RemoveKey`)
+act at once: the library asks no questions, so a program that needs a
+confirmation asks for it before the call.
 
 ### Optional interfaces
 
@@ -197,6 +198,7 @@ assertion finds it as well:
 
 | Interface | Method | Implemented by |
 |---|---|---|
+| `KeyRegistrar` | `RegisterKey`: registers a key at the account, to be chosen for new servers, without a rescue system ([keys at the provider](#keys-at-the-provider)) | `hetzner-robot`, `hetzner-cloud` |
 | `KeyRemover` | `RemoveKey`: removes a key `EnableRescue` registered at the account ([keys at the provider](#keys-at-the-provider)) | `hetzner-robot`, `hetzner-cloud` |
 | `Preflight` | `Preflight`: a warning per setting at the provider that stands in the way of a rescue system or an installation, none when nothing does | `hetzner-robot` (its firewall lets no DNS answers in, so downloads in the rescue system fail), `pxe` |
 | `KeylessRescue` | `RescueTakesNoKey`: the machine's rescue system takes no SSH key, its password goes by mail, so say so before `EnableRescue` | `ovh` (a VPS) |
@@ -336,9 +338,9 @@ project (with part of the fingerprint added when the name is taken).
 It stays there. A `PublicKey` holds `Data`, the `authorized_keys` line,
 and `Fingerprint`, its MD5 fingerprint in colon-hex form
 (`ssh.FingerprintLegacyMD5`). Both types find a key by `Fingerprint`,
-else by the fingerprint of `Data`, in `EnableRescue` and in
-`RemoveKey` alike; a key with neither, or with a fingerprint in another
-form, is refused before a request is sent for it.
+else by the fingerprint of `Data`, in `EnableRescue`, in `RegisterKey`
+and in `RemoveKey` alike; a key with neither, or with a fingerprint in
+another form, is refused before a request is sent for it.
 
 `RescueInfo.RegisteredKeys` names the keys this `EnableRescue`
 registered, by their MD5 fingerprints. A key the account had already is
@@ -348,7 +350,43 @@ registered keys (Robot refuses to arm the rescue system, a rate limit),
 it returns a `RescueInfo` with only `RegisteredKeys` set, together with
 the error, so a program that keeps track of them does not lose one.
 
-`KeyRemover.RemoveKey` removes such a key again:
+`KeyRegistrar.RegisterKey` registers a key in the same way without a
+rescue system, so that it can be chosen for the next server that is
+ordered or created:
+
+```go
+if kr, ok := p.(provider.KeyRegistrar); ok {
+	reg, err := kr.RegisterKey(ctx, provider.PublicKey{Name: "ops", Data: line})
+	// reg.Name is the key's name at the provider
+}
+```
+
+`RegisteredKey` is the key as the provider has it: its `Name` there,
+its MD5 `Fingerprint`, and `Created`, whether this call registered it. A
+key the account has already stays as it is, under the name it has: a
+program that wants a key to stay there calls `RegisterKey` again from
+time to time.
+
+- **`hetzner-robot`:** `GET /key`, and `POST /key` for a key the account
+  does not have. Both count towards Robot's 200 requests an hour.
+- **`hetzner-cloud`:** `GET /ssh_keys?fingerprint=`, and `POST /ssh_keys`
+  for a key the project does not have, a second time under another name
+  when its own is taken.
+
+The error of a request is an `*APIError`. Its `Status` and `Code` tell a
+refusal from a failure that goes away:
+
+| `Status` | `Code` | Means |
+|---|---|---|
+| 429 at Hetzner Cloud, 403 at Robot | `rate_limit_exceeded`, `RATE_LIMIT_EXCEEDED` | the rate limit: nothing was registered, try again later |
+| 401 | | wrong credentials |
+| 403 | `resource_limit_exceeded` | the Hetzner Cloud project takes no more keys |
+| 403 | any other | the credentials may not register a key: a Hetzner Cloud token with read permission only, which still finds a key that is there |
+| 409 | `KEY_ALREADY_EXISTS`, `uniqueness_error` | another caller registered the same key at the same moment, and the next call finds it. Hetzner Cloud also answers this when both names are taken, and ump's message speaks of the name in either case |
+| another from 400 to 499 | | the provider does not take the key |
+| any other | | an outage, no answer (0, also when the context ended), half an answer (a status from 200 to 299) or one without the key in it (0): the key may be registered all the same, and the next call finds it |
+
+`KeyRemover.RemoveKey` removes a registered key again:
 
 ```go
 if kr, ok := p.(provider.KeyRemover); ok {
@@ -776,7 +814,8 @@ err = install.Run(ctx, in, &cp)
   changes the way: without `RescueHostKeyReporter`, `Start` asks for a
   `RescueHostKey` for Hetzner Robot too; without `RescueRebooter`, an
   installation that [keeps the data](#keeping-the-data) cuts the running
-  system of an OVHcloud instance off, and stops there.
+  system of an OVHcloud instance off, and stops there. `KeyRegistrar` is
+  for the program alone: the installation's arm registers the keys.
 - **It removes the keys it does not want kept.** The provider's rescue
   system is armed with the public halves of `Signers` first, which the
   installation gets in with (a provider that takes one key, as
@@ -1798,15 +1837,17 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   address to it: give it as the `Dial` of the installation or the
   entry.
 - **`Provider`** wraps a machine as its provider: `Rescue`, `Power`,
-  `KeyRemover` and `RescueHostKeyReporter`. `Report` says how an arm
-  reports the rescue system's host keys: as Hetzner Robot does (MD5,
-  ECDSA before Ed25519; the zero value), as SHA256, in a form nothing
-  reads, for other keys, or not at all, as Hetzner Cloud. Its
+  `KeyRegistrar`, `KeyRemover` and `RescueHostKeyReporter`. `Report`
+  says how an arm reports the rescue system's host keys: as Hetzner Robot
+  does (MD5, ECDSA before Ed25519; the zero value), as SHA256, in a form
+  nothing reads, for other keys, or not at all, as Hetzner Cloud. Its
   `RescueInfo` carries `PlantedPassword` and the keys it registered,
   also when the arm fails, so that a test checks the password appears
-  nowhere the program writes. `Fail` makes the next call of a method
-  fail: an `APIError` of 429 or 403 before the action, or
-  `ErrActionAccepted` after it.
+  nowhere the program writes. `RegisterKey` and `RemoveKey` refuse a key
+  without an MD5 fingerprint to find it by, and `RegisterKey` refuses one
+  that the account does not have when its `Data` is missing, as at
+  Hetzner. `Fail` makes the next call of a method fail: an `APIError` of
+  429 or 403 before the action, or `ErrActionAccepted` after it.
 - **A program's own fake of its provider** (a fake API) drives the
   machine from outside instead: `Arm` arms the rescue system and
   returns the host keys it will show, for the fake to report, and
