@@ -268,10 +268,10 @@ func TestServerScripts(t *testing.T) {
 	if code, _ := f.get("POST", "/ipxe?mac=52:54:00:12:34:56"); code != 405 {
 		t.Errorf("POST: %d", code)
 	}
-	if got := f.boot("0C-C4-7A-AA-BB-01", efi); got != "#!ipxe\necho ump: web-07: local\nexit\n" {
+	if got := f.boot("0C-C4-7A-AA-BB-01", efi); got != "#!ipxe\necho ump: web-07: local\nexit 1\n" {
 		t.Errorf("local:\n%s", got)
 	}
-	if got := f.boot("52:54:00:99:99:99", efi); got != "#!ipxe\necho ump: 52:54:00:99:99:99 is no machine of site default\nexit\n" {
+	if got := f.boot("52:54:00:99:99:99", efi); got != "#!ipxe\necho ump: 52:54:00:99:99:99 is no machine of site default\nexit 1\n" {
 		t.Errorf("unknown:\n%s", got)
 	}
 	st := f.status()
@@ -317,7 +317,7 @@ func TestServerScripts(t *testing.T) {
 		{"platform=efi&buildarch=i386", "ump boots amd64 and arm64 machines, not i386 on efi"},
 		{"platform=efi&buildarch=arm64", "no rescue image for arm64 yet: it is being fetched"},
 	} {
-		if got := f.boot("52:54:00:12:34:56", c.query); got != "#!ipxe\necho ump: lab-1: local: "+c.reason+"\nsleep 5\nexit\n" {
+		if got := f.boot("52:54:00:12:34:56", c.query); got != "#!ipxe\necho ump: lab-1: local: "+c.reason+"\nsleep 5\nexit 1\n" {
 			t.Errorf("%s:\n%s", c.query, got)
 		}
 		if s := f.status().Machines["52:54:00:12:34:56"]; s.Answer != ModeLocal || s.Reason != c.reason {
@@ -346,7 +346,7 @@ func TestServerScripts(t *testing.T) {
 	// site.json gone: nothing is served
 	f.store.DeleteSite(f.ctx, DefaultSite)
 	f.load()
-	if got := f.boot("52:54:00:12:34:56", efi); got != "#!ipxe\necho ump: site default has nothing to serve; booting from disk\nsleep 5\nexit\n" {
+	if got := f.boot("52:54:00:12:34:56", efi); got != "#!ipxe\necho ump: site default has nothing to serve; booting from disk\nsleep 5\nexit 1\n" {
 		t.Errorf("no site.json:\n%s", got)
 	}
 	if st := f.status(); st.SiteHash != "" || len(st.Warnings) != 1 || st.Warnings[0] != "no site.json for site default: ump config pxe apply renders it" {
@@ -491,7 +491,7 @@ func TestServerArmedRescue(t *testing.T) {
 	if err != nil || o == nil || o.Arm != arm.ID || o.Phase != PhaseBooted || o.Daemon != "pxe1" || o.Boot != id2 || o.At != f.now {
 		t.Fatalf("outcome: %+v %v", o, err)
 	}
-	if got := f.boot("0c:c4:7a:aa:bb:01", efi); got != "#!ipxe\necho ump: web-07: local\nexit\n" {
+	if got := f.boot("0c:c4:7a:aa:bb:01", efi); got != "#!ipxe\necho ump: web-07: local\nexit 1\n" {
 		t.Errorf("after the boot:\n%s", got)
 	}
 	if st := f.status(); len(st.Arms) != 0 {

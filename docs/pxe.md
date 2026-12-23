@@ -50,8 +50,9 @@ cost the CLIs nothing.
 3. `boot.ipxe` is the same for every machine. It asks for the machine's
    own script with what iPXE knows of it: MAC, address, architecture,
    firmware, memory and, on BIOS, whether the CPU has a 64-bit mode.
-4. The machine's script boots its disk (iPXE exits, and the firmware
-   takes the next boot entry), or UMP's rescue system: kernel and
+4. The machine's script boots its disk (iPXE exits with an error, `exit
+   1`, for which the firmware takes the next boot entry; after a plain
+   `exit` UEFI may stop in its menu), or UMP's rescue system: kernel and
    initrd over HTTP, verified against the rescue image's manifest and
    cached by the server, with a boot config in front of the initrd (a
    cpio): the hostname, root's keys, DHCP on the NIC it booted from
