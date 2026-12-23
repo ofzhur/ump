@@ -14,7 +14,7 @@ func TestBootScript(t *testing.T) {
 		"iseq ${platform} pcbios && cpuid 0 && set lm 0 ||\n",
 		"iseq ${platform} pcbios && cpuid --ext 29 && set lm 1 ||\n",
 		"chain --autofree http://192.0.2.5:8067/ipxe?mac=${netX/mac}&ip=${netX/ip}&buildarch=${buildarch}&platform=${platform}&uuid=${uuid}&mem=${memsize}&lm=${lm} || goto down\n",
-		":down\necho ump: no answer from the PXE server; booting from disk\nsleep 5\nexit\n",
+		":down\necho ump: no answer from the PXE server; booting from disk\nsleep 5\nexit 1\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("boot.ipxe lacks %q:\n%s", want, s)
@@ -23,10 +23,10 @@ func TestBootScript(t *testing.T) {
 }
 
 func TestScripts(t *testing.T) {
-	if got := ExitScript("ump: web-07: local", false); got != "#!ipxe\necho ump: web-07: local\nexit\n" {
+	if got := ExitScript("ump: web-07: local", false); got != "#!ipxe\necho ump: web-07: local\nexit 1\n" {
 		t.Errorf("local: %q", got)
 	}
-	if got := ExitScript("ump: x: ${evil} || chain http://x # y\nexit", true); got != "#!ipxe\necho ump: x: $ {evil} | chain http://x  y exit\nsleep 5\nexit\n" {
+	if got := ExitScript("ump: x: ${evil} || chain http://x # y\nexit", true); got != "#!ipxe\necho ump: x: $ {evil} | chain http://x  y exit\nsleep 5\nexit 1\n" {
 		t.Errorf("a line kept as text: %q", got)
 	}
 	s := KernelScript("web-07", ModeRescue, "http://192.0.2.5:8067", "3q9Kf", KernelArgs("ttyS1,115200n8", ArchAMD64))
@@ -36,7 +36,7 @@ func TestScripts(t *testing.T) {
 		"initrd --name initrd http://192.0.2.5:8067/b/3q9Kf/initrd || goto retry\n",
 		"boot || goto failed\n",
 		"iseq ${n} 3 && goto failed ||\n",
-		":failed\necho ump: the boot failed; booting from disk in 10 s\nsleep 10\nexit\n",
+		":failed\necho ump: the boot failed; booting from disk in 10 s\nsleep 10\nexit 1\n",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the script lacks %q:\n%s", want, s)

@@ -191,11 +191,11 @@ func TestInstall(t *testing.T) {
 		t.Errorf("the specification stays after the report: %v", err)
 	}
 	// every later answer: the disk
-	if got := f.boot("0c:c4:7a:aa:bb:01", efi); got != "#!ipxe\necho ump: web-07: local\nexit\n" {
+	if got := f.boot("0c:c4:7a:aa:bb:01", efi); got != "#!ipxe\necho ump: web-07: local\nexit 1\n" {
 		t.Errorf("after the installation:\n%s", got)
 	}
 	f.load()
-	if got := f.boot("0c:c4:7a:aa:bb:01", efi); got != "#!ipxe\necho ump: web-07: local\nexit\n" {
+	if got := f.boot("0c:c4:7a:aa:bb:01", efi); got != "#!ipxe\necho ump: web-07: local\nexit 1\n" {
 		t.Errorf("after the installation, loaded again:\n%s", got)
 	}
 	for _, want := range []string{

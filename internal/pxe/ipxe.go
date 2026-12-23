@@ -25,8 +25,10 @@ func IPXEDir() string {
 // points iPXE at boot.ipxe (BootScript), which is the same for every
 // machine and asks for the machine's own script with what iPXE knows of
 // it (Client); that script boots the disk (ExitScript) or a kernel and
-// an initrd of the server (KernelScript). Every failure ends in exit,
-// the next boot entry: the disk, never an installation.
+// an initrd of the server (KernelScript). Every failure ends in exit 1,
+// the next boot entry: the disk, never an installation. The 1 is for
+// UEFI: after a boot entry that succeeds, which a bare exit is, the
+// firmware may stop in its menu instead of trying the next one.
 
 // BootScript is boot.ipxe of the server at base (http://ADDRESS:PORT).
 // lm says whether an x86 BIOS machine has a 64-bit CPU: 1 yes, 0 no
@@ -42,7 +44,7 @@ chain --autofree ` + base + `/ipxe?mac=${netX/mac}&ip=${netX/ip}&buildarch=${bui
 :down
 echo ump: no answer from the PXE server; booting from disk
 sleep 5
-exit
+exit 1
 `
 }
 
@@ -54,7 +56,7 @@ func ExitScript(line string, pause bool) string {
 	if pause {
 		s += "sleep 5\n"
 	}
-	return s + "exit\n"
+	return s + "exit 1\n"
 }
 
 // KernelScript boots the kernel and the initrd of a boot (boot, its ID)
@@ -78,7 +80,7 @@ goto load
 :failed
 echo ump: the boot failed; booting from disk in 10 s
 sleep 10
-exit
+exit 1
 `, scriptText("ump: "+name+": "+mode), base, boot, args, base, boot)
 }
 
