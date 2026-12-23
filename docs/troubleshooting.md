@@ -15,7 +15,7 @@ stopped:
 | Step | Output | When it fails |
 |---|---|---|
 | Root on the server | `Checking root access ...`, `Going through the provider's rescue system.` | exit 5 with `--via direct`; the provider's rescue system is used otherwise, also for a server that runs FreeBSD, which lets UMP in and cannot make the jump |
-| The provider's rescue system | `Waiting for SSH on ...`, `Provider rescue system reached (...)` | exit 5; the provider's own rescue system did not come up, or it [shows another host key](#a-rescue-system-is-not-the-one-ump-expects) than the provider reported |
+| The provider's rescue system | `Waiting for SSH on ...`, `Provider rescue system reached (...)` | exit 5; the provider's own rescue system did not come up, it [shows another host key](#a-rescue-system-is-not-the-one-ump-expects) than the provider reported, or the system that answers [runs from a disk](#a-rescue-system-is-not-the-one-ump-expects) |
 | Loading the UMP rescue image | `==> downloading`, `==> verifying checksums`, `==> memory`, `==> loading` | an error from `kexec-into-rescue.sh`, exit 3 when the memory is too small; the server keeps running what it ran |
 | The jump | `==> booting into the UMP rescue system` | nothing more is printed: see [the rescue system does not answer](#the-rescue-system-does-not-answer) |
 | The UMP rescue system | `Waiting for the UMP rescue system ... up after ...`, `Its host key ... is pinned for this run` | exit 5 after the wait (15 minutes by default); the message says when a UMP rescue system answered that [this run did not load](#a-rescue-system-is-not-the-one-ump-expects) |
@@ -155,8 +155,10 @@ disks are not to be written while debugging.
 
 ump checks the host key of a rescue system before it sends anything
 there ([host keys of rescue systems](keys.md#host-keys-of-rescue-systems)).
-Three messages with exit code 5 say that the check failed. In all of them
-nothing was sent to that system: no specification, no user, no userdata.
+Three messages with exit code 5 say that the check failed, a fourth that
+the server's own system answers, and two more that it may be that one. In all
+of them nothing was sent to that system: no specification, no user, no
+userdata.
 
 **`the rescue system of web-01 shows the host key SHA256:..., and Hetzner
 Robot reported others (...): nothing was sent to it`.** The provider said
@@ -208,9 +210,68 @@ now: there is nothing to correct.
 2. Otherwise treat it as in the third point there. Do not use `ump ssh
    --staging` to look: it checks no host key.
 
-A warning is no refusal. `the UMP rescue system on ... shows no word it
-was loaded with` has two causes, and the run goes on with the first host
-key in both:
+**`after the reset a system that runs from a disk answers on 203.0.113.10
+(Debian GNU/Linux 12 (bookworm), ext4 on /dev/sda1), not the provider's
+rescue system`.** A rescue system runs in memory, or from the network. This
+one has its `/` on a disk, as the server's own does, and lets ump in. ump
+waited a minute and a half for it to go down, asked it nothing but what it
+is, and changed nothing there. The library waits for the rest of
+`Waits.Rescue`, and its error matches `ErrLookAtServer` and `ErrOwnSystem`.
+
+1. The reset did not take, or the server started from its disks again: a
+   boot order without the network, a rescue system that somebody disarmed,
+   or one that another boot used up. Look at the server's console at its
+   provider, and run the command again.
+2. When the server's own system comes up each time, set the boot order in
+   its firmware, or ask the provider.
+3. When the console shows the rescue system, and the message comes all the
+   same, that rescue system runs from a disk of its own. ump knows that of
+   OVHcloud's Public Cloud instances alone, where it asks the provider
+   whether the instance is in rescue mode. Tell the project what `cat
+   /proc/self/mountinfo` prints there. The direct way (`--via direct`)
+   needs no rescue system of the provider.
+4. The provider's rescue system may still be armed for the next boot, at an
+   OVHcloud dedicated server until somebody disarms it. If you do not run the
+   command again, `ump server unrescue NAME` disarms it and leaves the system
+   that runs alone. The message says so where it applies: not for OVHcloud's
+   Public Cloud instances and Linode, which reboot into the rescue system at
+   once and arm none for later. There `unrescue` may reboot the server.
+
+`after the reset FreeBSD answers at 203.0.113.10` is the same for a server
+that runs FreeBSD.
+
+**`after the reset the system that answers on 203.0.113.10 did not say what
+it runs from (...)`.** The provider reported no host key, and the system
+showed one, but the first login brought no answer in a minute and a half.
+The bracket says why: the login failed or took too long, the shell ended the
+question with an exit status, or it wrote something else. It may be the
+server's own system, so ump did not go on. `--verbose` shows what `ssh` says
+of each login.
+
+1. Look at the server's console at its provider. When its own system runs
+   there, go on as in the points above, the last one among them.
+2. When the rescue system runs there, it may have been slow to start. Run
+   the command again.
+
+**`the system that answers on 203.0.113.10 did not accept UMP's key, so it
+was not asked what it runs from`.** ump tried it every ten seconds for a
+minute and a half. (OpenSSH drops the connections of an address that it
+denies more often.) The provider reported no host key, so this may be the
+server's own system.
+The commands in the message load a kernel over the system that runs. Compare
+the host key in the message with the one on the server's console first, and
+run them only in the rescue system. When the server's own system runs there,
+go on as above.
+
+A warning is no refusal. `whether the system that answers on ... runs from
+a disk, as the server's own does, cannot be told` comes where the provider
+reported no host key and the system does not say what its `/` is on. The run
+goes on: it may well be the rescue system. In doubt stop it (Ctrl-C) and
+compare the host key in the warning with the one that the server's console
+shows (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`).
+
+`the UMP rescue system on ... shows no word it was loaded with` is a warning
+with two causes, and the run goes on with the first host key in both:
 
 - **With a storage of your own,** its `kexec-into-rescue.sh` may be an
   old one that passes no `-c` on. Publish the current script to have the

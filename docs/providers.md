@@ -201,7 +201,9 @@ the binary does not pick up an SDK's dependency tree.
    that reboots a machine as it arms its rescue system
    (`RescueInfo.Reboots`) implements `RescueRebooter`, so that the
    library shuts the running system down before the arm where its data
-   is kept.
+   is kept. One whose rescue system runs from a disk, not in memory,
+   implements `DiskRescue`: ump takes no other system that runs from a disk
+   for the rescue system.
 3. Map the provider's objects to UMP's `Machine`: ID, name, addresses,
    kind, location, product, status, labels. Lower-case locations and
    statuses; keep product names as the provider spells them.

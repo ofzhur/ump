@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -72,7 +73,8 @@ type RescueEntry struct {
 	// of this checkpoint's own is replaced either way.
 	ArmedBefore ArmedRule
 	// Dial opens the TCP connections to the server; nil is a
-	// net.Dialer.
+	// net.Dialer. Its errors say whether a system is down, as those of
+	// Installation.Dial do.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// RunningPort is the SSH port of the system the server runs before
 	// the reset, whose host key is read then; 22 when zero.
@@ -101,7 +103,9 @@ type RescueEntry struct {
 // rescue system, as EnterProviderRescue makes it: its provider, machine,
 // keys, waits and callbacks, with ReplaceArmed. An installation that
 // gives up before run-installer calls LeaveRescue with it, then resets
-// the server.
+// the server; but not one that runs its own system again (after an error
+// that matches ErrLookAtServer a person looks): the reset would cut that
+// system off.
 func (in *Installation) RescueEntry() *RescueEntry {
 	return &RescueEntry{
 		Provider: in.Provider, Machine: in.Machine, Signers: in.Signers, Keys: in.Keys,
@@ -167,11 +171,13 @@ func StartRescue(e *RescueEntry) (Checkpoint, error) {
 // through the provider, waits until the system that ran before is gone
 // and the rescue system lets root in, with its host key checked against
 // the fingerprints the provider reported (else RescueHostKey), and pins
-// that key (HostKeys.Rescue). The checkpoint is recorded before the arm
-// and before the reset; a resume sends neither twice. A rescue system
-// someone else armed before is refused (ErrArmedBefore) or replaced, as
-// ArmedBefore says. It ends at StepInRescue; called there, it returns at
-// once. The provider's password for its rescue system is never kept.
+// that key (HostKeys.Rescue). A system that runs from a disk is not taken
+// for the rescue system, as EnterProviderRescue says. The checkpoint is
+// recorded before the arm and before the reset; a resume sends neither
+// twice. A rescue system someone else armed before is refused
+// (ErrArmedBefore) or replaced, as ArmedBefore says. It ends at
+// StepInRescue; called there, it returns at once. The provider's password
+// for its rescue system is never kept.
 func EnterRescue(ctx context.Context, e *RescueEntry, cp *Checkpoint) error {
 	if err := e.fits(cp); err != nil {
 		return err
@@ -440,7 +446,7 @@ func (e *RescueEntry) arm(ctx context.Context, cp *Checkpoint, rs provider.Rescu
 	case resumed && err != nil:
 		return false, fmt.Errorf("account %s: whether the arm of an earlier run went out cannot be told: %w", m.Account, err)
 	case resumed && on:
-		return false, fmt.Errorf("%w: the arm of an earlier run may have gone out: the rescue system of %s is armed, and a provider that reboots into its rescue system as it arms it (OVHcloud's instances) may have rebooted %s with it; it is not armed again: look at the server, then start the step over (Checkpoint.Restart), which disarms the rescue system and arms it afresh", ErrLookAtServer, m.Name, m.Name)
+		return false, fmt.Errorf("%w: the arm of an earlier run may have gone out: the rescue system of %s is armed, and a provider that reboots into its rescue system as it arms it (OVHcloud's instances) may have rebooted %s with it; it is not armed again: look at the server, then start over, which disarms the rescue system and arms it afresh", ErrLookAtServer, m.Name, m.Name)
 	case refuse && err != nil:
 		return false, fmt.Errorf("account %s: whether the rescue system of %s is armed already cannot be told; nothing was changed: %w", m.Account, m.Name, err)
 	case refuse && on:
@@ -656,10 +662,140 @@ func refused(err error) bool {
 	return apiErr.Status >= 400 && apiErr.Status != http.StatusBadGateway && apiErr.Status != http.StatusGatewayTimeout
 }
 
+// onDiskError is the error of a system that answers in the place of the
+// provider's rescue system and runs from a disk: name is what it calls
+// itself, on what its / is on. asked is the error of the question whether
+// the provider runs its rescue system from a disk (ownDisk): it is not known
+// then whether the system is the server's own.
+type onDiskError struct {
+	name, on string
+	asked    error
+}
+
+func newOnDisk(a RootAnswer, asked error) *onDiskError {
+	return &onDiskError{name: nonEmpty(a.System, "unknown system"), on: a.On, asked: asked}
+}
+
+// told is what a system says of itself as a message shows it.
+func told(s string) string { return strings.TrimSpace(clip(strings.Map(shown, s), maxField)) }
+
+func (e *onDiskError) Error() string {
+	s := fmt.Sprintf("the system that answers (%s) runs from a disk (%s), as the server's own does, and a rescue system does not", e.name, e.on)
+	if e.asked != nil {
+		s += "; " + e.asked.Error()
+	}
+	return s
+}
+
+func (e *onDiskError) Unwrap() error { return e.asked }
+
+func (e *onDiskError) Is(target error) bool {
+	if e.asked != nil {
+		return target == ErrNoAnswer
+	}
+	return target == ErrOwnSystem
+}
+
+// lastAnswer is what a wait knows of the system that answers in the place of
+// the awaited one: that it runs from a disk, that it is one from before, or
+// what else it is. A later try that only fails or runs out of time says
+// nothing against that, so that the end of the wait can still say it, nor does
+// a system that cannot tell any more what it runs from (onDisk). A later
+// answer replaces it. And it holds for that system alone, which is gone once
+// it went down. The wait tells that by the connections, which the server
+// refuses then or does not take within a try (sightOf), and by the host key:
+// another system shows another one.
+type lastAnswer struct {
+	mu  sync.Mutex // (a host key is checked in a goroutine of the connection)
+	key string     // the host key that was shown last
+	err error
+}
+
+// is takes in the answer of the system that let the last try in, and returns
+// it. Without err the system is no longer known for another one.
+func (l *lastAnswer) is(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err = err
+	return err
+}
+
+// or returns the answer, and err, what came of the last try, where there is
+// none.
+func (l *lastAnswer) or(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.err != nil {
+		return l.err
+	}
+	return err
+}
+
+// onDisk is the answer where the system that let the last try in is known for
+// one that runs from a disk, else nil.
+func (l *lastAnswer) onDisk() *onDiskError {
+	var e *onDiskError
+	errors.As(l.or(nil), &e)
+	return e
+}
+
+// dial is the dialer of a try to the server at addr.
+func (l *lastAnswer) dial(dial dialer, addr string) dialer {
+	return func(ctx context.Context, network, to string) (net.Conn, error) {
+		conn, err := dial(ctx, network, to)
+		if s := sightOf(err, addr); s == sightSilent || s == sightRefused {
+			l.is(nil)
+		}
+		return conn, err
+	}
+}
+
+// check is the host key check of a try.
+func (l *lastAnswer) check(check ssh.HostKeyCallback) ssh.HostKeyCallback {
+	return func(host string, remote net.Addr, key ssh.PublicKey) error {
+		err := check(host, remote, key)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if k := string(key.Marshal()); k != l.key {
+			l.key, l.err = k, nil
+		}
+		if errors.As(err, new(*errGoneSystem)) || errors.Is(err, errOtherHostKey) || errors.Is(err, iprov.ErrHostKeyMismatch) {
+			l.err = err
+		}
+		return err
+	}
+}
+
+// ownDisk asks the provider whether the server runs now a rescue system that
+// runs from a disk of its own (provider.DiskRescue: OVHcloud's instances).
+// Such a system looks like the server's own from inside. A provider that has
+// none is not asked.
+func (e *RescueEntry) ownDisk(ctx context.Context) (bool, error) {
+	dr, ok := e.Provider.(iprov.DiskRescue)
+	if !ok {
+		return false, nil
+	}
+	on, err := dr.InDiskRescue(ctx, e.Machine)
+	if err != nil {
+		return false, fmt.Errorf("account %s: whether %s runs the provider's rescue system cannot be told: %w", e.Machine.Account, e.Machine.Name, err)
+	}
+	return on, nil
+}
+
 // awaitRescue waits for the provider's rescue system (PhaseWait): until
 // the system that ran before is down where the reset was sent now, then
 // until the rescue system lets root in, with its host key checked. Then
 // the step then.
+//
+// A host key that RescueHostKey takes says nothing of the system that shows
+// it, and the reset may have started the server's own one from its disks,
+// whose file systems are mounted. So the system is asked what its / is on
+// before its key is pinned. One that runs from a disk is not the rescue
+// system: it may be the one from before the reset, which has yet to go down,
+// so the wait goes on to its end, which names it unless it went down since
+// (lastAnswer). One that cannot tell is taken, for it may well be the rescue
+// system, and Progress says so where nothing else proved its key; but not one
+// that said before that it runs from a disk.
 func (e *RescueEntry) awaitRescue(ctx context.Context, cp *Checkpoint, sent bool, then Step) error {
 	const step = StepEnterProviderRescue
 	m := e.Machine
@@ -679,40 +815,67 @@ func (e *RescueEntry) awaitRescue(ctx context.Context, cp *Checkpoint, sent bool
 		}
 	}
 	e.say(step, "Waiting for the provider's rescue system of %s on %s (up to %s).", m.Name, cp.Address, fmtWait(w.Rescue))
-	start := time.Now()
+	start := clock()
 	deadline := start.Add(w.Rescue)
+	// own: the provider said that its rescue system runs, from a disk of its
+	// own. Only a system that answers after that is the rescue system: the
+	// answer before may have been the last one of the server's own.
+	own := false
+	proved := cp.Rescue != nil && len(cp.Rescue.HostKeyFingerprints) > 0
+	said := ""
+	var last lastAnswer
 	for {
-		out, status, key, err := e.probe(ctx, deadline, cp.Address, cp.User, check, algorithms, rescueProbe)
+		out, status, key, err := e.probe(ctx, deadline, cp.Address, cp.User, check, algorithms, rescueProbe, &last)
 		if key != nil {
 			// it let the entry in
-			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
-			for len(lines) < 3 {
-				lines = append(lines, "")
+			var uid string
+			var a RootAnswer
+			uid, a, err = readRoot(out, status, err)
+			if od := last.onDisk(); err == nil && a.Place == RootUnknown && od != nil {
+				a.Place, a.On, a.System = RootOnDisk, od.on, od.name
 			}
 			switch {
 			case err != nil:
-				// the probe failed: tried again
-			case status != 0:
-				err = fmt.Errorf("the rescue system's probe ended with exit status %d", status)
-			case strings.TrimSpace(lines[2]) == "FreeBSD":
-				return fmt.Errorf("%w: after the reset FreeBSD answers at %s, not the provider's rescue system: %s started from its disks again; look at it at its provider, then start the step over (Checkpoint.Restart)", ErrLookAtServer, cp.Address, m.Name)
-			case strings.TrimSpace(lines[0]) != "0":
+				// tried again
+				err = fmt.Errorf("%w: %w", ErrNoAnswer, err)
+			case a.Kernel == "FreeBSD":
+				return fmt.Errorf("%w: %w", ErrLookAtServer, &worded{fmt.Sprintf("after the reset FreeBSD answers at %s, not the provider's rescue system: %s started from its disks again; look at it at its provider, then start over", cp.Address, m.Name), []error{ErrOwnSystem}})
+			case a.Place == RootOnDisk && !own:
+				var asked error
+				if own, asked = e.ownDisk(ctx); own {
+					last.is(nil)
+					continue
+				}
+				od := newOnDisk(a, asked)
+				if od.on != said && ctx.Err() == nil {
+					said = od.on
+					e.say(step, "The system that answers at %s (%s) runs from a disk (%s), so it is not taken for the provider's rescue system: its host key is not pinned, and nothing is changed there. Waiting on.", cp.Address, od.name, od.on)
+				}
+				err = last.is(od)
+			case uid != "0":
 				return fmt.Errorf("the provider's rescue system of %s lets %s in as %s, who is not root", m.Name, e.subject(), cp.User)
 			default:
+				if a.Place == RootUnknown && !proved {
+					e.say(step, "Warning: whether the system that answers at %s runs from a disk, as the server's own does, cannot be told (%s), and the provider reported no host key of its rescue system: it is taken for the rescue system because its host key %s was accepted. Compare that key with the one on the server's console at its provider to be sure.", cp.Address, a.On, ssh.FingerprintSHA256(key))
+				}
 				cp.HostKeys.Rescue = hostKeyLine(key)
-				e.say(step, "The provider's rescue system of %s answers after %s (%s); its host key %s is pinned.", m.Name, time.Since(start).Round(time.Second), nonEmpty(clip(strings.TrimSpace(lines[1]), maxField), "unknown system"), ssh.FingerprintSHA256(key))
+				e.say(step, "The provider's rescue system of %s answers after %s (%s); its host key %s is pinned.", m.Name, clock().Sub(start).Round(time.Second), nonEmpty(a.System, "unknown system"), ssh.FingerprintSHA256(key))
 				return e.next(ctx, cp, then)
 			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if time.Now().After(deadline) {
+		if clock().After(deadline) {
+			err = last.or(err)
 			if errors.As(err, new(*errGoneSystem)) {
-				return fmt.Errorf("%w: %w: %s still runs the system it ran before after %s: the reset may not have gone out; look at the server, then start the step over (Checkpoint.Restart) to arm and reset again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
+				return fmt.Errorf("%w: %w: %s still runs the system it ran before after %s: the reset may not have gone out; look at the server, then start over, which arms the rescue system and resets the server again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
+			}
+			if errors.As(err, new(*onDiskError)) {
+				return fmt.Errorf("%w: %w: after %s no rescue system of the provider answers at %s, and a system that runs from a disk does: %s may have started from its disks again. Its host key was not pinned and nothing was changed there: look at the server at its provider (its console), then start over, which arms the rescue system and resets the server again: %w", ErrWaited, ErrLookAtServer, fmtWait(w.Rescue), cp.Address, m.Name, err)
 			}
 			if cp.Rescue != nil && cp.Rescue.Down && !e.answers(ctx, cp.Address, sshPort) {
-				return fmt.Errorf("%w: %w: %s was shut down for the reset, and nothing answers there after %s: the reset may not have gone out; look at the server, then start the step over (Checkpoint.Restart) to arm and reset again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
+				return fmt.Errorf("%w: %w: %s was shut down for the reset, and nothing answers there after %s: the reset may not have gone out; look at the server, then start over, which arms the rescue system and resets the server again: %w", ErrWaited, ErrLookAtServer, m.Name, fmtWait(w.Rescue), err)
 			}
 			return fmt.Errorf("%w: the provider's rescue system of %s did not let %s in as %s within %s: %w", ErrWaited, m.Name, e.subject(), cp.User, fmtWait(w.Rescue), err)
 		}
@@ -726,11 +889,13 @@ func (e *RescueEntry) awaitRescue(ctx context.Context, cp *Checkpoint, sent bool
 // command there, the whole bounded as one try of a wait that ends at
 // deadline (tryTimeout): what the command wrote, its status and the
 // host key the server showed, which is nil when the login failed; err is
-// the login's or the command's.
-func (e *RescueEntry) probe(ctx context.Context, deadline time.Time, addr, user string, check ssh.HostKeyCallback, algorithms []string, command string) (string, int, ssh.PublicKey, error) {
+// the login's or the command's. last learns of the system from it.
+func (e *RescueEntry) probe(ctx context.Context, deadline time.Time, addr, user string, check ssh.HostKeyCallback, algorithms []string, command string, last *lastAnswer) (string, int, ssh.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, tryTimeout(deadline))
 	defer cancel()
-	c, err := e.dial(ctx, addr, sshPort, user, check, algorithms)
+	try := *e
+	try.Dial = last.dial(e.dialer(), addr)
+	c, err := try.dial(ctx, addr, sshPort, user, last.check(check), algorithms)
 	if err != nil {
 		return "", -1, nil, err
 	}
@@ -848,17 +1013,23 @@ func (e *RescueEntry) answers(ctx context.Context, addr string, port int) bool {
 func (e *RescueEntry) knock(ctx context.Context, addr string, port int) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	dial := e.Dial
-	if dial == nil {
-		var d net.Dialer
-		dial = d.DialContext
-	}
-	conn, err := dial(ctx, "tcp", hostPort(addr, port))
+	conn, err := e.dialer()(ctx, "tcp", hostPort(addr, port))
 	if err != nil {
 		return err
 	}
 	conn.Close()
 	return nil
+}
+
+// dialer opens a TCP connection, as the Dial of an entry does.
+type dialer = func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialer is Dial, or a net.Dialer.
+func (e *RescueEntry) dialer() dialer {
+	if e.Dial != nil {
+		return e.Dial
+	}
+	return new(net.Dialer).DialContext
 }
 
 // scanHostKey reads the host key the server at addr and port shows,

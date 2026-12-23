@@ -502,9 +502,12 @@ the run, and checks it where it can: the provider's rescue system by the
 fingerprints the provider reports (Hetzner Robot), UMP's by a word it
 was loaded with. Where nothing reports one (Hetzner Cloud) the plan says
 that the first key is believed ([host keys of rescue
-systems](keys.md#host-keys-of-rescue-systems)). A provider rescue system
-that does not take UMP's key (one that only issues a password) is
-reported together with the commands to load the image by hand. Every
+systems](keys.md#host-keys-of-rescue-systems)). A system that does not take
+UMP's key after the reset is looked at again for a minute and a half, and
+then reported together with the commands to load the image by hand. It may
+be a rescue system that only issues a password, or the server's own system
+again: where the provider reported no host key, compare the one in the
+message with the server's console before you run them. Every
 wait prints its limit (15 minutes unless `wait` in the configuration or
 `UMP_WAIT` says otherwise) and marks each minute waited. Exit status 5
 means the server did not answer in time: no root access with `--via
@@ -633,8 +636,12 @@ names the command that starts the old system. It does the same after an
 interrupt (Ctrl-C), which leaves the server where it is, and where a
 system answers after the reset whose host key is not that of the
 provider's rescue system ([host keys of rescue
-systems](keys.md#host-keys-of-rescue-systems)): the server may have
-started from its disks again.
+systems](keys.md#host-keys-of-rescue-systems)), or that does not say what
+it runs from: the server may have started from its disks again. Where the
+server is seen to run its own system again, ump restarts nothing either,
+and there is nothing to start. When a system that ump looks at again goes
+down, and nothing answers within the wait after it, the server is
+restarted.
 
 A server that is in the UMP rescue system already is looked at there,
 with or without `--rescue`, and stays there. In the rescue system the

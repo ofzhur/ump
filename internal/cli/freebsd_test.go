@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/state"
 )
@@ -106,6 +107,8 @@ func (e *testEnv) remoteFreeBSD(argv []string, cmd string, inProviderRescue bool
 	inRescue := fb.rescue || fb.inRescue && !fb.staged && !inLinuxRescue && !stocked && (!inProviderRescue || fb.keepsBooting)
 	running := fb.booted || fb.runs && !fb.staged && !e.installed && !inLinuxRescue && !stocked && (!inProviderRescue || fb.keepsBooting)
 	switch {
+	case cmd == inst.RescueProbe && inRescue && user == "root":
+		return inst.RescueAnswerHead + "\n0\n\nFreeBSD\n", "", 0, true
 	case strings.HasPrefix(cmd, "id -u;") && inRescue:
 		if user != "root" {
 			return "", denied, 255, true
@@ -642,7 +645,7 @@ func TestFreeBSDCannotJump(t *testing.T) {
 	e.fb = fakeFreeBSD{inRescue: true, keepsBooting: true}
 	entries := len(e.entryCommands())
 	_, errOut, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one")
-	if code != 5 || !strings.HasSuffix(errOut, "ump: after the reset FreeBSD answers at 203.0.113.10, not the provider's rescue system: web-01 started from its disks again, and no kexec leads from FreeBSD into the UMP rescue system. Look at the server at its provider (ump server describe web-01, its console) and run this again\n") || len(e.entryCommands()) != entries {
+	if code != 5 || !strings.HasSuffix(errOut, "ump: after the reset FreeBSD answers at 203.0.113.10, not the provider's rescue system: web-01 started from its disks again. Look at the server at its provider (ump server describe web-01, its console) and run this again. The provider's rescue system may still be armed for the next boot: if you do not run this again, ump server unrescue web-01 disarms it\n") || len(e.entryCommands()) != entries {
 		t.Errorf("the disk again: code %d\n%s", code, errOut)
 	}
 	e.fb.keepsBooting = false

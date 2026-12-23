@@ -402,7 +402,7 @@ func TestRescueHostKeys(t *testing.T) {
 	s.m.allowLocked(stRunning, "root", s.key.PublicKey())
 	s.m.mu.Unlock()
 	err = EnterProviderRescue(ctx, s.in, &cp)
-	if !errors.Is(err, ErrWaited) || !errors.Is(err, ErrLookAtServer) || !strings.Contains(err.Error(), "still runs the system it ran before") || !strings.Contains(err.Error(), "Checkpoint.Restart") {
+	if !errors.Is(err, ErrWaited) || !errors.Is(err, ErrLookAtServer) || errors.Is(err, ErrOwnSystem) || !strings.Contains(err.Error(), "still runs the system it ran before") || !strings.Contains(err.Error(), "look at the server, then start over, which arms the rescue system and resets the server again") || strings.Contains(err.Error(), "Checkpoint") {
 		t.Errorf("the old system stays: %v", err)
 	}
 	// once the server is reset for real, the step started over goes on
@@ -432,7 +432,7 @@ func TestRescueHostKeys(t *testing.T) {
 	s.m.mu.Unlock()
 	cp, _ = Start(s.in)
 	err = EnterProviderRescue(ctx, s.in, &cp)
-	if !errors.Is(err, ErrLookAtServer) || !strings.Contains(err.Error(), "after the reset FreeBSD answers at 203.0.113.10") || cp.HostKeys.Rescue != "" || cp.Step != StepEnterProviderRescue {
+	if !errors.Is(err, ErrLookAtServer) || !errors.Is(err, ErrOwnSystem) || errors.Is(err, ErrWaited) || !strings.Contains(err.Error(), "after the reset FreeBSD answers at 203.0.113.10") || strings.Contains(err.Error(), "Checkpoint") || cp.HostKeys.Rescue != "" || cp.Step != StepEnterProviderRescue {
 		t.Errorf("FreeBSD after the reset: %v, %+v", err, cp)
 	}
 }
@@ -1360,7 +1360,7 @@ func TestArmResumed(t *testing.T) {
 	s.m.armed = true
 	s.m.mu.Unlock()
 	err = EnterProviderRescue(ctx, s.in, &cp)
-	if !errors.Is(err, ErrLookAtServer) || !strings.Contains(err.Error(), "the arm of an earlier run may have gone out") || !strings.Contains(err.Error(), "Checkpoint.Restart") || len(s.m.effects) != 0 {
+	if !errors.Is(err, ErrLookAtServer) || errors.Is(err, ErrOwnSystem) || !strings.Contains(err.Error(), "the arm of an earlier run may have gone out") || !strings.Contains(err.Error(), "look at the server, then start over") || strings.Contains(err.Error(), "Checkpoint") || len(s.m.effects) != 0 {
 		t.Errorf("armed: %v, %v", err, s.m.effects)
 	}
 	// retried without the restart: the same
@@ -1448,10 +1448,13 @@ func TestOutputBounds(t *testing.T) {
 
 // TestWaitsBoundTheirTries: a server that lets the installation in and
 // never ends the command does not hold a wait, or a step's command,
-// past its bound.
+// past its bound. (TestLaterWaitsLastAnswer has the last try of a wait.)
 func TestWaitsBoundTheirTries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	old := probeTimeout
+	probeTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { probeTimeout = old })
 	s := newSetup(t)
 	s.in.Waits.Image = 500 * time.Millisecond
 	cp := toStep(t, s, StepWaitImage)
@@ -1465,9 +1468,6 @@ func TestWaitsBoundTheirTries(t *testing.T) {
 
 	// the reboot over SSH that does not end: the provider resets the
 	// server
-	old := probeTimeout
-	probeTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { probeTimeout = old })
 	s = newSetup(t)
 	cp = toStep(t, s, StepReboot)
 	s.m.mu.Lock()

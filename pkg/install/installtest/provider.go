@@ -39,9 +39,10 @@ const (
 
 // Provider is the provider of a Machine: provider.Provider,
 // provider.Rescue, provider.Power, provider.KeyRegistrar,
-// provider.KeyRemover, provider.RescueHostKeyReporter and
-// provider.RescueRebooter. Its account keeps the keys an arm or
-// RegisterKey registers, until RemoveKey. Set its fields before it is used.
+// provider.KeyRemover, provider.RescueHostKeyReporter,
+// provider.RescueRebooter and provider.DiskRescue. Its account keeps the
+// keys an arm or RegisterKey registers, until RemoveKey. Set its fields
+// before it is used.
 type Provider struct {
 	// Machine is the server.
 	Machine *Machine
@@ -67,9 +68,9 @@ func NewProvider(m *Machine) *Provider {
 }
 
 // Fail makes the next call of the method named (RescueEnabled,
-// EnableRescue, DisableRescue, PowerState, Reboot, PowerOn, PowerOff,
-// RegisterKey, RemoveKey) fail with err, once; errors given for one method
-// come in order. An error that matches provider.ErrActionAccepted comes after
+// EnableRescue, DisableRescue, InDiskRescue, PowerState, Reboot, PowerOn,
+// PowerOff, RegisterKey, RemoveKey) fail with err, once; errors given for one
+// method come in order. An error that matches provider.ErrActionAccepted comes after
 // the action took effect, as from a provider that accepted it; any
 // other comes before, and nothing happens (a *provider.APIError of 429
 // or 403, for one). An EnableRescue that fails registers the keys first
@@ -237,6 +238,19 @@ func (p *Provider) DisableRescue(ctx context.Context, m provider.Machine) error 
 	return err
 }
 
+// InDiskRescue says whether the machine runs the rescue system now, and that
+// one runs from a disk (RootOnDisk). A machine with another one is not asked:
+// Calls does not have it.
+func (p *Provider) InDiskRescue(ctx context.Context, m provider.Machine) (bool, error) {
+	if !p.Machine.diskRescue() {
+		return false, nil
+	}
+	if err := p.call(ctx, "InDiskRescue"); err != nil && !errors.Is(err, provider.ErrActionAccepted) {
+		return false, err
+	}
+	return p.Machine.System() == SystemRescue, nil
+}
+
 // PowerState is the machine's power.
 func (p *Provider) PowerState(ctx context.Context, m provider.Machine) (provider.PowerState, error) {
 	if err := p.call(ctx, "PowerState"); err != nil && !errors.Is(err, provider.ErrActionAccepted) {
@@ -338,4 +352,5 @@ var (
 	_ provider.KeyRemover            = (*Provider)(nil)
 	_ provider.RescueHostKeyReporter = (*Provider)(nil)
 	_ provider.RescueRebooter        = (*Provider)(nil)
+	_ provider.DiskRescue            = (*Provider)(nil)
 )

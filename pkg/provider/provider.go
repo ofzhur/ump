@@ -168,6 +168,10 @@ type (
 	// RescueRebooter says whether the provider reboots a machine into its
 	// rescue system as it arms it (RescueInfo.Reboots).
 	RescueRebooter = iprov.RescueRebooter
+	// DiskRescue says whether a machine runs now a rescue system that runs
+	// from a disk of its own (OVHcloud's instances), which looks like the
+	// machine's own system from inside.
+	DiskRescue = iprov.DiskRescue
 	// Preflight warns of the provider's settings that stand in the way
 	// of a rescue system or an installation (a firewall at the
 	// provider).

@@ -127,7 +127,9 @@ set; instances carry their project as labels; VPS are labelled
   next action while one runs, so ump waits for the tasks.
 - Rescue: a dedicated server takes one rescue SSH key; an instance is put
   into rescue mode by OVH itself (it reboots the instance and returns a
-  password); a VPS rescue takes no key, so `ump server rescue` refuses the
+  password), and runs it from a disk of its own, beside the instance's: ump
+  takes it for the rescue system once OVH says that the instance is in
+  rescue mode; a VPS rescue takes no key, so `ump server rescue` refuses the
   provider's way for a VPS and says so (the direct way, a kexec from the
   running system that lets UMP in as root, works). `ump server reinstall`
   still works on a VPS: OVH rebuilds it with its newest stock Debian

@@ -6,6 +6,7 @@ package disks
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -848,32 +849,124 @@ func TestScriptRescueStopped(t *testing.T) {
 	})
 }
 
+// The mounts of the providers' rescue systems, with other addresses. Those of
+// Hetzner Cloud (2026) are as a server had them; the others are from what
+// mount and df printed there and people published. What stands in the options
+// of the overlay is not published for Hetzner's dedicated servers: those here
+// are as on its Cloud.
+const (
+	// Hetzner Cloud (December 2026)
+	hetznerCloudRescue = "22 31 0:20 / /proc rw,nosuid,nodev,noexec,relatime shared:2 - proc proc rw\n" +
+		"23 31 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:3 - sysfs sys rw\n" +
+		"24 31 0:7 / /dev rw,relatime shared:7 - devtmpfs udev rw,size=1949280k,nr_inodes=487320,mode=755\n" +
+		"26 31 0:23 / /root/.oldroot/nfs ro,noatime shared:10 - nfs [2001:db8::1]:/nfs ro,vers=3,rsize=8192,wsize=8192,namlen=255,hard,nocto,nolock,proto=tcp6\n" +
+		"31 2 0:25 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/nfsroot,upperdir=/ramfs/root,workdir=/ramfs/work,uuid=on\n" +
+		"27 24 0:28 / /dev/shm rw,nosuid,nodev shared:8 - tmpfs tmpfs rw\n" +
+		"32 31 0:30 / /run rw,nosuid,nodev shared:11 - tmpfs tmpfs rw,size=785952k,nr_inodes=819200,mode=755\n" +
+		"33 23 0:31 / /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime shared:4 - cgroup2 cgroup2 rw,nsdelegate,memory_recursiveprot\n" +
+		"40 31 0:35 / /tmp rw,nosuid,nodev shared:17 - tmpfs tmpfs rw,nr_inodes=1048576\n" +
+		"82 32 0:37 / /run/credentials/systemd-journald.service ro,nosuid,nodev,noexec,relatime,nosymfollow shared:18 - tmpfs tmpfs rw,size=1024k,nr_inodes=1024,mode=700,noswap\n"
+	// Hetzner, dedicated servers (2019)
+	hetznerRescue = "22 28 0:6 / /dev rw,relatime - devtmpfs udev rw\n" +
+		"24 28 0:19 / /root/.oldroot/nfs ro,noatime - nfs 192.0.2.1:/nfs ro,vers=3,nolock,addr=192.0.2.1\n" +
+		"28 1 0:20 / / rw,relatime - overlay overlay rw,lowerdir=/nfsroot,upperdir=/ramfs/root,workdir=/ramfs/work\n" +
+		"30 22 0:21 / /dev/shm rw,nosuid,nodev - tmpfs tmpfs rw\n" +
+		"31 28 0:22 / /run rw,nosuid,nodev - tmpfs tmpfs rw,mode=755\n" +
+		"32 31 0:23 / /run/lock rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw,size=5120k\n" +
+		"33 28 0:24 / /sys/fs/cgroup ro,nosuid,nodev,noexec - tmpfs tmpfs ro,mode=755\n" +
+		"34 31 0:25 / /run/user/0 rw,nosuid,nodev,relatime - tmpfs tmpfs rw,mode=700\n"
+	// Hetzner, dedicated servers (2013 to 2015)
+	hetznerOldRescue = "24 28 0:19 / /root/.oldroot/nfs ro,noatime - nfs 192.0.2.1:/nfs ro,vers=3,nolock,addr=192.0.2.1\n" +
+		"28 1 0:20 / / rw,relatime - aufs aufs rw,si=1\n"
+	// OVHcloud, dedicated servers: in 2013, then rescue-pro (2016 to 2022),
+	// then rescue-customer (2022), whose / is the initramfs, by the command
+	// line of its kernel
+	ovhOldRescue = "18 1 0:16 / / rw,relatime - tmpfs none rw\n" +
+		"20 18 0:18 / /nfs ro,relatime - nfs 192.0.2.1:/home/pub/rescue ro,vers=3,nolock,addr=192.0.2.1\n"
+	ovhProRescue = "18 1 0:16 / / rw,relatime - aufs aufs rw,si=1\n" +
+		"20 18 0:18 / /nfs ro,relatime - nfs 192.0.2.1:/home/pub/rescue ro,vers=3\n" +
+		"21 18 0:17 / /rw rw,relatime - tmpfs tmpfs rw\n"
+	ovhRescue = "1 1 0:2 / / rw - rootfs none rw\n" +
+		"23 1 0:6 / /dev rw,nosuid - devtmpfs devtmpfs rw\n"
+	// Linode (2026): a live system, whose medium is a CD
+	linodeRescue = "22 28 0:23 / /run rw,nosuid,nodev,noexec,relatime - tmpfs tmpfs rw,mode=755\n" +
+		"25 22 11:0 / /run/live/medium ro,noatime - iso9660 /dev/sr0 ro\n" +
+		"26 22 7:0 / /run/live/rootfs/filesystem.squashfs ro,noatime - squashfs /dev/loop0 ro\n" +
+		"27 22 0:25 / /run/live/overlay rw,noatime - tmpfs tmpfs rw,mode=755\n" +
+		"28 1 0:26 / / rw,noatime - overlay overlay rw,lowerdir=/run/live/rootfs/filesystem.squashfs/,upperdir=/run/live/overlay/rw,workdir=/run/live/overlay/work\n"
+	// the server's own disks, as a person mounts them there
+	raidBeside = "90 28 9:2 / /mnt rw,relatime - ext4 /dev/md2 rw\n"
+)
+
+// newNix is the mount of the new system's /nix while ump installs a NixOS, in
+// its own rescue system.
+const newNix = "27 25 8:3 /nix /nix rw,relatime - ext4 /dev/sda3 rw\n"
+
 // TestScriptNoRescue: told that it runs in a rescue system, the script
-// does nothing where / is on a disk.
+// does nothing where / is not in memory, as far as it can see. The probe of
+// a provider's rescue system (iinst.RescueProbe) says of the same mounts the
+// same: it has the function from the script.
 func TestScriptNoRescue(t *testing.T) {
 	const proc = "20 1 0:5 / /proc rw - proc proc rw\n"
 	each(t, func(t *testing.T, shell []string) {
 		for name, c := range map[string]struct {
 			mountinfo string
-			refused   bool
+			// says is what the probe says of /; empty: memory
+			says string
 		}{
-			"a disk":                    {"25 1 8:1 / / rw - ext4 /dev/sda1 rw\n", true},
-			"btrfs":                     {"25 1 0:30 /@ / rw - btrfs /dev/sda1 rw,subvol=/@\n", true},
-			"ZFS":                       {"25 1 0:30 / / rw - zfs rpool/ROOT/debian rw\n", true},
-			"an overlay over a disk":    {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/media/disk/upper\n26 25 8:1 / /media/disk rw - ext4 /dev/sda1 rw\n", true},
-			"an overlay, a disk beside": {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/rw/upper\n26 25 8:1 / /mnt rw - ext4 /dev/sda1 rw\n", true},
-			"an overlay without upper":  {"25 1 0:30 / / ro - overlay overlay ro,lowerdir=/a:/b\n", true},
+			"a disk":                   {"25 1 8:1 / / rw - ext4 /dev/sda1 rw\n", "disk ext4 on /dev/sda1"},
+			"a disk without its name":  {"25 1 8:1 / / rw - ext4 /dev/root rw\n", "disk ext4 on /dev/root"},
+			"LVM":                      {"25 1 253:0 / / rw,relatime shared:1 - xfs /dev/mapper/vg0-root rw\n", "disk xfs on /dev/mapper/vg0-root"},
+			"LVM, a group called live": {"25 1 253:0 / / rw,relatime shared:1 - ext4 /dev/mapper/live-root rw\n", "disk ext4 on /dev/mapper/live-root"},
+			"LVM, live beside":         {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/rw/upper\n26 25 253:1 / /mnt rw - ext4 /dev/mapper/live-rw2 rw\n", "unsure overlay that hides where it writes to, beside /mnt, ext4 on /dev/mapper/live-rw2"},
+			"btrfs":                    {"25 1 0:30 /@ / rw - btrfs /dev/sda1 rw,subvol=/@\n", "disk btrfs on /dev/sda1"},
+			"ZFS":                      {"25 1 0:30 / / rw - zfs rpool/ROOT/debian rw\n", "disk zfs on rpool/ROOT/debian"},
+			"an overlay over a disk":   {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/media/disk/upper\n26 25 8:1 / /media/disk rw - ext4 /dev/sda1 rw\n", "disk overlay with /media/disk, ext4 on /dev/sda1"},
+			"an overlay without upper": {"25 1 0:30 / / ro - overlay overlay ro,lowerdir=/a:/b\n", "unsure overlay that writes nowhere"},
 			// ump's own rescue system hides the folder from its mounts
-			"ump's image":             {"image 25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/rw/upper\n26 25 8:1 / /mnt rw - ext4 /dev/sda1 rw\n", false},
-			"ump's image on a disk":   {"image 25 1 8:1 / / rw - ext4 /dev/sda1 rw\n", true},
-			"ump's image over a disk": {"image 25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/media/disk/upper\n26 25 8:1 / /media/disk rw - ext4 /dev/sda1 rw\n", true},
-			"nothing known":           {"", true},
-			"an overlay over a tmpfs": {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/run/live/rw/upper\n26 25 0:31 / /run/live/rw rw - tmpfs tmpfs rw\n27 25 8:1 / /mnt rw - ext4 /dev/sda1 rw\n", false},
-			"rootfs":                  {"1 1 0:2 / / rw - rootfs rootfs rw\n", false},
-			"tmpfs":                   {"25 1 0:30 / / rw - tmpfs tmpfs rw\n", false},
-			"NFS":                     {"25 1 0:30 / / rw - nfs 192.0.2.1:/nfsroot rw\n", false},
-			"a rootfs under the disk": {"1 1 0:2 / / rw - rootfs rootfs rw\n25 1 8:1 / / rw - ext4 /dev/sda1 rw\n", true},
+			"ump's image":             {"image 25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/rw/upper\n26 25 8:1 / /mnt rw - ext4 /dev/sda1 rw\n", ""},
+			"ump's image on a disk":   {"image 25 1 8:1 / / rw - ext4 /dev/sda1 rw\n", "disk ext4 on /dev/sda1"},
+			"ump's image over a disk": {"image 25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/media/disk/upper\n26 25 8:1 / /media/disk rw - ext4 /dev/sda1 rw\n", "disk overlay with /media/disk, ext4 on /dev/sda1"},
+			// the installer of a NixOS has the new /nix there, also when it was
+			// killed and unmounted nothing
+			"ump's image, a NixOS installed": {"image 25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/rw/upper\n" + newNix, ""},
+			"nothing known":                  {"", "unsure no / among its mounts"},
+			"NFS":                            {"25 1 0:30 / / rw - nfs 192.0.2.1:/nfsroot rw\n", ""},
+			"NFS 4, a disk beside":           {"25 1 0:30 / / rw - nfs4 192.0.2.1:/nfsroot rw\n26 25 8:1 / /mnt rw - ext4 /dev/sda1 rw\n", ""},
+			"a rootfs under the disk":        {"1 1 0:2 / / rw - rootfs rootfs rw\n25 1 8:1 / / rw - ext4 /dev/sda1 rw\n", "disk ext4 on /dev/sda1"},
+
+			// the providers' rescue systems, at the first login and with the
+			// server's disks mounted
+			"Hetzner Cloud":                          {hetznerCloudRescue, ""},
+			"Hetzner Cloud, a disk mounted":          {hetznerCloudRescue + "90 31 8:1 / /mnt rw,relatime - ext4 /dev/sda1 rw\n", "unsure overlay that hides where it writes to, beside /mnt, ext4 on /dev/sda1"},
+			"Hetzner":                                {hetznerRescue, ""},
+			"Hetzner, a RAID mounted":                {hetznerRescue + raidBeside, "unsure overlay that hides where it writes to, beside /mnt, ext4 on /dev/md2"},
+			"Hetzner, until 2015":                    {hetznerOldRescue, "unsure aufs on aufs"},
+			"OVHcloud, 2013":                         {ovhOldRescue, ""},
+			"OVHcloud, 2013, a RAID mounted":         {ovhOldRescue + raidBeside, ""},
+			"OVHcloud, rescue-pro":                   {ovhProRescue, "unsure aufs on aufs"},
+			"OVHcloud, rescue-customer":              {ovhRescue, ""},
+			"OVHcloud, rescue-customer, with a RAID": {ovhRescue + raidBeside, ""},
+			"Linode":                                 {linodeRescue, ""},
+			"Linode, its medium on a disk":           {strings.Replace(linodeRescue, "11:0 / /run/live/medium ro,noatime - iso9660 /dev/sr0", "8:112 / /run/live/medium ro,noatime - iso9660 /dev/sdh", 1), ""},
+			"Linode, a RAID mounted":                 {linodeRescue + raidBeside, ""},
+
+			"a live CD":               {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/ro,upperdir=/rw/upper\n28 25 8:112 / /cdrom ro - iso9660 /dev/sdh ro\n29 25 11:0 / /media ro - udf /dev/sr0 ro\n", ""},
+			"a live system of dracut": {"25 1 253:0 / / rw - ext4 /dev/mapper/live-rw rw\n", "unsure ext4 on /dev/mapper/live-rw"},
+			"a squashfs":              {"25 1 7:0 / / ro - squashfs /dev/loop0 ro\n", "unsure squashfs on /dev/loop0"},
+			"a memory disk":           {"25 1 1:0 / / rw - ext2 /dev/root rw\n", "unsure ext2 on /dev/root"},
+			"a network disk":          {"25 1 43:0 / / rw - ext4 /dev/nbd0 rw\n", "unsure ext4 on /dev/nbd0"},
+			"an overlay over a 9p":    {"25 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/host/upper\n26 25 0:31 / /host rw - 9p host rw\n", "unsure overlay that writes to /host, 9p on host"},
+
+			// a server's own system that writes to memory, and reads its
+			// disk all the same
+			"overlayroot":            {"25 1 0:30 / / rw - overlay overlayroot rw,lowerdir=/media/root-ro,upperdir=/media/root-rw/overlay,workdir=/media/root-rw/overlay-workdir\n26 25 8:1 / /media/root-ro ro - ext4 /dev/sda1 ro\n27 25 0:31 / /media/root-rw rw - tmpfs tmpfs-root rw\n", "disk overlay with /media/root-ro, ext4 on /dev/sda1"},
+			"ostree":                 {"25 1 0:30 / / ro - overlay composefs ro,lowerdir+=/run/ostree/.private/cfsroot-lower,datadir+=/sysroot/ostree/repo/objects,redirect_dir=on,metacopy=on\n26 25 8:4 / /sysroot ro - xfs /dev/sda4 rw\n", "disk overlay with /sysroot, xfs on /dev/sda4"},
+			"ostree, an older mount": {"25 1 0:30 / / ro - overlay overlay ro,lowerdir=/run/ostree/.private/cfsroot-lower::/sysroot/ostree/repo/objects,redirect_dir=on,metacopy=on\n26 25 8:4 / /sysroot ro - xfs /dev/sda4 rw\n", "disk overlay with /sysroot, xfs on /dev/sda4"},
+			"systemd.volatile=yes":   {"25 1 0:30 / / rw - tmpfs tmpfs rw\n26 25 8:1 /usr /usr ro - ext4 /dev/sda1 ro\n", "disk tmpfs with /usr, ext4 on /dev/sda1"},
+			"NixOS, / in memory":     {"25 1 0:30 / / rw - tmpfs none rw\n26 25 259:2 /nix /nix rw - ext4 /dev/nvme0n1p2 rw\n", "disk tmpfs with /nix, ext4 on /dev/nvme0n1p2"},
 		} {
+			refused := c.says != ""
 			m := newMachine(t)
 			mountinfo, image := strings.CutPrefix(c.mountinfo, "image ")
 			m.rescue(proc + mountinfo)
@@ -882,12 +975,71 @@ func TestScriptNoRescue(t *testing.T) {
 			}
 			out := m.run(shell, Options{Rescue: true}, nil)
 			_, err := Parse(testMarker, out)
-			if refused := errors.Is(err, ErrNotInMemory); refused != c.refused || !refused && err != nil {
+			if errors.Is(err, ErrNotInMemory) != refused || !refused && err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
-			if w := writers.FindString(m.called()); c.refused && w != "" {
+			if w := writers.FindString(m.called()); refused && w != "" {
 				t.Errorf("%s: it called %q", name, w)
 			}
+			if image {
+				continue
+			}
+			lines := m.probe(shell, "")
+			if len(lines) != 5 || lines[0] != iinst.RescueAnswerHead || lines[4] != cmp.Or(c.says, "memory") {
+				t.Errorf("%s: the probe says %q", name, lines)
+			}
+		}
+	})
+}
+
+// probe runs iinst.RescueProbe on the machine as an SSH server does, with env
+// added to its environment, and returns its lines. It finds the programs in
+// path; "" is that of this test.
+func (m *machine) probe(shell []string, path string, env ...string) []string {
+	m.t.Helper()
+	args := append(slices.Clone(shell[1:len(shell)-1]), "-c", kernelPaths.ReplaceAllString(iinst.RescueProbe, "${1}"+m.root+"/$2/"))
+	cmd := exec.Command(shell[0], args...)
+	cmd.Env = append([]string{"PATH=" + cmp.Or(path, os.Getenv("PATH"))}, env...)
+	var errs bytes.Buffer
+	cmd.Stderr = &errs
+	out, err := cmd.Output()
+	if err != nil || errs.Len() != 0 {
+		m.t.Errorf("the probe: %v, %s", err, errs.String())
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+}
+
+// TestProbeVariables: a variable that root sets, in .bashrc or in
+// /etc/environment, does not end the probe before it says what / is on.
+func TestProbeVariables(t *testing.T) {
+	each(t, func(t *testing.T, shell []string) {
+		m := newMachine(t)
+		m.rescue("25 1 9:2 / / rw - ext4 /dev/md2 rw\n")
+		if a := iinst.ParseRescueProbe(strings.Join(m.probe(shell, "", "version=3", "shell=/bin/bash", "image=1"), "\n")); a.Root != iinst.RootDisk || a.On != "ext4 on /dev/md2" {
+			t.Errorf("%+v", a)
+		}
+	})
+}
+
+// TestProbeCannotTell: without mountinfo or awk the probe leaves out its last
+// line, and nothing else of it fails.
+func TestProbeCannotTell(t *testing.T) {
+	each(t, func(t *testing.T, shell []string) {
+		m := newMachine(t)
+		os.Remove(m.path("proc/self/mountinfo"))
+		if a := iinst.ParseRescueProbe(strings.Join(m.probe(shell, ""), "\n")); a.UID == "" || a.Kernel == "" || a.Root != iinst.RootUnsure || a.On == "" {
+			t.Errorf("without mountinfo: %+v", a)
+		}
+		if ownTools(shell) {
+			return // it has an awk of its own
+		}
+		m.rescue(inMemory)
+		if a := iinst.ParseRescueProbe(strings.Join(m.probe(shell, m.path("bin")), "\n")); a.Root != iinst.RootMemory {
+			t.Errorf("with awk: %+v", a)
+		}
+		os.Remove(m.path("bin/awk"))
+		if a := iinst.ParseRescueProbe(strings.Join(m.probe(shell, m.path("bin")), "\n")); a.UID == "" || a.Root != iinst.RootUnsure || a.On != "it does not say" {
+			t.Errorf("without awk: %+v", a)
 		}
 	})
 }
@@ -904,6 +1056,11 @@ func TestScriptInstallerRunning(t *testing.T) {
 		} {
 			m := newMachine(t)
 			m.rescue(inMemory)
+			if strings.Contains(line, "spec") {
+				// ump's own rescue system, where a NixOS is installed
+				m.write("etc/ump-rescue-version", "2026.10.12\n")
+				m.write("proc/self/mountinfo", inMemory+newNix)
+			}
 			// the programs that run: the shell of the look, pgrep itself
 			// and timeout over it, and that one
 			m.program("pgrep", `printf '%s\n' "sh -s" "pgrep $*" "timeout -s KILL 10 pgrep $*" "`+line+`" >"`+m.path("ps")+`"

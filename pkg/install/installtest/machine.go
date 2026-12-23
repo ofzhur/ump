@@ -109,6 +109,22 @@ const (
 	LoseConnection Outcome = "lose-connection"
 )
 
+// Root is what the provider's rescue system says of its root file system
+// (Options.RescueRoot).
+type Root int
+
+const (
+	// RootInMemory: it is in memory, as in most rescue systems. The zero
+	// value.
+	RootInMemory Root = iota
+	// RootOnDisk: it is on a disk of its own, as in the rescue mode of
+	// OVHcloud's instances. Provider says so of the machine while it runs
+	// that rescue system (provider.DiskRescue).
+	RootOnDisk
+	// RootUnknown: it does not say, as a system without awk.
+	RootUnknown
+)
+
 // Options make a Machine. The zero value is a machine that runs, whose
 // scripts all succeed.
 type Options struct {
@@ -164,6 +180,12 @@ type Options struct {
 	NoRecordKeys bool
 	// ResetDoesNotTake: a reset leaves the system that runs as it is.
 	ResetDoesNotTake bool
+	// RescueDoesNotStart: a boot starts the system on the disks although the
+	// provider's rescue system is armed, which stays armed.
+	RescueDoesNotStart bool
+	// RescueRoot is what the provider's rescue system says of its root file
+	// system.
+	RescueRoot Root
 	// ShutdownTime is how long a system takes to shut down, in which it
 	// refuses connections, before the machine is silent; 100 milliseconds
 	// when zero. Below zero it never gets there: something hangs.
@@ -649,8 +671,8 @@ func (m *Machine) Armed() bool {
 }
 
 // Reset resets the machine, also one that is off: it boots the armed
-// rescue system once (the arm is used up), else its disks; with
-// ResetDoesNotTake nothing changes.
+// rescue system once (the arm is used up), else its disks, also with
+// RescueDoesNotStart; with ResetDoesNotTake nothing changes.
 func (m *Machine) Reset() {
 	m.mu.Lock()
 	defer m.unlock()
@@ -700,7 +722,7 @@ func (m *Machine) Cut(d time.Duration) {
 func (m *Machine) bootLocked() {
 	next := ""
 	switch {
-	case m.armed:
+	case m.armed && !m.opts.RescueDoesNotStart:
 		next, m.armed = SystemRescue, false
 		hk := m.keys[SystemRescue]
 		m.rescueKeys, m.rescueUsers = &hk, m.users[SystemRescue]
@@ -980,11 +1002,11 @@ func (m *Machine) exec(c *Command) result {
 		if c.User != "root" {
 			uid = "1000"
 		}
-		second := m.prettyName(c.System)
 		if cmd == iinst.DirectProbe {
-			second = "sudo"
+			fmt.Fprintf(c.Stdout, "%s\nsudo\nLinux\n", uid)
+			return result{}
 		}
-		fmt.Fprintf(c.Stdout, "%s\n%s\nLinux\n", uid, second)
+		fmt.Fprintf(c.Stdout, "%s\n%s\n%s\nLinux\n%s", iinst.RescueAnswerHead, uid, m.prettyName(c.System), m.root(c.System))
 		return result{}
 	case strings.Contains(cmd, "kexec-into-rescue.sh"):
 		return m.entry(c)
@@ -1093,6 +1115,27 @@ func (m *Machine) runnerState(image bool) string {
 		return "running " + m.run.id
 	}
 	return fmt.Sprintf("exited %s %d", m.run.id, m.run.status)
+}
+
+// diskRescue says whether the provider's rescue system runs from a disk.
+func (m *Machine) diskRescue() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.opts.RescueRoot == RootOnDisk
+}
+
+// root is the line in which a system says what its / is on, as the last
+// part of iinst.RescueProbe writes it.
+func (m *Machine) root(system string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case system == SystemImage, system == SystemRescue && m.opts.RescueRoot == RootInMemory:
+		return "memory\n"
+	case system == SystemRescue && m.opts.RescueRoot == RootUnknown:
+		return ""
+	}
+	return "disk ext4 on /dev/sda1\n"
 }
 
 // prettyName is the PRETTY_NAME of a system.

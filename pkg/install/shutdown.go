@@ -510,13 +510,18 @@ func (e *RescueEntry) whichRuns(ctx context.Context, cp *Checkpoint, v view) (st
 		return stateRuns, true // (a rescue system answers on 22)
 	}
 	check = refusing(map[string]string{sysRunning: cp.HostKeys.Running}, nil, check)
-	out, status, key, err := e.probe(ctx, time.Now().Add(probeTimeout), nonEmpty(cp.Address, e.address()), nonEmpty(cp.User, "root"), check, algorithms, rescueProbe)
+	out, status, key, err := e.probe(ctx, time.Now().Add(probeTimeout), nonEmpty(cp.Address, e.address()), nonEmpty(cp.User, "root"), check, algorithms, rescueProbe, new(lastAnswer))
 	if errors.As(err, new(*errGoneSystem)) {
 		return stateRuns, true
 	}
-	lines := strings.Split(out, "\n")
-	if key == nil || err != nil || status != 0 || len(lines) < 3 || strings.TrimSpace(lines[0]) != "0" || strings.TrimSpace(lines[2]) == "FreeBSD" {
+	a := iinst.ParseRescueProbe(out)
+	if key == nil || err != nil || status != 0 || a.UID != "0" || a.Kernel == "" || a.Kernel == "FreeBSD" {
 		return stateRuns, false // it may still start
+	}
+	if a.Root == iinst.RootDisk {
+		// (a provider that runs its rescue system from a disk reports no
+		// host keys: provider.DiskRescue)
+		return stateRuns, true
 	}
 	return stateRescue, true
 }

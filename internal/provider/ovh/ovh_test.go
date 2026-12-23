@@ -50,6 +50,7 @@ type fakeAPI struct {
 	rescueKey       string
 	rebooted        int
 	instanceRescue  bool
+	instanceStatus  string // the status of the instance, whatever its rescue mode
 	instanceActions []string
 }
 
@@ -202,6 +203,9 @@ func (f *fakeAPI) handle(w http.ResponseWriter, r *http.Request) {
 		status := "ACTIVE"
 		if f.instanceRescue {
 			status = "RESCUE"
+		}
+		if f.instanceStatus != "" {
+			status = f.instanceStatus
 		}
 		w.Write([]byte(`{"id":"uuid-1","name":"` + name + `","status":"` + status + `","region":"GRA11","created":"2026-03-01T10:00:00Z","planCode":"b3-8.consumption",
 		  "flavor":{"name":"b3-8","type":"ovh.b3","vcpus":2,"ram":8192,"disk":50,"osType":"linux"},
@@ -847,6 +851,38 @@ func TestPowerAndRescue(t *testing.T) {
 	}
 	if got := strings.Join(f.instanceActions, ","); got != "reboot:soft,reboot:hard,stop,start,stop,start,rescue:true,rescue:false" {
 		t.Errorf("instance actions: %s", got)
+	}
+}
+
+// TestInDiskRescue: only the rescue mode of an instance runs from a disk of
+// its own, and only once the instance's own system has ended. The API is not
+// asked for the others.
+func TestInDiskRescue(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeAPI(t)
+	p := f.provider(t).(provider.DiskRescue)
+	vm := provider.Machine{ID: "uuid-1", Kind: provider.KindCloud, IPv4: "198.51.100.7", Labels: map[string]string{"project_id": "p1"}}
+	for status, want := range map[string]bool{"RESCUE": true, "RESCUED": true, "RESCUING": false, "UNRESCUING": false, "ACTIVE": false, "REBOOT": false, "SHUTOFF": false} {
+		f.instanceStatus = status
+		if on, err := p.InDiskRescue(ctx, vm); err != nil || on != want {
+			t.Errorf("%s: %v %v", status, on, err)
+		}
+	}
+	calls := f.calls.Load()
+	for _, m := range []provider.Machine{
+		{ID: "ns1.ip-203-0-113.eu", Kind: provider.KindBareMetal},
+		{ID: "vps-00000000.vps.ovh.net", Kind: provider.KindCloud, Labels: map[string]string{"family": "vps"}},
+	} {
+		if on, err := p.InDiskRescue(ctx, m); err != nil || on {
+			t.Errorf("%s: %v %v", m.ID, on, err)
+		}
+	}
+	if n := f.calls.Load() - calls; n != 0 {
+		t.Errorf("%d requests for machines without such a rescue system", n)
+	}
+	vm.Labels = nil
+	if _, err := p.InDiskRescue(ctx, vm); err == nil {
+		t.Error("an instance without its project")
 	}
 }
 

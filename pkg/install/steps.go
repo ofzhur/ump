@@ -24,15 +24,17 @@ import (
 // The probes the steps send (internal/install, where the fakes find
 // them too).
 const (
-	// rescueProbe asks the provider's rescue system who logged in, what
-	// it is and its kernel, a line each.
-	rescueProbe = iinst.RescueProbe
 	// directProbe asks the running system on the direct way who logged
 	// in, whether sudo asks no password and its kernel, a line each.
 	directProbe = iinst.DirectProbe
 	// installerRunning ends with 0 when an installer runs on the server.
 	installerRunning = iinst.InstallerRunning
 )
+
+// rescueProbe asks the system that answers in the place of the provider's
+// rescue system who logged in, what it is, its kernel and what its / is
+// on, a line each.
+var rescueProbe = iinst.RescueProbe
 
 // probeTimeout bounds one try of a wait, a login and the short command
 // after it (the probe of a rescue system, the version file, the new
@@ -42,11 +44,21 @@ const (
 // end.
 var probeTimeout = 30 * time.Second
 
+// clock is the time of the wait for the provider's rescue system
+// (awaitRescue). A test in which that wait is to run out has one that is past
+// its end once the server was looked at.
+var clock = time.Now
+
+// lastTry is the least that a try of a wait gets, however little of the wait
+// is left: enough for a login that Dial gives up on, 10 seconds, and for the
+// answer after it, so that a server far away or slow to let anybody in answers
+// the last try as well as the ones before.
+const lastTry = 15 * time.Second
+
 // tryTimeout is how long one try of a wait that ends at deadline may
-// take: probeTimeout, or the time left when that is less, a second at
-// least.
+// take: probeTimeout, or the time left when that is less, lastTry at least.
 func tryTimeout(deadline time.Time) time.Duration {
-	return min(probeTimeout, max(time.Until(deadline), time.Second))
+	return min(probeTimeout, max(time.Until(deadline), lastTry))
 }
 
 // The bounds of what the installation keeps of what a server says of
@@ -82,19 +94,26 @@ var ErrOldSystem = errors.New("the server started the system it ran before")
 // system's host key. The host key is checked against the fingerprints
 // the provider reported (provider.HostKeyCallback), else with
 // RescueHostKey; a provider that reports none is refused before the arm
-// when there is no RescueHostKey (ErrNoHostKey). The checkpoint is
-// recorded before the arm and before the reset; a step that resumes
-// after the record before the reset does not reset again, and one that
-// resumes after the record before the arm and finds the rescue system
-// armed does not arm it again (the arm may have rebooted the server):
-// it fails, and Checkpoint.Restart arms afresh. With a decision about the
-// disks, the storage is asked first whether its installer is new enough
-// (CheckStorage). With one of the way keep, the system that the server runs
-// is shut down between the arm and the reset (PhaseShutdown): RunningUser
-// logs in there, with the host key read before the arm pinned, or the one
-// shown at the login where none was read. Where it lets nobody in, or is
-// not down after Waits.Shutdown, the step fails with ErrRefused, the rescue
-// system is disarmed, and the server is not reset.
+// when there is no RescueHostKey (ErrNoHostKey). Before the key is pinned
+// the system that shows it is asked what its / is on. One that runs from a
+// disk is the server's own, not the rescue system: its key is not pinned,
+// nothing is changed there, and at the end of Waits.Rescue the step fails
+// with ErrWaited, ErrLookAtServer and ErrOwnSystem, also where the later
+// tries only failed, or it could not tell any more. A provider that runs its
+// rescue system from a disk says so (provider.DiskRescue). Any other system
+// that cannot tell is taken, with a warning in Progress where the provider
+// did not report its key. The checkpoint is recorded before the arm and
+// before the reset; a step that resumes after the record before the reset
+// does not reset again, and one that resumes after the record before the arm
+// and finds the rescue system armed does not arm it again (the arm may have
+// rebooted the server): it fails, and Checkpoint.Restart arms afresh. With a
+// decision about the disks, the storage is asked first whether its installer
+// is new enough (CheckStorage). With one of the way keep, the system that the
+// server runs is shut down between the arm and the reset (PhaseShutdown):
+// RunningUser logs in there, with the host key read before the arm pinned,
+// or the one shown at the login where none was read. Where it lets nobody
+// in, or is not down after Waits.Shutdown, the step fails with ErrRefused,
+// the rescue system is disarmed, and the server is not reset.
 // Next: LoadImage.
 func EnterProviderRescue(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepEnterProviderRescue
@@ -116,9 +135,9 @@ func EnterProviderRescue(ctx context.Context, in *Installation, cp *Checkpoint) 
 // command there, the whole bounded as one try of a wait that ends at
 // deadline (tryTimeout): what the command wrote, its status and the
 // host key the server showed, which is nil when the login failed; err is
-// the login's or the command's.
-func (in *Installation) probe(ctx context.Context, deadline time.Time, addr, user string, check ssh.HostKeyCallback, algorithms []string, command string) (string, int, ssh.PublicKey, error) {
-	return in.RescueEntry().probe(ctx, deadline, addr, user, check, algorithms, command)
+// the login's or the command's. last learns of the system from it.
+func (in *Installation) probe(ctx context.Context, deadline time.Time, addr, user string, check ssh.HostKeyCallback, algorithms []string, command string, last *lastAnswer) (string, int, ssh.PublicKey, error) {
+	return in.RescueEntry().probe(ctx, deadline, addr, user, check, algorithms, command, last)
 }
 
 // reach logs in to the system pinned at line, at addr and port, when a
@@ -157,20 +176,24 @@ func (in *Installation) reach(ctx context.Context, addr string, port int, user, 
 // script, fetched from the image's base URL, downloads the image, checks
 // it and the machine's memory, carries the network configuration, the
 // hostname and the installation's keys over and jumps into it with kexec
-// (through sudo for a user that is not root). On the direct way the
-// running system is asked first whether the user is root, or has a sudo
-// that asks no password, and whether it runs FreeBSD, from which no
+// (through sudo for a user that is not root). On the provider's way the
+// system is asked first whether it runs from a disk: it is the server's own
+// one then, whatever key was pinned, and the image is not loaded there
+// (ErrLookAtServer, ErrOwnSystem). Where it does not say, the step fails
+// before it changes anything, and may run again (ErrNoAnswer). On the direct
+// way the running system is asked first whether the user is root, or has a
+// sudo that asks no password, and whether it runs FreeBSD, from which no
 // kexec leads: it is refused before anything is changed when it cannot
 // jump. The checkpoint is recorded before the script runs; a step that
 // resumes after that record takes the jump for done once the system is
-// gone (it shows another host key, or nothing answers for Waits.Down),
-// and runs the script again while it still lets the installation in. Each
-// run of the script passes a new random word on to the kernel command
-// line of UMP's rescue system, and the checkpoint keeps its SHA-256
-// (Checkpoint.ImageWord): WaitImage knows the system by it. A machine
-// with too little memory for the image is refused by the script before
-// the jump (ErrNoMemory). On the direct way and with a decision about the
-// disks, the storage is asked first whether its installer is new enough
+// gone (it shows another host key, or nothing answers for Waits.Down), and
+// runs the script again while it still lets the installation in. Each run
+// of the script passes a new random word on to the kernel command line of
+// UMP's rescue system, and the checkpoint keeps its SHA-256
+// (Checkpoint.ImageWord): WaitImage knows the system by it. A machine with
+// too little memory for the image is refused by the script before the jump
+// (ErrNoMemory). On the direct way and with a decision about the disks,
+// the storage is asked first whether its installer is new enough
 // (CheckStorage). Next: WaitImage.
 func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepLoadImage
@@ -209,10 +232,12 @@ func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		return fmt.Errorf("the system on %s does not let the installation in as %s: %w", cp.Address, cp.User, err)
 	}
 	defer c.Close()
+	may := in.isRescue
 	if cp.Way == WayDirect {
-		if err := in.canJump(ctx, c, cp); err != nil {
-			return err
-		}
+		may = in.canJump
+	}
+	if err := may(ctx, c, cp); err != nil {
+		return err
 	}
 	script, image := in.imageURLs()
 	word := iinst.NewWord()
@@ -258,6 +283,37 @@ func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	// nothing jumped: the step may run again
 	cp.Started = false
 	return errors.Join(failed, in.record(ctx, cp))
+}
+
+// isRescue asks the system from which the image is to be loaded on the
+// provider's way what its / is on: one that runs from a disk is not the
+// provider's rescue system (awaitRescue), and the jump would end it with its
+// file systems mounted. EnterProviderRescue pins no such system, but a
+// checkpoint of an ump before that may hold its key. One that cannot tell is
+// taken, as there. Nothing is changed.
+func (in *Installation) isRescue(ctx context.Context, c *Client, cp *Checkpoint) error {
+	a, err := askRoot(ctx, c)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return &worded{fmt.Sprintf("the provider's rescue system on %s did not say what it runs from; nothing was changed: %v. Calling again goes on from here", cp.Address, err), []error{ErrNoAnswer, err}}
+	}
+	if a.Place != RootOnDisk {
+		return nil
+	}
+	// (a system that ended before the provider's answer runs nothing more
+	// over this connection)
+	own, asked := in.RescueEntry().ownDisk(ctx)
+	switch {
+	case own:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case asked != nil:
+		return fmt.Errorf("the image was not loaded on %s, and nothing was changed: %w. Calling again goes on from here", cp.Address, newOnDisk(a, asked))
+	}
+	return fmt.Errorf("%w: the image was not loaded on %s, and nothing was changed: the pinned host key is not that of the provider's rescue system: %w. %s may have started from its disks again: look at it at its provider (its console), then start the installation over from its beginning", ErrLookAtServer, cp.Address, newOnDisk(a, nil), in.Machine.Name)
 }
 
 // canJump asks the running system on the direct way whether the jump
@@ -334,8 +390,9 @@ func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	in.say(step, "Waiting for UMP's rescue system on %s (up to %s).", cp.Address, fmtWait(w.Image))
 	start := time.Now()
 	deadline := start.Add(w.Image)
+	var last lastAnswer
 	for {
-		out, status, key, err := in.probe(ctx, deadline, cp.Address, "root", check, algorithms, iinst.VersionCommand)
+		out, status, key, err := in.probe(ctx, deadline, cp.Address, "root", check, algorithms, iinst.VersionCommand, &last)
 		if key != nil {
 			version, word := iinst.ParseVersion(out)
 			proof := cp.proof(word)
@@ -343,9 +400,9 @@ func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			case err != nil:
 				// the command failed: tried again
 			case status != 0 || version == "":
-				err = fmt.Errorf("%s answers, but runs no UMP rescue system", cp.Address)
+				err = last.is(fmt.Errorf("%s answers, but runs no UMP rescue system", cp.Address))
 			case proof == imageForeign:
-				err = fmt.Errorf("the system on %s was not loaded by this installation (it shows another word); its host key was not taken", cp.Address)
+				err = last.is(fmt.Errorf("the system on %s was not loaded by this installation (it shows another word); its host key was not taken", cp.Address))
 			case in.RescueVersion != "" && version != in.RescueVersion:
 				return fmt.Errorf("UMP's rescue system on %s is version %s, not %s", cp.Address, version, in.RescueVersion)
 			case proof == imageSilent && in.ImageHostKey == nil && in.provedOnly():
@@ -370,8 +427,12 @@ func WaitImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			return ctx.Err()
 		}
 		if time.Now().After(deadline) {
+			// (what it runs now: the next step must not go back on an answer
+			// from before a jump that took meanwhile)
 			var gs *errGoneSystem
-			if errors.As(err, &gs) && gs.system == from || in.stillShows(ctx, cp.Address, in.loadPort(cp), fromLine) {
+			still := errors.As(err, &gs) && gs.system == from || in.stillShows(ctx, cp.Address, in.loadPort(cp), fromLine)
+			err = last.or(err)
+			if still {
 				// the jump did not take: a resume loads the image again
 				cp.Step, cp.Started = StepLoadImage, false
 				return errors.Join(fmt.Errorf("%w: UMP's rescue system on %s did not answer within %s, and %s still answers there: the jump did not take; the checkpoint is back at %s, which loads the image again: %w", ErrWaited, cp.Address, fmtWait(w.Image), from, StepLoadImage, err), in.record(ctx, cp))
@@ -573,8 +634,8 @@ func (in *Installation) startedFromDisks(ctx context.Context, cp *Checkpoint, er
 // without a recorded key, SystemHostKey checks it, else the first other
 // key that lets the administrator in is taken. Its facts replace
 // Recorded.Facts. When the wait runs out and UMP's rescue system still
-// answers, the reboot did not take: the checkpoint goes back to
-// StepReboot, so that a resume reboots again. Where the system that the
+// answers the last try, the reboot did not take: the checkpoint goes back
+// to StepReboot, so that a resume reboots again. Where the system that the
 // server ran before answers then, the error matches ErrOldSystem. Next:
 // done.
 func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
@@ -593,8 +654,9 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	in.say(step, "Waiting for %s on %s to let %s in (up to %s).", in.Spec.OS, cp.Address, admin, fmtWait(w.System))
 	start := time.Now()
 	deadline := start.Add(w.System)
+	var last lastAnswer
 	for {
-		out, status, key, err := in.probe(ctx, deadline, cp.Address, admin, check, algorithms, iinst.SystemQuery)
+		out, status, key, err := in.probe(ctx, deadline, cp.Address, admin, check, algorithms, iinst.SystemQuery, &last)
 		if key != nil {
 			s, ok := iinst.ParseSystem(out)
 			switch {
@@ -617,8 +679,12 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			return ctx.Err()
 		}
 		if time.Now().After(deadline) {
+			// (what it runs now, as in WaitImage: the next step must not
+			// reset a server that boots the new system since)
 			var gs *errGoneSystem
-			if errors.As(err, &gs) && gs.system == sysImage {
+			still := errors.As(err, &gs) && gs.system == sysImage
+			err = last.or(err)
+			if still {
 				// the reboot did not take: a resume reboots again
 				cp.Step, cp.Started = StepReboot, false
 				return errors.Join(fmt.Errorf("%w: %s did not let %s in with the installation's keys within %s, and UMP's rescue system still answers there: the reboot did not take; the checkpoint is back at %s, which reboots it again: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), StepReboot, err), in.record(ctx, cp))

@@ -258,6 +258,21 @@ type RescueRebooter interface {
 	RescueReboots(m Machine) bool
 }
 
+// DiskRescue is implemented by providers some of whose machines run their
+// rescue system from a disk of its own (OVHcloud's instances: the rescue
+// image is the first disk then, and the instance's own the second). From
+// inside such a system looks like the machine's own, which runs from a disk
+// too. Every other rescue system that takes a key runs in memory, and a
+// system that runs from a disk is not taken for one. (OVHcloud's VPS have one
+// on a disk as well; ump's key does not get in there.)
+type DiskRescue interface {
+	// InDiskRescue reports whether the machine runs such a rescue system
+	// now: its own system has ended by then. An arm that is under way is no
+	// yes. It is false, without a question to the provider, for a machine
+	// whose rescue system runs in memory, or takes no key.
+	InDiskRescue(ctx context.Context, m Machine) (bool, error)
+}
+
 // Preflight is implemented by providers whose settings can stand in the
 // way of a rescue system or an installation, such as a firewall at the
 // provider. Preflight returns one warning per finding, none when nothing

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -161,6 +162,23 @@ var (
 )
 
 func (f *fakeProvider) ReportsRescueHostKeys(m provider.Machine) bool { return fakeReportsKeys }
+
+// fakeDiskRescue, when set, is the fake providers' answer to whether a
+// machine runs a rescue system from a disk of its own (hostkey_test.go).
+var fakeDiskRescue func() (bool, error)
+
+func (f *fakeProvider) InDiskRescue(ctx context.Context, m provider.Machine) (bool, error) {
+	if fakeDiskRescue == nil {
+		return false, nil
+	}
+	return fakeDiskRescue()
+}
+
+// fakeReboots says that the fake providers reboot a machine into its rescue
+// system as they arm it (hostkey_test.go).
+var fakeReboots bool
+
+func (f *fakeProvider) RescueReboots(m provider.Machine) bool { return fakeReboots }
 
 func (f *fakeProvider) EnableRescue(ctx context.Context, m provider.Machine, opts provider.RescueOptions) (*provider.RescueInfo, error) {
 	if fakeRescueFails {
@@ -374,10 +392,14 @@ type testEnv struct {
 	stockRoot  bool
 	// umpKeyDenied: UMP's key alone opens nothing on the running system
 	// (the user's key does); keyAdds are the accounts UMP's key was added to
-	umpKeyDenied  bool
-	keyAdds       []string
-	inImage       bool
-	rescueNoKey   bool
+	umpKeyDenied bool
+	keyAdds      []string
+	inImage      bool
+	rescueNoKey  bool
+	// rescueRoots are what the system that answers after the provider's
+	// reset says of its / at each look (inst.RescueProbe), the last one from
+	// then on; none: that it is in memory
+	rescueRoots   []string
 	entryExit     int
 	entryNoMarker bool
 	entryNoScript bool
@@ -541,6 +563,20 @@ type ansibleCall struct {
 	env  []string
 }
 
+// ump's own waits, where newTestEnv has short ones.
+var ownDownTime, ownPoll, ownDeniedPoll = waitDownTime, waitPoll, deniedPoll
+
+// ownWaits gives ump its own waits back, for a test in a bubble of
+// testing/synctest (inBubble). The time in there goes on only while all that
+// runs in it waits: a wait costs nothing, and how much comes before its end
+// does not depend on how fast the machine is that runs the test.
+func ownWaits() { waitDownTime, waitPoll, deniedPoll = ownDownTime, ownPoll, ownDeniedPoll }
+
+// inBubble is the test f in such a bubble.
+func inBubble(f func(t *testing.T)) func(t *testing.T) {
+	return func(t *testing.T) { synctest.Test(t, f) }
+}
+
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	dir := t.TempDir()
@@ -553,10 +589,10 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Setenv("FAKE_PASS", "s3cret")
 	// the fake probe always answers, so the "wait for SSH to go down" phase
 	// would otherwise last its full real-world duration
-	oldDown, oldPoll, oldKeepDown, oldKeepGrace := waitDownTime, waitPoll, keepDownWait, keepDownGrace
-	waitDownTime, waitPoll, keepDownWait, keepDownGrace = 20*time.Millisecond, 5*time.Millisecond, 100*time.Millisecond, 0
+	oldDown, oldPoll, oldDenied, oldKeepDown, oldKeepGrace := waitDownTime, waitPoll, deniedPoll, keepDownWait, keepDownGrace
+	waitDownTime, waitPoll, deniedPoll, keepDownWait, keepDownGrace = 20*time.Millisecond, 5*time.Millisecond, 5*time.Millisecond, 100*time.Millisecond, 0
 	t.Cleanup(func() {
-		waitDownTime, waitPoll, keepDownWait, keepDownGrace = oldDown, oldPoll, oldKeepDown, oldKeepGrace
+		waitDownTime, waitPoll, deniedPoll, keepDownWait, keepDownGrace = oldDown, oldPoll, oldDenied, oldKeepDown, oldKeepGrace
 	})
 	repo := filepath.Join(dir, "infra")
 	os.MkdirAll(filepath.Join(repo, "inventory"), 0o755)
@@ -756,7 +792,13 @@ func (e *testEnv) run(stdin string, tty bool, args ...string) (stdout, stderr st
 	if tty {
 		a.isTTY = func() bool { return true }
 	}
+	began := time.Now()
 	code = a.run(ctx, append([]string{"--config", e.cfgPath}, args...))
+	if took := time.Since(began); took > 10*time.Minute {
+		// (in a bubble a wait of 15 minutes that is not to run out would
+		// pass unseen)
+		e.t.Errorf("ump took %s", took)
+	}
 	e.noWords(out.String() + errb.String())
 	return out.String(), errb.String(), code
 }
@@ -948,6 +990,19 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 		}
 		e.umpKeyDenied = false
 		return "", "", 0
+	case cmd == inst.RescueProbe:
+		// the first login to the provider's rescue system
+		if inProviderRescue && e.rescueRoots != nil {
+			root := e.rescueRoots[0]
+			if len(e.rescueRoots) > 1 {
+				e.rescueRoots = e.rescueRoots[1:]
+			}
+			return inst.RescueAnswerHead + "\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\n" + root, "", 0
+		}
+		if !inProviderRescue || e.rescueNoKey {
+			return "", "root@203.0.113.10: Permission denied (publickey,password).\n", 255
+		}
+		return inst.RescueAnswerHead + "\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\nmemory\n", "", 0
 	case strings.HasPrefix(cmd, "id -u;") && umpKeyOnly && e.umpKeyDenied && !e.kexeced && !e.inImage:
 		return "", "root@203.0.113.10: Permission denied (publickey).\n", 255
 	case strings.HasPrefix(cmd, "id -u;"):
@@ -969,12 +1024,6 @@ func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 			return "0\n-\nDebian GNU/Linux 13 (trixie)\n", "", 0
 		}
 		return "", "root@203.0.113.10: Permission denied (publickey,password).\n", 255
-	case cmd == "true":
-		// the first login to the provider's rescue system
-		if !inProviderRescue || e.rescueNoKey {
-			return "", "root@203.0.113.10: Permission denied (publickey,password).\n", 255
-		}
-		return "", "", 0
 	case strings.Contains(cmd, "/kexec-into-rescue.sh"):
 		e.hk.word = ""
 		if m := wordArg.FindStringSubmatch(cmd); m != nil {
@@ -2766,7 +2815,7 @@ func TestRescueWaysAndFailures(t *testing.T) {
 	if code != 0 || strings.Contains(errOut, "Checking root access") || strings.Join(fakePower.actions, ",") != "rescue,reboot:hard" || len(e.entryCommands()) != 1 {
 		t.Errorf("--via provider: code %d, %q, actions %v", code, errOut, fakePower.actions)
 	}
-	if cmd := e.remoteCalls[0][len(e.remoteCalls[0])-1]; cmd != "true" || !strings.Contains(strings.Join(e.remoteCalls[0], " "), "IdentitiesOnly=yes") {
+	if cmd := e.remoteCalls[0][len(e.remoteCalls[0])-1]; cmd != inst.RescueProbe || !strings.Contains(strings.Join(e.remoteCalls[0], " "), "IdentitiesOnly=yes") {
 		t.Errorf("the first remote run must log in to the provider's rescue system with UMP's key: %v", e.remoteCalls[0])
 	}
 	e.directRoot = false
@@ -2775,7 +2824,7 @@ func TestRescueWaysAndFailures(t *testing.T) {
 	resetFakePower()
 	e.remoteCalls, e.sshCalls, e.sshInteractive = nil, nil, nil
 	_, errOut, code = e.run("", true, "server", "rescue", "web-01", "--yes", "--no-image", "--account", "one")
-	if code != 0 || len(e.remoteCalls) != 0 || !strings.Contains(errOut, "Connecting to the rescue system of web-01 as root") || len(e.sshCalls) != 1 {
+	if code != 0 || e.connections() != "new look" || !strings.Contains(errOut, "Connecting to the rescue system of web-01 as root") || len(e.sshCalls) != 1 {
 		t.Errorf("--no-image: code %d, remote %v, stderr %q", code, e.remoteCalls, errOut)
 	}
 
@@ -2783,7 +2832,7 @@ func TestRescueWaysAndFailures(t *testing.T) {
 	resetFakePower()
 	e.rescueNoKey = true
 	_, errOut, code = e.run("", false, "server", "rescue", "web-01", "--yes", "--account", "one")
-	if code != 5 || !strings.Contains(errOut, "did not accept UMP's key; connect by hand (ssh ") || !strings.Contains(errOut, "bash /tmp/kexec-into-rescue.sh -u https://ump.zhurko.de/dl/rescue") {
+	if code != 5 || !strings.Contains(errOut, "did not accept UMP's key, so it was not asked what it runs from: it may be the one on the disks of web-01, not the provider's rescue system. Compare its host key SHA256:") || !strings.Contains(errOut, " with the one on the server's console, and only when that shows the rescue system connect by hand (ssh ") || !strings.Contains(errOut, "bash /tmp/kexec-into-rescue.sh -u https://ump.zhurko.de/dl/rescue") {
 		t.Errorf("rescue without key: code %d, %q", code, errOut)
 	}
 	e.rescueNoKey = false
