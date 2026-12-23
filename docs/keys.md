@@ -192,7 +192,8 @@ keep the ones registered for a rescue: ump never removes one. Remove a
 key you no longer want there by hand, at Hetzner Robot under Key
 management and in the Cloud Console under the project's Security, SSH
 keys. Programs that use ump's [provider library](library.md) can remove
-one at Hetzner Robot and Cloud with `KeyRemover` ([keys at the
+one at Hetzner Robot and Cloud with `KeyRemover`, and register one there
+without a rescue, for the next server, with `KeyRegistrar` ([keys at the
 provider](library.md#keys-at-the-provider)).
 
 ### Host keys of rescue systems

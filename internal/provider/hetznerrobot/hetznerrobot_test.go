@@ -536,27 +536,29 @@ func TestRescueHostKeys(t *testing.T) {
 	}
 }
 
+// newKey is a new public key without its fingerprint, and the fingerprint.
+func newKey(t *testing.T) (provider.PublicKey, string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider.PublicKey{Name: "meshi", Data: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}, ssh.FingerprintLegacyMD5(pub)
+}
+
 // TestEnableRescueKeys: a key given by its public key alone is found by
 // the fingerprint of its data and registered only when the account does
 // not have it; RescueInfo.RegisteredKeys names the registered ones, also
 // when arming fails after. A key without a fingerprint to find it by is
 // refused before any request.
 func TestEnableRescueKeys(t *testing.T) {
-	newKey := func() (provider.PublicKey, string) {
-		t.Helper()
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pub, err := ssh.NewPublicKey(priv.Public())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return provider.PublicKey{Name: "meshi", Data: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}, ssh.FingerprintLegacyMD5(pub)
-	}
-	known, knownFP := newKey()
-	fresh, freshFP := newKey()
-	other, otherFP := newKey()
+	known, knownFP := newKey(t)
+	fresh, freshFP := newKey(t)
+	other, otherFP := newKey(t)
 	keys := map[string]string{knownFP: known.Data} // fingerprint: data
 	var log []string
 	refuseArm := false
@@ -612,8 +614,8 @@ func TestEnableRescueKeys(t *testing.T) {
 	if want := []string{freshFP}; !reflect.DeepEqual(info.RegisteredKeys, want) {
 		t.Errorf("RegisteredKeys: %q; want %q", info.RegisteredKeys, want)
 	}
-	if strings.Count(strings.Join(log, "\n"), "POST /key") != 1 {
-		t.Errorf("requests:\n%s", strings.Join(log, "\n"))
+	if want := []string{"GET /key", "GET /key", "POST /key", "POST /boot/321/rescue"}; !reflect.DeepEqual(log, want) {
+		t.Errorf("requests: %q; want %q", log, want)
 	}
 
 	// arming refused after a key was registered: the key is reported
@@ -638,6 +640,146 @@ func TestEnableRescueKeys(t *testing.T) {
 	}
 	if len(log) != before {
 		t.Errorf("requests for keys without an MD5 fingerprint: %v", log[before:])
+	}
+}
+
+// TestRegisterKey: a key the account does not have is registered (GET
+// /key, POST /key), also as the first one, where Robot answers the list
+// with 404; one it has is found by its fingerprint and keeps the name it
+// has there. Refusals and failures are told apart by the *APIError.
+func TestRegisterKey(t *testing.T) {
+	const upperFP = "0F:1E:2D:3C:4B:5A:69:78:87:96:A5:B4:C3:D2:E1:F0"
+	key, keyFP := newKey(t)
+	var keys []Key
+	var log []string
+	var list, post func(w http.ResponseWriter) // the answers in place of the usual ones
+	refuse := func(status int, code string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"error":{"status":%d,"code":"%s","message":"no"}}`, status, code)
+		}
+	}
+	_, inv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/key":
+			switch {
+			case list != nil:
+				list(w)
+				return
+			case len(keys) == 0:
+				refuse(http.StatusNotFound, "NOT_FOUND")(w)
+				return
+			}
+			var items []string
+			for _, k := range keys {
+				items = append(items, `{"key":{"name":"`+k.Name+`","fingerprint":"`+k.Fingerprint+`","type":"ED25519","size":256}}`)
+			}
+			w.Write([]byte("[" + strings.Join(items, ",") + "]"))
+		case r.Method == http.MethodPost && r.URL.Path == "/key":
+			if post != nil {
+				post(w)
+				return
+			}
+			r.ParseForm()
+			if r.PostForm.Get("data") != key.Data {
+				t.Errorf("key form: %v", r.PostForm)
+			}
+			keys = append(keys, Key{Name: r.PostForm.Get("name"), Fingerprint: keyFP})
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"key":{"name":"%s","fingerprint":"%s","type":"ED25519","size":256}}`, r.PostForm.Get("name"), keyFP)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	kr, ok := inv.(provider.KeyRegistrar)
+	if !ok {
+		t.Fatal("the Robot provider is no KeyRegistrar")
+	}
+	ctx := context.Background()
+	register := func(what string, k provider.PublicKey, want provider.RegisteredKey, requests ...string) {
+		t.Helper()
+		log = nil
+		got, err := kr.RegisterKey(ctx, k)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v, %v; want %+v", what, got, err, want)
+		}
+		if !reflect.DeepEqual(log, requests) {
+			t.Errorf("%s: requests %q; want %q", what, log, requests)
+		}
+	}
+	var apiErr *provider.APIError
+	fails := func(what string, status int, code string, requests ...string) {
+		t.Helper()
+		log = nil
+		got, err := kr.RegisterKey(ctx, key)
+		if !errors.As(err, &apiErr) || apiErr.Status != status || apiErr.Code != code || got != (provider.RegisteredKey{}) {
+			t.Errorf("%s: %+v, %v; want HTTP %d %s", what, got, err, status, code)
+		}
+		if !reflect.DeepEqual(log, requests) {
+			t.Errorf("%s: requests %q; want %q", what, log, requests)
+		}
+	}
+
+	// refused: nothing is registered
+	list = refuse(http.StatusUnauthorized, "UNAUTHORIZED")
+	fails("a wrong password", http.StatusUnauthorized, "UNAUTHORIZED", "GET /key")
+	list = refuse(http.StatusForbidden, "RATE_LIMIT_EXCEEDED")
+	fails("the rate limit", http.StatusForbidden, "RATE_LIMIT_EXCEEDED", "GET /key")
+	list = refuse(http.StatusServiceUnavailable, "UNAVAILABLE")
+	fails("an outage", http.StatusServiceUnavailable, "UNAVAILABLE", "GET /key")
+	list, post = nil, refuse(http.StatusBadRequest, "INVALID_INPUT")
+	fails("a refused key", http.StatusBadRequest, "INVALID_INPUT", "GET /key", "POST /key")
+	// another caller registers the key between the look and the request
+	post = func(w http.ResponseWriter) {
+		keys = append(keys, Key{Name: "theirs", Fingerprint: keyFP})
+		refuse(http.StatusConflict, "KEY_ALREADY_EXISTS")(w)
+	}
+	fails("two callers", http.StatusConflict, "KEY_ALREADY_EXISTS", "GET /key", "POST /key")
+	register("the call after", key, provider.RegisteredKey{Name: "theirs", Fingerprint: keyFP}, "GET /key")
+	// Robot registers the key, and its answer is cut short
+	keys = nil
+	post = func(w http.ResponseWriter) {
+		keys = append(keys, Key{Name: "meshi", Fingerprint: keyFP})
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"key":`))
+	}
+	fails("half an answer", http.StatusCreated, "", "GET /key", "POST /key")
+	register("the call after half an answer", key, provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}, "GET /key")
+	// Robot registers the key, and its answer does not have the key
+	for _, answer := range []string{"", "{}"} {
+		keys = nil
+		post = func(w http.ResponseWriter) {
+			keys = append(keys, Key{Name: "meshi", Fingerprint: keyFP})
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(answer))
+		}
+		fails(fmt.Sprintf("the answer %q", answer), 0, "", "GET /key", "POST /key")
+		register(fmt.Sprintf("the call after the answer %q", answer), key, provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}, "GET /key")
+	}
+
+	keys, post = nil, nil
+	register("the first key", key, provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP, Created: true}, "GET /key", "POST /key")
+	register("the same again", key, provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}, "GET /key")
+	keys = append(keys, Key{Name: "laptop", Fingerprint: upperFP})
+	register("under another name", provider.PublicKey{Name: "meshi", Fingerprint: strings.ToLower(upperFP)},
+		provider.RegisteredKey{Name: "laptop", Fingerprint: strings.ToLower(upperFP)}, "GET /key")
+
+	log = nil
+	for _, bad := range []provider.PublicKey{{Name: "x"}, {Name: "x", Data: "ssh-ed25519 not-base64"}, {Name: "x", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}} {
+		if _, err := kr.RegisterKey(ctx, bad); err == nil {
+			t.Errorf("%+v: no error", bad)
+		}
+	}
+	if len(log) != 0 {
+		t.Errorf("requests for keys without an MD5 fingerprint: %v", log)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := kr.RegisterKey(ctx, key); !errors.As(err, &apiErr) || apiErr.Status != 0 {
+		t.Errorf("the context's end: %v", err)
 	}
 }
 

@@ -285,6 +285,9 @@ func TestOptionalInterfacesThroughFacade(t *testing.T) {
 		if _, ok := p.(provider.KeyRemover); !ok {
 			t.Errorf("%s is no KeyRemover", p.Type())
 		}
+		if _, ok := p.(provider.KeyRegistrar); !ok {
+			t.Errorf("%s is no KeyRegistrar", p.Type())
+		}
 	}
 	if _, ok := robot.(provider.Preflight); !ok {
 		t.Error("hetzner-robot is no Preflight")
@@ -301,7 +304,7 @@ func TestOptionalInterfacesThroughFacade(t *testing.T) {
 // TestRescueHostKeysThroughFacade: Robot arms the rescue system and
 // reports its host keys; the callback built from them accepts that key
 // and no other; the key the account had is not reported as registered,
-// and RemoveKey removes it.
+// RegisterKey finds it, and RemoveKey removes it.
 func TestRescueHostKeysThroughFacade(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -366,6 +369,9 @@ func TestRescueHostKeysThroughFacade(t *testing.T) {
 	}
 	if hash, fp, err := provider.ParseFingerprint(strings.ToUpper(keyFP)); err != nil || hash != provider.FingerprintMD5 || fp != keyFP {
 		t.Errorf("ParseFingerprint: %s %s %v", hash, fp, err)
+	}
+	if reg, err := p.(provider.KeyRegistrar).RegisterKey(context.Background(), key); err != nil || reg != (provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}) {
+		t.Errorf("RegisterKey: %+v, %v", reg, err)
 	}
 	if err := p.(provider.KeyRemover).RemoveKey(context.Background(), key); err != nil || !removed {
 		t.Errorf("RemoveKey: %v (removed %v)", err, removed)

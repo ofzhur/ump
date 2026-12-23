@@ -134,7 +134,8 @@ type (
 	RescueOptions = iprov.RescueOptions
 	// RescueInfo describes an enabled rescue system.
 	RescueInfo = iprov.RescueInfo
-	// PublicKey is an SSH public key for the rescue system.
+	// PublicKey is an SSH public key for the rescue system, or to
+	// register at the account.
 	PublicKey = iprov.PublicKey
 	// ReverseDNS manages the PTR records of a machine's addresses.
 	ReverseDNS = iprov.ReverseDNS
@@ -155,6 +156,12 @@ type (
 type (
 	// KeyRemover removes a key EnableRescue registered at the account.
 	KeyRemover = iprov.KeyRemover
+	// KeyRegistrar registers a key at the account, to be chosen for new
+	// servers, without arming a rescue system.
+	KeyRegistrar = iprov.KeyRegistrar
+	// RegisteredKey is a key as the provider has it: its name there, its
+	// fingerprint and whether the call registered it.
+	RegisteredKey = iprov.RegisteredKey
 	// KeylessRescue says whether a machine's rescue system takes no
 	// SSH key, so that a caller can say so before enabling it.
 	KeylessRescue = iprov.KeylessRescue

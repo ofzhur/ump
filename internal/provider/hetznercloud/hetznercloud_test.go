@@ -587,6 +587,20 @@ func TestHardwareFromServerType(t *testing.T) {
 	}
 }
 
+// newKey is a new public key without its fingerprint, and the fingerprint.
+func newKey(t *testing.T) (provider.PublicKey, string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider.PublicKey{Name: "meshi", Data: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}, ssh.FingerprintLegacyMD5(pub)
+}
+
 // TestEnableRescueKeys: a key given by its public key alone is looked up
 // by the fingerprint of its data, and registered only when the project
 // does not have it, under another name when its own is taken;
@@ -594,21 +608,9 @@ func TestHardwareFromServerType(t *testing.T) {
 // fails after. A key without a fingerprint to find it by is refused
 // before any request.
 func TestEnableRescueKeys(t *testing.T) {
-	newKey := func() (provider.PublicKey, string) {
-		t.Helper()
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pub, err := ssh.NewPublicKey(priv.Public())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return provider.PublicKey{Name: "meshi", Data: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))}, ssh.FingerprintLegacyMD5(pub)
-	}
-	known, knownFP := newKey()
-	fresh, freshFP := newKey()
-	other, otherFP := newKey()
+	known, knownFP := newKey(t)
+	fresh, freshFP := newKey(t)
+	other, otherFP := newKey(t)
 	keys := map[string]int64{knownFP: 7} // fingerprint: ID
 	names := map[string]bool{"meshi": true}
 	var log []string
@@ -683,8 +685,10 @@ func TestEnableRescueKeys(t *testing.T) {
 	if want := []string{freshFP}; !reflect.DeepEqual(info.RegisteredKeys, want) {
 		t.Errorf("RegisteredKeys: %q; want %q", info.RegisteredKeys, want)
 	}
-	if !strings.Contains(strings.Join(log, "\n"), "GET /ssh_keys?fingerprint="+url.QueryEscape(knownFP)) {
-		t.Errorf("requests:\n%s", strings.Join(log, "\n"))
+	wantLog := []string{"GET /ssh_keys?fingerprint=" + url.QueryEscape(knownFP), "GET /ssh_keys?fingerprint=" + url.QueryEscape(freshFP),
+		"POST /ssh_keys", "POST /ssh_keys", "POST /servers/42/actions/enable_rescue"}
+	if !reflect.DeepEqual(log, wantLog) {
+		t.Errorf("requests: %q; want %q", log, wantLog)
 	}
 
 	// arming refused after a key was registered: the key is reported
@@ -709,6 +713,168 @@ func TestEnableRescueKeys(t *testing.T) {
 	}
 	if len(log) != before {
 		t.Errorf("requests for keys without an MD5 fingerprint: %v", log[before:])
+	}
+}
+
+// TestRegisterKey: a key the project does not have is registered (GET
+// /ssh_keys?fingerprint=, POST /ssh_keys), under another name when its own
+// is taken; one it has is found, also with a token that may only read, and
+// keeps the name it has there. Refusals and failures are told apart by the
+// *APIError.
+func TestRegisterKey(t *testing.T) {
+	key, keyFP := newKey(t)
+	names := map[string]string{} // fingerprint: name
+	var log, posted []string
+	var list, post func(w http.ResponseWriter) // the answers in place of the usual ones
+	refuse := func(status int, code string) func(http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			w.WriteHeader(status)
+			fmt.Fprintf(w, `{"error":{"code":"%s","message":"no"}}`, code)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/ssh_keys":
+			fp := r.URL.Query().Get("fingerprint")
+			name, ok := names[fp]
+			switch {
+			case list != nil:
+				list(w)
+			case ok:
+				fmt.Fprintf(w, `{"ssh_keys":[{"id":7,"name":"%s","fingerprint":"%s"}]}`, name, fp)
+			default:
+				w.Write([]byte(`{"ssh_keys":[]}`))
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/ssh_keys":
+			var body struct {
+				Name      string `json:"name"`
+				PublicKey string `json:"public_key"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.PublicKey != key.Data {
+				t.Errorf("public_key %q; want %q", body.PublicKey, key.Data)
+			}
+			posted = append(posted, body.Name)
+			if post != nil {
+				post(w)
+				return
+			}
+			for fp, name := range names {
+				if name == body.Name || fp == keyFP {
+					refuse(http.StatusConflict, "uniqueness_error")(w)
+					return
+				}
+			}
+			names[keyFP] = body.Name
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"ssh_key":{"id":8,"name":"%s","fingerprint":"%s"}}`, body.Name, keyFP)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	p, _ := Type.New("hc", map[string]string{"token": "tok", "url": srv.URL}, provider.Options{HTTPClient: srv.Client()})
+	kr, ok := p.(provider.KeyRegistrar)
+	if !ok {
+		t.Fatal("the Cloud provider is no KeyRegistrar")
+	}
+	ctx := context.Background()
+	const get, add = "GET /ssh_keys", "POST /ssh_keys"
+	register := func(what string, want provider.RegisteredKey, requests ...string) {
+		t.Helper()
+		log = nil
+		got, err := kr.RegisterKey(ctx, key)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v, %v; want %+v", what, got, err, want)
+		}
+		if !reflect.DeepEqual(log, requests) {
+			t.Errorf("%s: requests %q; want %q", what, log, requests)
+		}
+	}
+	var apiErr *provider.APIError
+	fails := func(what string, status int, code string, requests ...string) {
+		t.Helper()
+		log = nil
+		got, err := kr.RegisterKey(ctx, key)
+		if !errors.As(err, &apiErr) || apiErr.Status != status || apiErr.Code != code || got != (provider.RegisteredKey{}) {
+			t.Errorf("%s: %+v, %v; want HTTP %d %s", what, got, err, status, code)
+		}
+		if !reflect.DeepEqual(log, requests) {
+			t.Errorf("%s: requests %q; want %q", what, log, requests)
+		}
+	}
+
+	// refused: nothing is registered
+	list = refuse(http.StatusUnauthorized, "unauthorized")
+	fails("a wrong token", http.StatusUnauthorized, "unauthorized", get)
+	list = refuse(http.StatusTooManyRequests, "rate_limit_exceeded")
+	fails("the rate limit", http.StatusTooManyRequests, "rate_limit_exceeded", get)
+	list = refuse(http.StatusServiceUnavailable, "unavailable")
+	fails("an outage", http.StatusServiceUnavailable, "unavailable", get)
+	list, post = nil, refuse(http.StatusForbidden, "resource_limit_exceeded")
+	fails("a full project", http.StatusForbidden, "resource_limit_exceeded", get, add)
+	// a token that may only read is refused for a key that is missing, and
+	// finds one a person added
+	post = refuse(http.StatusForbidden, "forbidden")
+	fails("a token with read permission", http.StatusForbidden, "forbidden", get, add)
+	names[keyFP] = "laptop"
+	register("a token with read permission, the key is there", provider.RegisteredKey{Name: "laptop", Fingerprint: keyFP}, get)
+	// another caller registers the key between the look and the request
+	delete(names, keyFP)
+	post = func(w http.ResponseWriter) {
+		names[keyFP] = "theirs"
+		refuse(http.StatusConflict, "uniqueness_error")(w)
+	}
+	fails("two callers", http.StatusConflict, "uniqueness_error", get, add, add)
+	register("the call after", provider.RegisteredKey{Name: "theirs", Fingerprint: keyFP}, get)
+	// the project gets the key, and the answer is cut short
+	delete(names, keyFP)
+	post = func(w http.ResponseWriter) {
+		names[keyFP] = "meshi"
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"ssh_key":`))
+	}
+	fails("half an answer", http.StatusCreated, "", get, add)
+	register("the call after half an answer", provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}, get)
+	// the project gets the key, and the answer does not have it
+	delete(names, keyFP)
+	post = func(w http.ResponseWriter) {
+		names[keyFP] = "meshi"
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte("{}"))
+	}
+	fails("an answer without the key", 0, "", get, add)
+	register("the call after an answer without the key", provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}, get)
+
+	delete(names, keyFP)
+	post = nil
+	register("a new key", provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP, Created: true}, get, add)
+	register("the same again", provider.RegisteredKey{Name: "meshi", Fingerprint: keyFP}, get)
+	delete(names, keyFP)
+	names["0f:1e:2d:3c:4b:5a:69:78:87:96:a5:b4:c3:d2:e1:f0"] = "meshi"
+	posted = nil
+	second := "meshi-" + strings.ReplaceAll(keyFP, ":", "")[:8]
+	register("the name is taken", provider.RegisteredKey{Name: second, Fingerprint: keyFP, Created: true}, get, add, add)
+	if want := []string{"meshi", second}; !reflect.DeepEqual(posted, want) {
+		t.Errorf("names tried: %q; want %q", posted, want)
+	}
+
+	log = nil
+	for _, bad := range []provider.PublicKey{{Name: "x"}, {Name: "x", Data: "ssh-ed25519 not-base64"}, {Name: "x", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}} {
+		if _, err := kr.RegisterKey(ctx, bad); err == nil {
+			t.Errorf("%+v: no error", bad)
+		}
+	}
+	if len(log) != 0 {
+		t.Errorf("requests for keys without an MD5 fingerprint: %v", log)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := kr.RegisterKey(ctx, key); !errors.As(err, &apiErr) || apiErr.Status != 0 {
+		t.Errorf("the context's end: %v", err)
 	}
 }
 

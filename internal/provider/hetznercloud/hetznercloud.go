@@ -190,11 +190,11 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 	var keyIDs []int64
 	var registered []string
 	for _, k := range opts.Keys {
-		keyID, created, err := p.client.EnsureSSHKey(ctx, k)
+		key, created, err := p.client.EnsureSSHKey(ctx, k)
 		if err != nil {
 			return provider.RegisteredOnly(registered), err
 		}
-		keyIDs = append(keyIDs, keyID)
+		keyIDs = append(keyIDs, key.ID)
 		if created {
 			fp, _ := provider.KeyFingerprint(k) // EnsureSSHKey read it already
 			registered = append(registered, fp)
@@ -205,6 +205,22 @@ func (p *Provider) EnableRescue(ctx context.Context, m provider.Machine, opts pr
 		return provider.RegisteredOnly(registered), err
 	}
 	return &provider.RescueInfo{Address: m.IPv4, User: "root", Password: password, RegisteredKeys: registered}, nil
+}
+
+// RegisterKey implements provider.KeyRegistrar: the key is looked up by
+// its fingerprint (GET /ssh_keys?fingerprint=) and registered when the
+// project does not have it (POST /ssh_keys, a second time under another
+// name when its own is taken). A token with read permission only finds a
+// key that is there and is refused for one that is not.
+func (p *Provider) RegisterKey(ctx context.Context, k provider.PublicKey) (provider.RegisteredKey, error) {
+	key, created, err := p.client.EnsureSSHKey(ctx, k)
+	if err != nil {
+		return provider.RegisteredKey{}, err
+	}
+	if key.Fingerprint == "" { // an empty answer, say: nothing tells whether the key is there
+		return provider.RegisteredKey{}, &provider.APIError{Provider: TypeName, Message: "unexpected response: no key in it"}
+	}
+	return provider.RegisteredKey{Name: key.Name, Fingerprint: strings.ToLower(key.Fingerprint), Created: created}, nil
 }
 
 // RemoveKey implements provider.KeyRemover: the project's SSH key with
@@ -794,22 +810,22 @@ func (c *Client) EnableRescue(ctx context.Context, id int64, keyIDs []int64) (st
 	return raw.RootPassword, nil
 }
 
-// EnsureSSHKey returns the ID of the project key with k's MD5
-// fingerprint (its Fingerprint, else that of its Data), registering k
-// when it is missing; created says that it did. A name clash is resolved
-// by appending part of the fingerprint. A key without a fingerprint to
-// find it by is refused before any request.
-func (c *Client) EnsureSSHKey(ctx context.Context, k provider.PublicKey) (id int64, created bool, err error) {
+// EnsureSSHKey returns the project key with k's MD5 fingerprint (its
+// Fingerprint, else that of its Data) as the project has it, registering
+// k when it is missing; created says that it did. A name clash is
+// resolved by appending part of the fingerprint. A key without a
+// fingerprint to find it by is refused before any request.
+func (c *Client) EnsureSSHKey(ctx context.Context, k provider.PublicKey) (key SSHKey, created bool, err error) {
 	fp, err := provider.KeyFingerprint(k)
 	if err != nil {
-		return 0, false, fmt.Errorf("%s: %w", TypeName, err)
+		return SSHKey{}, false, fmt.Errorf("%s: %w", TypeName, err)
 	}
 	have, err := c.SSHKeysByFingerprint(ctx, fp)
 	if err != nil {
-		return 0, false, err
+		return SSHKey{}, false, err
 	}
 	if len(have) > 0 {
-		return have[0].ID, false, nil
+		return have[0], false, nil
 	}
 	name := k.Name
 	for attempt := 0; ; attempt++ {
@@ -822,14 +838,14 @@ func (c *Client) EnsureSSHKey(ctx context.Context, k provider.PublicKey) (id int
 		}
 		err := c.do(ctx, http.MethodPost, "/ssh_keys", body, &answer)
 		if err == nil {
-			return answer.SSHKey.ID, true, nil
+			return answer.SSHKey, true, nil
 		}
 		var apiErr *provider.APIError
 		if attempt == 0 && errors.As(err, &apiErr) && apiErr.Code == "uniqueness_error" {
 			name = k.Name + "-" + strings.ReplaceAll(fp, ":", "")[:8]
 			continue
 		}
-		return 0, false, err
+		return SSHKey{}, false, err
 	}
 }
 

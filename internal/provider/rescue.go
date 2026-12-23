@@ -12,7 +12,8 @@ import (
 // system that UMP reaches over SSH (see Rescue).
 const CapRescue Capability = "rescue"
 
-// PublicKey is an SSH public key to put into the rescue system.
+// PublicKey is an SSH public key to put into the rescue system, or to
+// register at the account (KeyRegistrar).
 type PublicKey struct {
 	// Name is used when the key has to be registered at the provider.
 	Name string
@@ -120,6 +121,35 @@ type KeyRemover interface {
 	// with it is still to boot: whether one armed before keeps the key
 	// is up to the provider.
 	RemoveKey(ctx context.Context, key PublicKey) error
+}
+
+// KeyRegistrar is implemented by providers that keep the account's SSH
+// keys, to be chosen for new servers and rescue systems (Hetzner Robot's
+// key management, a Hetzner Cloud project's SSH keys), to register one
+// without arming a rescue system.
+type KeyRegistrar interface {
+	// RegisterKey sees to it that the account has the key. A key it has
+	// already, under whatever name, is found by its MD5 fingerprint (the
+	// key's Fingerprint, else the fingerprint of its Data) and stays as
+	// it is; credentials that may only read are enough for that. When
+	// two callers register the same key at the same moment, both may
+	// find it missing, and the provider refuses the second one (an
+	// *APIError, HTTP 409): the account has the key then, and the next
+	// call finds it.
+	RegisterKey(ctx context.Context, key PublicKey) (RegisteredKey, error)
+}
+
+// RegisteredKey is a key as the provider has it.
+type RegisteredKey struct {
+	// Name is the name the provider has for the key: the one it was
+	// registered under before, or PublicKey.Name, with part of the
+	// fingerprint added when that name was taken (Hetzner Cloud).
+	Name string
+	// Fingerprint is the MD5 fingerprint in lower-case colon-hex form,
+	// as ssh.FingerprintLegacyMD5 makes it.
+	Fingerprint string
+	// Created is set when this call registered the key.
+	Created bool
 }
 
 // RescueWaiter is implemented by providers whose rescue system says when
