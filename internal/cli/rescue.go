@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/internal/config"
 	"github.com/ofzhur/ump/internal/profile"
@@ -341,13 +342,11 @@ func (a *app) providerRescueOnly(cmd *cobra.Command, m provider.Machine, prov pr
 		question = fmt.Sprintf("Arm the rescue system for the next boot of %s?", describeRef(m))
 	}
 	if !o.noReboot && !o.noWait && format == "" {
-		// ump connects there itself
+		// ump connects there itself, with a first login before that
+		// (pinProviderRescue)
 		a.noteBelieved(m, prov, o.via)
-		if reportsHostKeys(m, prov) {
-			// with a first login before that (pinProviderRescue)
-			if err := a.needTempDir(m); err != nil {
-				return err
-			}
+		if err := a.needTempDir(m); err != nil {
+			return err
 		}
 	}
 	if err := a.confirm(cmd, o.yes, question); err != nil {
@@ -378,17 +377,18 @@ func (a *app) providerRescueOnly(cmd *cobra.Command, m provider.Machine, prov pr
 	if err := a.waitForSSH(ctx, info.Address, wasUp); err != nil {
 		return err
 	}
-	if len(info.HostKeyFingerprints) > 0 || reportsHostKeys(m, prov) {
-		// a login to check the host key, and no other where it saw none;
-		// where the provider never reports one, the one connection to come
-		// believes it
-		reached, err := a.pinProviderRescue(ctx, m, prov, info, user, keyPath)
-		if err != nil {
-			return err
-		}
-		if !reached {
-			return withExit(exitUnreachable, fmt.Errorf("the rescue system of %s ended the first login before it showed a host key: nothing was sent to it, run this again", m.Name))
-		}
+	// a login to check the host key and what the system runs from, and no
+	// other where it saw no key: the command to come may change something
+	l, err := a.pinProviderRescue(ctx, m, prov, info, user, keyPath, false)
+	if err != nil {
+		return err
+	}
+	if l == nil {
+		return withExit(exitUnreachable, fmt.Errorf("the rescue system of %s ended the first login before it showed a host key: nothing was sent to it, run this again", m.Name))
+	}
+	if l.denied && len(info.HostKeyFingerprints) == 0 {
+		// (a rescue system that takes a password alone: OVHcloud's VPS)
+		fmt.Fprintf(a.stderr, "The system that answers on %s does not take UMP's key, so it was not asked whether it is the rescue system. Its host key is %s.\n", info.Address, ssh.FingerprintSHA256(l.key))
 	}
 	return a.connectRescue(cmd, m, user, info.Address, keyPath, keyPaths, command, o, format, "rescue system", nil, info)
 }

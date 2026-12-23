@@ -94,7 +94,10 @@ What differs is the middle:
    in for other reinstalls where no rescue system takes UMP's key
    (Vultr, for one): it erases the disks. There the running system
    must let UMP in, and ump says so when it does not (exit status 5,
-   nothing changed).
+   nothing changed). Where the old system answers again after the
+   provider's reset, ump sees that it runs from a disk, leaves it alone
+   and ends with exit status 5 ([what to
+   do](troubleshooting.md#a-rescue-system-is-not-the-one-ump-expects)).
 4. **The plan.** The installer runs in the rescue system with `--plan`:
    it looks, reading only, and prints what it will format, keep, set
    aside, leave unused and leave untouched, what the old root holds

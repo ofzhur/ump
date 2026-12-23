@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ofzhur/ump/internal/backend"
+	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/state"
 	"github.com/ofzhur/ump/pkg/disks"
 )
@@ -378,6 +379,35 @@ func TestServerDisksNotThere(t *testing.T) {
 		"too little memory": {func(t *testing.T, e *testEnv) { e.entryExit, fakePower.clears = 3, true }, exitGeneric, "rescue,reboot:hard,reboot:hard",
 			"ump: the rescue image does not fit the memory of 203.0.113.10 (see above)" + notLooked + "\n", "nothing was changed there"},
 		"the rescue system takes no key": {func(t *testing.T, e *testEnv) { e.rescueNoKey, fakePower.clears = true, true }, exitUnreachable, "rescue,reboot:hard,reboot:hard", notLooked + "\n", left},
+		"it takes no key, and drops ump then": {func(t *testing.T, e *testEnv) {
+			e.rescueNoKey, fakePower.clears = true, true
+			fakeReportsKeys, fakeRescueKeys = true, fingerprintsOf(webAddr, "rescue", ssh.FingerprintSHA256)
+			e.onRemote = func(argv []string, _ string) (string, string, int, bool) {
+				if argv[len(argv)-1] == inst.RescueProbe {
+					e.hk.silent = 1 << 30
+				}
+				return "", "", 0, false
+			}
+		}, exitUnreachable, "rescue,reboot:hard,reboot:hard", " && bash /tmp/kexec-into-rescue.sh -u https://ump.zhurko.de/dl/rescue" + notLooked + "\n", left},
+		"a system on a disk goes down, and nothing comes up": {func(t *testing.T, e *testEnv) {
+			fakePower.clears = true
+			t.Setenv("UMP_WAIT", "50ms")
+			e.onRemote = func(argv []string, _ string) (string, string, int, bool) {
+				if argv[len(argv)-1] != inst.RescueProbe {
+					return "", "", 0, false
+				}
+				e.haltedAt = len(fakePower.actions) + 1
+				return inst.RescueAnswerHead + "\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\ndisk ext4 on /dev/sda1\n", "", 0, true
+			}
+		}, exitUnreachable, "rescue,reboot:hard,reboot:hard", "(wait: 30m in config.yaml, or UMP_WAIT=30m)" + notLooked + "\n", left},
+		// the server's own system runs again: nothing is to be started
+		"the server's own system": {func(t *testing.T, e *testEnv) { e.rescueRoots = []string{"disk ext4 on /dev/sda1\n"} }, exitUnreachable, "rescue,reboot:hard",
+			"and run this again. The provider's rescue system may still be armed for the next boot: if you do not run this again, ump server unrescue web-01 disarms it" + notLooked + "\n", left},
+		"a system that does not answer": {func(t *testing.T, e *testEnv) {
+			e.onRemote = func(argv []string, _ string) (string, string, int, bool) {
+				return "", "", 1, argv[len(argv)-1] == inst.RescueProbe
+			}
+		}, exitUnreachable, "rescue,reboot:hard", notLooked + ". " + left + "ump server unrescue web-01 --reboot starts the old system again\n", "restarts into its own system"},
 		"the image does not come up": {func(t *testing.T, e *testEnv) {
 			e.versionAfter, fakePower.clears = 1<<30, true
 			t.Setenv("UMP_WAIT", "50ms")
@@ -427,15 +457,16 @@ func TestServerDisksNotThere(t *testing.T) {
 			t.Setenv("UMP_WAIT", "50ms")
 		}, exitUnreachable, "", notLooked + ". " + left + "ump server reboot web-01 --hard starts the old system again\n", "restarts into its own system"},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(name, inBubble(func(t *testing.T) {
 			e := newDisksEnv(t)
+			ownWaits()
 			tc.set(t, e)
 			out, errOut, code := e.run("", false, "server", "disks", "web-01", "--account", "one", "--rescue", "--yes")
 			if code != tc.code || out != "" || powered() != tc.powered || !strings.HasSuffix(errOut, tc.end) || strings.Contains(errOut, tc.not) || len(e.disks.lines) != 0 {
 				t.Errorf("code %d, %q\n%s", code, powered(), errOut)
 			}
 			noLocks(t, name)
-		})
+		}))
 	}
 }
 

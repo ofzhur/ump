@@ -30,8 +30,9 @@ import (
 )
 
 // rig is a server that installtest plays, with its provider, an entry
-// into its provider's rescue system and an installation of it: short
-// waits, and the progress, the output and the records kept.
+// into its provider's rescue system and an installation of it: waits for a
+// system to come up that no machine runs out of, the others short, and the
+// progress, the output and the records kept.
 type rig struct {
 	t        *testing.T
 	m        *installtest.Machine
@@ -57,7 +58,7 @@ func newRig(t *testing.T, opts installtest.Options) *rig {
 	// a key of the operators' the account does not have yet
 	ops := newSigner(t)
 	keys := []provider.PublicKey{{Name: "ops", Data: hostKeyLine(ops.PublicKey()) + " ops@example", Fingerprint: ssh.FingerprintLegacyMD5(ops.PublicKey())}}
-	waits := Waits{Rescue: 5 * time.Second, Down: 300 * time.Millisecond, Image: 5 * time.Second, System: 5 * time.Second, Poll: 5 * time.Millisecond}
+	waits := Waits{Rescue: time.Minute, Down: 300 * time.Millisecond, Image: time.Minute, System: time.Minute, Poll: 5 * time.Millisecond}
 	progress := func(step Step, line string) {
 		r.mu.Lock()
 		defer r.mu.Unlock()

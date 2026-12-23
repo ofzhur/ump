@@ -49,7 +49,9 @@ library](library.md).
 
 The **provider's rescue system** is the Linux a provider can boot a
 server into over its API, with an SSH key. Every provider's differs, so
-ump uses it for one thing only: to get root over SSH once. From there the
+ump uses it for one thing only: to get root over SSH once. Before that it
+asks the system that answers what its `/` is on: one that runs from a disk
+is the server's own, and is left alone. From the rescue system the
 server downloads **UMP's rescue image**, a Debian built by this project
 that is one kernel and one initramfs, and `kexec`s into it. It runs
 entirely from RAM with no disk mounted, and it is the same at every

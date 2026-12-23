@@ -17,6 +17,77 @@ import (
 	"github.com/ofzhur/ump/internal/provider"
 )
 
+func TestParseRescueProbe(t *testing.T) {
+	const system = RescueAnswerHead + "\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\n"
+	for line, want := range map[string]RescueAnswer{
+		"memory\n":                  {Root: RootMemory},
+		"disk ext4 on /dev/sda1\n":  {Root: RootDisk, On: "ext4 on /dev/sda1"},
+		"unsure aufs on none\n":     {On: "aufs on none"},
+		"unsure aufs on none\n1\n2": {On: "aufs on none"},
+		"disk\n":                    {Root: RootDisk, On: "it does not say"},
+		"unsure\n":                  {On: "it does not say"},
+		"":                          {On: "it does not say"},
+		"\n":                        {On: "it does not say"},
+		"sh: awk: not found\n":      {On: "it does not say"},
+	} {
+		want.UID, want.Name, want.Kernel = "0", "Debian GNU/Linux 12 (bookworm)", "Linux"
+		// after what a system writes before the answer, which may not end
+		// its line
+		for _, first := range []string{"", "Welcome\nto\nweb-01\n", "0\nweb-01\nLinux\nmemory\n", "> "} {
+			if got := ParseRescueProbe(first + system + line); got != want {
+				t.Errorf("%q after %q: %+v", line, first, got)
+			}
+		}
+	}
+	if got := ParseRescueProbe(RescueAnswerHead + "\n0\n\nLinux\nmemory\n"); got != (RescueAnswer{UID: "0", Kernel: "Linux", Root: RootMemory}) {
+		t.Errorf("no name: %+v", got)
+	}
+	// none of these is an answer
+	for _, out := range []string{"", "\n", RescueAnswerHead, RescueAnswerHead + "\n", "0\nweb-01\nLinux\nmemory\n", RescueAnswerHead + "\nweb-01\n0\nLinux\nmemory\n", RescueAnswerHead + "\n-1\nweb-01\nLinux\nmemory\n"} {
+		if got := ParseRescueProbe(out); got != (RescueAnswer{On: "it does not say"}) {
+			t.Errorf("%q: %+v", out, got)
+		}
+	}
+}
+
+// TestRescueProbeText: the probe has the rule of install/survey.sh, whose
+// text the tests of pkg/disks run in every shell, and nothing of the survey
+// around it.
+func TestRescueProbeText(t *testing.T) {
+	if n := strings.Count(RescueProbe, "root_on"); n != 2 || !strings.HasSuffix(RescueProbe, "\n}\nroot_on 0 2>/dev/null || true") || strings.Contains(RescueProbe, "in_memory") {
+		t.Errorf("root_on %d times in\n%s", n, RescueProbe)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("a function that is not there")
+		}
+	}()
+	shellFunction("a() {\n:\n}\n", "a")
+}
+
+// TestRescueProbeInCsh: root's shell on an older FreeBSD is csh, which does
+// not know the function of the probe. It runs none of its lines, and what
+// it says is no answer.
+func TestRescueProbeInCsh(t *testing.T) {
+	csh, err := exec.LookPath("csh")
+	if err != nil {
+		t.Skip("csh is not installed here")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(csh, "-f", "-c", RescueProbe)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.Contains(string(out), "awk") || strings.Contains(string(out), "root_on") || strings.Count(string(out), "\n") > 5 {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if a := ParseRescueProbe(string(out)); a.UID != "" {
+		t.Errorf("read as %+v", a)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Errorf("it left %v, %v", files, err)
+	}
+}
+
 func TestParseRunState(t *testing.T) {
 	for out, want := range map[string]RunState{
 		"absent\n":          {},

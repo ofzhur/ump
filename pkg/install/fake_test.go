@@ -465,15 +465,15 @@ func (m *machine) handle(s *session) outcome {
 		m.mu.Unlock()
 		fmt.Fprintf(s.stdout, "%s\n%s\n%s\n", uid, sudo, kernel)
 		return outcome{}
-	case strings.HasPrefix(cmd, "id -u;"):
-		kernel, name := "Linux", "Debian GNU/Linux 12 (bookworm)"
+	case cmd == rescueProbe:
+		kernel, name, root := "Linux", "Debian GNU/Linux 12 (bookworm)", "memory"
 		if state == stRunning {
-			name = m.runningOS
+			name, root = m.runningOS, "disk ext4 on /dev/sda1"
 		}
 		if strings.Contains(m.runningOS, "FreeBSD") && state == stRunning {
-			kernel = "FreeBSD"
+			kernel, root = "FreeBSD", ""
 		}
-		fmt.Fprintf(s.stdout, "0\n%s\n%s\n", name, kernel)
+		fmt.Fprintf(s.stdout, "%s\n0\n%s\n%s\n%s\n", iinst.RescueAnswerHead, name, kernel, root)
 		return outcome{}
 	case strings.Contains(cmd, "kexec-into-rescue.sh"):
 		return m.entryScript(s)

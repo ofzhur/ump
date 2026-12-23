@@ -115,7 +115,7 @@ func TestBoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || out != "0\nUbuntu 24.04.3 LTS\nLinux\n" {
+	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || out != iinst.RescueAnswerHead+"\n0\nUbuntu 24.04.3 LTS\nLinux\ndisk ext4 on /dev/sda1\n" {
 		t.Errorf("the probe: %q %d", out, status)
 	}
 	// a reset with the rescue system armed boots it once, with new host
@@ -138,7 +138,7 @@ func TestBoots(t *testing.T) {
 	if m.System() != SystemRescue || !bytes.Equal(m.HostKey(SystemRescue).Marshal(), keys[0].Marshal()) {
 		t.Errorf("the rescue system: %s", m.System())
 	}
-	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || !strings.HasPrefix(out, "0\nDebian GNU/Linux 12") {
+	if out, status := run(t, c, iinst.RescueProbe, nil); status != 0 || out != iinst.RescueAnswerHead+"\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\nmemory\n" {
 		t.Errorf("the rescue system's probe: %q %d", out, status)
 	}
 	// another arm is for the next boot, and what runs keeps its key

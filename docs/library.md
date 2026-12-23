@@ -53,7 +53,7 @@ import (
   `Power`, `Rescue` and `HardwareReporter` (see
   [below](#capabilities)), and the optional `KeyRegistrar`,
   `KeyRemover`, `Preflight`, `KeylessRescue`, `DiskBooter`,
-  `RescueHostKeyReporter` and `RescueRebooter` ([optional
+  `RescueHostKeyReporter`, `RescueRebooter` and `DiskRescue` ([optional
   interfaces](#optional-interfaces)).
 - **Rescue host keys:** `RescueInfo.HostKeyFingerprints`,
   `CheckHostKey`, `HostKeyCallback` and `HostKeyAlgorithms`, which check
@@ -80,6 +80,8 @@ import (
   installation](#the-installation)); the provider's rescue system
   without an installation (`StartRescue`, `EnterRescue`, `RescueTarget`,
   `LeaveRescue`: [on its own](#the-providers-rescue-system-on-its-own));
+  the question what a system runs from (`AskRoot`: [is it the rescue
+  system](#is-it-the-rescue-system));
   a wipe of every disk from there (`Wipe`: [wiping
   disks](#wiping-disks)); and fakes of a server and its provider for a
   program's tests (`pkg/install/installtest`: [testing a
@@ -205,6 +207,7 @@ assertion finds it as well:
 | `DiskBooter` | `BootFromDisk`: the provider boots the machine with its own kernel unless told otherwise; this switches it to its disks, which takes a reboot through the provider (`Power.Reboot`), not one from inside the machine | `linode` |
 | `RescueHostKeyReporter` | `ReportsRescueHostKeys`: the provider reports the host keys of the machine's rescue system when it arms it (`RescueInfo.HostKeyFingerprints`), so a program knows before the arm whether it will have them to check against | `hetzner-robot` |
 | `RescueRebooter` | `RescueReboots`: the provider reboots the machine into its rescue system as it arms it (`RescueInfo.Reboots`), so a program that has to shut the running system down does so before the arm | `ovh` (Public Cloud instances), `linode` |
+| `DiskRescue` | `InDiskRescue`: the machine runs now a rescue system that runs from a disk of its own, and its own system has ended. From inside such a system looks like the machine's own ([is it the rescue system](#is-it-the-rescue-system)) | `ovh` (Public Cloud instances) |
 
 ### Actions the provider accepted
 
@@ -759,7 +762,13 @@ err = install.Run(ctx, in, &cp)
   which brings back the system on its disks, after the jump on the
   direct way as well. `BootFromDisks` takes no checkpoint of an earlier
   step. Once the installer may have written the disks, the program
-  finishes the installation instead.
+  finishes the installation instead. After an error that matches
+  `ErrLookAtServer` a person looks first. Where the server runs its own
+  system again (`ErrOwnSystem`), `LeaveRescue` is enough and no reset is
+  due: it runs from its disks already, and a reset would cut it off with its
+  file systems mounted. To restart it, do that from inside, or with
+  `RebootSoft`, which asks the system (an OVHcloud dedicated server is reset
+  hard with every mode).
 - **It stops for a person where the library says so.** An error that
   matches `ErrLookAtServer` says that the step cannot go on by itself
   and that running it again would repeat a side effect that may have
@@ -767,8 +776,11 @@ err = install.Run(ctx, in, &cp)
   runs again, the system it ran before after the reset, or one that was
   shut down for a reset that may not have gone out). A program that
   resumes by itself stops there and asks a person to look at the server;
-  once they have, `Restart` starts the step over. After any other error
-  the checkpoint is one `Run` resumes from, once the cause is gone.
+  once they have, `Restart` starts the step over. The error says to that
+  person what happened and what to look at, and to "start over": give them a
+  way to do that, which calls `Restart`, or after `LoadImage` takes a new
+  checkpoint. After any other error the checkpoint is one `Run` resumes
+  from, once the cause is gone.
 - **It starts over where UMP's rescue system cannot prove itself.** Two
   ends of `wait-image` come back as long as the system that answered
   runs, and neither a resume nor `Restart` changes that: `ErrNoHostKey`
@@ -782,11 +794,12 @@ err = install.Run(ctx, in, &cp)
 - **It may wait in short calls.** A program that must not wait minutes
   in one call (a controller) sets the `Waits` short, 30 seconds for
   example, and calls the step again on `ErrWaited`, within a bound of
-  its own. A wait that runs out leaves a checkpoint from which calling
+  its own. A call may take [longer than its wait](#the-steps), by half a
+  minute or so. A wait that runs out leaves a checkpoint from which calling
   again repeats nothing that went out. Only where the system a step
-  waits to be gone still answers does it record the step before
-  (`wait-image` back to `load-image`, `verify` back to `reboot`), and
-  the resumes of those steps repeat nothing that took.
+  waits to be gone still answers at the end of the wait does it record the
+  step before (`wait-image` back to `load-image`, `verify` back to
+  `reboot`), and the resumes of those steps repeat nothing that took.
   `Waits.Installer` bounds how long one call follows a detached
   installer (zero: to its end). After a short wait, an
   `ErrLookAtServer` of `enter-provider-rescue` that says the old system
@@ -810,12 +823,15 @@ err = install.Run(ctx, in, &cp)
   bound its requests per account, say) forwards the interfaces the
   installation looks for with type assertions: `Rescue`, `Power`,
   `DiskBooter`, `KeylessRescue`, `Preflight`, `KeyRemover`,
-  `RescueHostKeyReporter` and `RescueRebooter`. A wrapper that hides one
-  changes the way: without `RescueHostKeyReporter`, `Start` asks for a
-  `RescueHostKey` for Hetzner Robot too; without `RescueRebooter`, an
-  installation that [keeps the data](#keeping-the-data) cuts the running
-  system of an OVHcloud instance off, and stops there. `KeyRegistrar` is
-  for the program alone: the installation's arm registers the keys.
+  `RescueHostKeyReporter`, `RescueRebooter` and `DiskRescue`. A wrapper
+  that hides one changes the way: without `RescueHostKeyReporter`, `Start`
+  asks for a `RescueHostKey` for Hetzner Robot too; without
+  `RescueRebooter`, an installation that [keeps the
+  data](#keeping-the-data) cuts the running system of an OVHcloud instance
+  off, and stops there; without `DiskRescue`, the rescue system of an
+  OVHcloud instance is [not taken](#is-it-the-rescue-system).
+  `KeyRegistrar` is for the program alone: the installation's arm
+  registers the keys.
 - **It removes the keys it does not want kept.** The provider's rescue
   system is armed with the public halves of `Signers` first, which the
   installation gets in with (a provider that takes one key, as
@@ -834,8 +850,8 @@ stops at the first that fails, the checkpoint saying where.
 
 | Step | Function | What it does | Resumed after its record |
 |---|---|---|---|
-| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, shuts the running system down where its [data is kept](#keeping-the-data), resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; where a shutdown may have gone out and a system still answers, the step waits for one that took the command, and starts over; a server that an earlier call shut down is looked at again before the reset, and a rescue system that is not armed any more is armed again; a reset that may have gone out is not sent again |
-| `load-image` | `LoadImage` | runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
+| `enter-provider-rescue` | `EnterProviderRescue` | reads the running system's host key, arms the provider's rescue system with the keys, shuts the running system down where its [data is kept](#keeping-the-data), resets the server through the provider, waits until the old system is gone and the rescue system lets root in, with its host key checked and [no disk under its `/`](#is-it-the-rescue-system) | an arm that may have gone out (the rescue system is armed) is not sent again: the step fails, and `Restart` arms afresh; where a shutdown may have gone out and a system still answers, the step waits for one that took the command, and starts over; a server that an earlier call shut down is looked at again before the reset, and a rescue system that is not armed any more is armed again; a reset that may have gone out is not sent again |
+| `load-image` | `LoadImage` | asks the provider's rescue system once more [what its `/` is on](#is-it-the-rescue-system), and runs the entry script there (`kexec-into-rescue.sh`, fetched into a new private directory, through `sudo` for a user other than root): it downloads UMP's rescue image, checks it and the memory, and jumps into it, with a [word](#host-keys-on-the-way) of this run of the script on the new kernel's command line; on the direct way it first asks whether the user is root or has a `sudo` that asks no password, and whether the system is FreeBSD, and refuses before anything is changed when the jump cannot start there | the jump is done once the system is gone (another host key, or no answer for `Waits.Down`); while it lets the step in, the script runs again, with a new word |
 | `wait-image` | `WaitImage` | waits until UMP's rescue system lets root in and says its version (`/etc/ump-rescue-version`) and its word, and pins its host key | waits again; when the wait runs out and the system the image was loaded from still answers, the checkpoint goes back to `load-image` |
 | `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision, and with the way `keep` the installer's plan too; writes nothing | looks again |
 | `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; it is started again, with `wrote` set before, where the server has an ended run of another ID instead and no call read this one's log; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
@@ -876,11 +892,16 @@ connection is lost: the step dials again for `Waits.Down`, and then
 returns `ErrConnectionLost`; the next call follows the run. After a
 failure the server stays in UMP's rescue system, and the step runs
 again once the cause is gone. A wait that runs out is `ErrWaited`,
-with what it last saw wrapped. Each
-try of a wait (a login and the short command after it) ends within
-half a minute, or by the wait's end when that comes first, so a server
-that lets the installation in and never answers does not hold a wait
-past it.
+with what it last saw wrapped. What a system said of itself, or its host key,
+goes before a later try that only failed, for as long as that system is there
+([is it the rescue system](#is-it-the-rescue-system)). Each try of a wait (a
+login and the short command after it) ends within half a minute, or by the
+wait's end when that comes first, but has 15 seconds at least: the last try is
+to get in over a slow connection as well. So a wait takes longer than its time
+by a pause (`Waits.Poll`), those 15 seconds and a last look at the server of 5
+at most, and a server that lets the installation in and never answers holds it
+no longer than that. (Where the provider says only then that its rescue system
+runs from a disk, one more try follows.) The context ends it at once.
 
 ### The checkpoint
 
@@ -981,11 +1002,12 @@ A step that resumes does not repeat a side effect that must not run
 twice when it cannot tell whether it happened: a reset that may have
 gone out is not sent again, nor an arm of the rescue system (at
 OVHcloud's instances the arm reboots the server). When the wait after
-the reset runs out and the server still runs its old system, when
-FreeBSD answers after the reset, or when the rescue system is found
-armed, the error matches `ErrLookAtServer`: a person looks at the
-server, and `Restart` then starts the step over (call it only when you
-know the side effect did not happen, or may run again).
+the reset runs out and the server still runs its old system, when a system
+answers after the reset that [runs from a disk](#is-it-the-rescue-system) or
+is FreeBSD (`ErrOwnSystem` as well), or when the rescue system is found
+armed, the error matches `ErrLookAtServer`: a person looks at the server,
+and `Restart` then starts the step over (call it only when you know the side
+effect did not happen, or may run again).
 
 A step that resumes takes its side effect for done only on a definite
 answer: the system it ran on shows another host key, or answers
@@ -1234,8 +1256,12 @@ or switches it off, and the next call goes on. The others:
   reboots into its rescue system as it arms it, after that reboot. Where the
   data is kept, a `RescueHostKey` should refuse the keys that the program
   knows as the server's own: after the reset the server may start its old
-  system again. Of a server that was off at first nothing else tells that
-  one from the rescue system, and the jump would end it without a shutdown.
+  system again. Of a server that was off at first only [what its `/` is
+  on](#is-it-the-rescue-system) tells that one from the rescue system, and
+  not every system can say it. `RescueHostKey` is asked at every try of the
+  wait, before it is known what answers: one that keeps the first key it
+  sees and refuses every other may keep that of the old system, and then
+  refuses the rescue system.
 - **UMP's rescue system** makes new host keys when it boots, and
   nothing reports them before. It proves its key by a word instead:
   `LoadImage` makes 16 random bytes for each run of the entry script and
@@ -1297,6 +1323,89 @@ or switches it off, and the next call goes on. The others:
   that one; where nothing is pinned yet, Ed25519 is asked for first, so
   that a system shows the same key each time. The provider's rescue
   system is asked for the types the provider reported.
+
+### Is it the rescue system
+
+A host key that `RescueHostKey` takes does not say which system shows it.
+Where the reset did not take, or the server does not enter the rescue
+system, its own system starts from its disks, and may let the installation
+in with a key that nobody knows. The jump into UMP's rescue system would
+end that one with its file systems mounted. So the system that answers is
+asked what its `/` is on, before its key is pinned and before anything
+else is run there: on a first call, on one that resumes, and by `LoadImage`
+again before it loads the image, for a checkpoint of an older version may
+hold a key that was pinned without the question. The question reads
+`/proc/self/mountinfo` and changes nothing. A login that fails and one that
+brings no answer say nothing of the system: the wait asks again, to its end,
+and `LoadImage` fails before it changes anything, and asks again at the next
+call (`ErrNoAnswer`, beside `ErrWaited` where a wait ends so). What a system
+writes before its answer, as root's `.bashrc` may, is passed over. The survey
+of the disks refuses by the same rule (`ErrNotInMemory`).
+
+The last definite answer counts at the end of the wait: that the system runs
+from a disk, or its host key, by which it is the one from before the reset. A
+later try that fails, or runs out of time, does not take it back, and a later
+answer replaces it. That the system cannot tell is no definite answer: one that
+said that it runs from a disk is not taken when it cannot tell any more. The
+answer holds for that system alone. The wait takes the system for gone where
+the server refuses a connection, or takes none within a try (10 seconds), and
+where another host key is shown. What the end then says is what the last try
+met. An error of `Dial` that says nothing of the server, such as one of a jump
+host, leaves the answer as it is.
+
+`wait-image` and `verify` keep the last answer for their error alone. Whether
+they go back to the step before is decided by what answers at the end of the
+wait: the jump or the reboot may have taken since an earlier answer.
+
+Look at the server before giving up after such an end. Where it runs its own
+system (`ErrOwnSystem`), `LeaveRescue` is enough, [without a
+reset](#what-the-program-does). Where the provider's rescue system runs from a
+disk there after all (the provider could not be asked, which is `ErrNoAnswer`
+and not `ErrOwnSystem`, or a wrapper hides `DiskRescue`), the reset is due as
+after every other step. A system whose host key is none of those that the
+provider reported was not logged in to, and may be the server's own as well
+(`provider.ErrHostKeyMismatch`): ask it with `AskRoot` before a reset.
+
+| `/` is | The system |
+|---|---|
+| a `tmpfs`, `ramfs` or `rootfs`, comes over NFS, or is an overlay that writes to one of these; or an overlay that hides where it writes to, with no disk mounted at all | is the rescue system |
+| on a disk, by its device (LVM, RAID, btrfs and others with it) or as ZFS; an overlay that writes to a disk, or has a layer on one (`overlayroot`, ostree); in memory with `/usr` or `/nix` on a disk (`systemd.volatile=yes`, NixOS) | is not the rescue system. It may be the one from before the reset, which has yet to go down: the wait goes on, and a progress line says so. At its end the error matches `ErrWaited`, `ErrLookAtServer` and `ErrOwnSystem`. No key was pinned and nothing was changed there. `LoadImage` fails with `ErrLookAtServer` and `ErrOwnSystem` at once |
+| something else: an overlay that hides where it writes to, with a disk mounted beside it; an overlay that writes nowhere; aufs; a squashfs or another file system on a loop; or the system does not say it (it has no `awk`, or its mounts cannot be read) | is taken, unless it said before in the same wait that it runs from a disk: it may well be the rescue system, and refusing it would leave no way in. Where the provider reported no host key that proves it, a progress line warns, with what `/` is and the key. Compare the key with the one on the server's console, or have `RescueHostKey` refuse the keys you know as the server's own |
+
+The rescue mode of OVHcloud's Public Cloud instances is the exception: it
+runs from a disk of its own, and the instance's own disk is the second one.
+There the provider is asked (`DiskRescue`), and a system that answers after
+it said yes is taken.
+
+A program asks the same question with `AskRoot`, of any system that it can log
+in to, such as the one that answers after a wait in vain:
+
+```go
+c, err := install.Dial(ctx, install.Target{
+	Address: "203.0.113.10", User: "root", Signers: []ssh.Signer{key},
+	// The key that it shows. For an RSA key: rsa-sha2-512 and rsa-sha2-256.
+	HostKeyCallback:   ssh.FixedHostKey(shown),
+	HostKeyAlgorithms: []string{shown.Type()},
+	Dial:              dial,
+})
+if err != nil {
+	return err // of the login: ErrAuth, a connection that failed
+}
+defer c.Close()
+a, err := install.AskRoot(ctx, c)
+switch {
+case err != nil:                      // ErrNoAnswer: it may be asked again
+case a.Place == install.RootOnDisk:   // a.On: "ext4 on /dev/sda1"
+case a.Place == install.RootInMemory: // a rescue system
+case a.Place == install.RootUnknown:  // it cannot tell: a.On says why
+}
+```
+
+The question is asked once, and has half a minute of its own after the login,
+which `Target.Timeout` bounds (10 seconds). It changes nothing, and any user can
+ask it. `System` and `Kernel` are the system's name and kernel: `FreeBSD` cannot
+tell, and is no rescue system of a provider. `AskRoot` does not ask the
+provider: where that has a `DiskRescue`, `RootOnDisk` may be its rescue system.
 
 ### Progress
 
@@ -1431,7 +1540,8 @@ err = install.LeaveRescue(ctx, e, &cp) // disarms its own arm; cp.Step is done
 - **`EnterRescue`** runs what `EnterProviderRescue` runs: it reads the
   running system's host key, arms the rescue system, resets the server,
   waits until the old system is gone and the rescue system lets root
-  in, with its host key checked, and records the checkpoint before the
+  in, with its host key checked and [no disk under its
+  `/`](#is-it-the-rescue-system), and records the checkpoint before the
   arm and before the reset. A resume sends neither twice; the keys the
   arm registered are recorded, also when it fails, and the provider's
   password is never kept. It ends at `in-rescue`, with the rescue
@@ -1596,9 +1706,9 @@ s, err := disks.Parse(marker, output)
   which the program started itself. Only then are arrays started and
   volumes activated, read-only, and file systems mounted, read-only
   and without their journal; all of it is taken back, also after a
-  signal. The script refuses where `/` is not in memory
-  (`ErrNotInMemory`), and where ump installs a system at that moment
-  (`ErrInstallerRunning`). Do not start an installation during a look:
+  signal. The script refuses where `/` is not in memory, or cannot be seen
+  to be ([the rule](#is-it-the-rescue-system)) (`ErrNotInMemory`), and
+  where ump installs a system at that moment (`ErrInstallerRunning`). Do not start an installation during a look:
   nothing keeps the two apart then. `Folders` adds the sizes of the 64
   largest folders on the root, two levels deep, without what lies on
   other file systems, subvolumes and data sets. `Limit` is the time that
@@ -1837,10 +1947,11 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   address to it: give it as the `Dial` of the installation or the
   entry.
 - **`Provider`** wraps a machine as its provider: `Rescue`, `Power`,
-  `KeyRegistrar`, `KeyRemover` and `RescueHostKeyReporter`. `Report`
-  says how an arm reports the rescue system's host keys: as Hetzner Robot
-  does (MD5, ECDSA before Ed25519; the zero value), as SHA256, in a form
-  nothing reads, for other keys, or not at all, as Hetzner Cloud. Its
+  `KeyRegistrar`, `KeyRemover`, `RescueHostKeyReporter`,
+  `RescueRebooter` and `DiskRescue`. `Report` says how an arm reports the
+  rescue system's host keys: as Hetzner Robot does (MD5, ECDSA before
+  Ed25519; the zero value), as SHA256, in a form nothing reads, for other
+  keys, or not at all, as Hetzner Cloud. Its
   `RescueInfo` carries `PlantedPassword` and the keys it registered,
   also when the arm fails, so that a test checks the password appears
   nowhere the program writes. `RegisterKey` and `RemoveKey` refuse a key
@@ -1860,9 +1971,13 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   with the lines `install.sh` has for each, `==> writing begins` among
   those of one that wrote;
   how long a detached run takes; a record without keys; a reset that
-  does not take; the running system's port; UMP's rescue system without
-  a word (`NoWord`, as an entry script that passes none on leaves it) or
-  with another one (`OtherWord`, as a system that somebody else loaded).
+  does not take; a server that starts its disks although the rescue system
+  is armed (`RescueDoesNotStart`: with `Off`, nobody knows the key of what
+  answers); what the rescue system says of its `/` (`RescueRoot`: in
+  memory, on a disk of its own, or nothing); the running system's port;
+  UMP's rescue system without a word (`NoWord`, as an entry script that
+  passes none on leaves it) or with another one (`OtherWord`, as a system
+  that somebody else loaded).
   `Exec` answers the commands the machine does not know, such as a
   program's own script in the provider's rescue system.
 - **The wipe:** the provider's rescue system knows the wipe script by
@@ -1936,7 +2051,8 @@ use it as well.
 - **`ErrNotCovered`**, **`ErrWaited`**, **`ErrNoMemory`**,
   **`ErrFetch`**, **`ErrRefused`**, **`ErrFailed`**,
   **`ErrStillRunning`**, **`ErrNoHostKey`**, **`ErrLookAtServer`**,
-  **`ErrArmedBefore`** and **`ErrCheckpoint`** (`pkg/install`) come from
+  **`ErrOwnSystem`**, **`ErrNoAnswer`**, **`ErrArmedBefore`** and
+  **`ErrCheckpoint`** (`pkg/install`) come from
   the installation's steps, the entry into the provider's rescue system
   and the wipe of the disks, and
   **`ErrConnectionLost`**, **`ErrAuth`** and **`ErrOutputTooLong`** from
@@ -1949,6 +2065,23 @@ use it as well.
   is kept was not shut down: it was not reset, except where the provider
   rebooted it as it armed its rescue system and does not implement
   `RescueRebooter` (the error says so).
+  Where [another system than the rescue
+  system](#is-it-the-rescue-system) answers, these tell the ends apart:
+
+  | The end | `ErrWaited` | `ErrLookAtServer` | `ErrOwnSystem` | `ErrNoAnswer` |
+  |---|---|---|---|---|
+  | the wait for the rescue system: a system that runs from a disk | yes | yes | yes | |
+  | the same, and the provider could not say whether its rescue system does | yes | yes | | yes |
+  | the same wait: the host key of the system that ran before. It may be a rescue system; `AskRoot` asks it | yes | yes | | |
+  | the same wait: FreeBSD, at once | | yes | yes | |
+  | the same wait: a system that did not say what it runs from | yes | | | yes |
+  | the same wait: a host key that is none of those the provider reported (Hetzner Robot); it matches `provider.ErrHostKeyMismatch`. Nothing logged in to it, and it may be the server's own system: `AskRoot` asks it before a reset | yes | | | |
+  | the same wait: nothing let the program in | yes | | | |
+  | `LoadImage`: a system that runs from a disk | | yes | yes | |
+  | `LoadImage`: it, or the provider, did not say | | | | yes |
+
+  Nothing was changed on the server in any of these. After `ErrNoAnswer` the
+  same call may be made again.
   With a [decision about the disks](#installing-with-a-decision) there
   are three more: **`ErrChanged`** (beside `ErrRefused`; `*DisksChanged`
   says what is different; that call wrote nothing, but an earlier run may
@@ -1980,6 +2113,37 @@ changes it says so in its release notes, and reads the formats before it
 or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
+
+New in v0.13.0. Nothing that was there changed its name.
+
+In `pkg/provider`: `KeyRegistrar` with `RegisteredKey`, which registers a
+key at the account without a rescue system. In `pkg/install/installtest`:
+`Provider.RegisterKey`; `Provider.RemoveKey` refuses a key without an MD5
+fingerprint, as Hetzner does.
+
+A system that runs from a disk is not taken for the provider's rescue
+system ([is it the rescue system](#is-it-the-rescue-system)). In
+`pkg/provider`: `DiskRescue`, which a program's wrapper has to pass on for
+OVHcloud's instances. In `pkg/install/installtest`:
+`Options.RescueDoesNotStart` and `Options.RescueRoot` with `Root`, and
+`Provider.InDiskRescue`. The survey of the disks (`pkg/disks`) refuses two
+more systems as not in memory: an overlay with a layer on a disk, and a `/`
+in memory with `/usr` or `/nix` on a disk. That second one does not apply to
+UMP's own rescue system, where the installer of a NixOS mounts the new
+system's `/nix`. `EnterRescue` at `in-rescue` returns at once, as before: a
+checkpoint that v0.12.0 brought there was not asked the question.
+
+In `pkg/install` besides: `ErrOwnSystem` and `ErrNoAnswer`, which tell that the
+server runs its own system, and that a system did not say what it runs from
+([errors](#errors)); `AskRoot` with `RootAnswer` and `RootPlace`
+(`RootUnknown`, `RootInMemory`, `RootOnDisk`), the question on its own. A wait
+keeps what a system said of itself, or its host key, when later tries only
+fail, and says so at its end; whether `WaitImage` and `Verify` go back to the
+step before is decided by what answers then, as in v0.12.0. The last try has 15
+seconds at least, where v0.12.0 gave it what was left, or one second: a call
+with a short wait may take [that much longer](#the-steps). The texts of
+`ErrLookAtServer` and of the errors around it say "start over" where they named
+`Checkpoint.Restart`, for a program shows them to people.
 
 New in v0.12.0. Nothing that was there changed its name.
 

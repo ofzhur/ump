@@ -214,6 +214,28 @@ func (p *Provider) RescueReboots(m provider.Machine) bool {
 	return m.Kind == provider.KindCloud && !isVPS(m)
 }
 
+// InDiskRescue implements provider.DiskRescue: the rescue mode of an
+// instance is OpenStack's, whose image is the instance's first disk while
+// its own is the second. The status is RESCUE only once the instance's own
+// system was ended and the image started; RESCUING comes before that. A
+// dedicated server boots its rescue system over the network, and a VPS lets
+// no key into its own.
+func (p *Provider) InDiskRescue(ctx context.Context, m provider.Machine) (bool, error) {
+	if m.Kind != provider.KindCloud || isVPS(m) {
+		return false, nil
+	}
+	projectID, err := p.projectID(m)
+	if err != nil {
+		return false, err
+	}
+	in, err := p.client.GetInstance(ctx, projectID, m.ID)
+	if err != nil {
+		return false, err
+	}
+	status := strings.ToUpper(in.Status)
+	return status == "RESCUE" || status == "RESCUED", nil
+}
+
 // vpsTaskWait is how long a VPS gets to finish its running tasks before
 // an action; OVH refuses actions while a task runs. A rebuild takes
 // longer, vpsRebuildWait.

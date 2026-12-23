@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/internal/config"
 	inst "github.com/ofzhur/ump/internal/install"
@@ -673,11 +674,18 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 		return nil, left(err)
 	}
 	// the provider's rescue system is only the first hop; nothing goes
-	// to it before its host key was checked, where that can be
-	ok, err := a.pinProviderRescue(ctx, m, prov, info, user, keyPath)
+	// to it before its host key was checked, where that can be, and before
+	// it is known for one that does not run from the server's disks
+	l, err := a.pinProviderRescue(ctx, m, prov, info, user, keyPath, true)
 	if err != nil {
+		if errors.As(err, new(staysDown)) {
+			return nil, left(err)
+		}
 		return nil, &leftSystem{error: err}
 	}
+	// one that took no key is not tried again: it was not asked what it
+	// runs from
+	ok := l != nil && !l.denied
 	var p hostProbe
 	if ok {
 		if p, ok = a.probeHost(ctx, user, info.Address, []string{keyPath}, true); !ok {
@@ -687,13 +695,18 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 		}
 	}
 	if !ok {
-		manual := shellJoin(a.sshShown(user, info.Address, []string{keyPath}, true, true, nil))
-		return nil, left(withExit(exitUnreachable, fmt.Errorf("the rescue system of %s did not accept UMP's key; connect by hand (%s) and run: curl -fsSL %s/kexec-into-rescue.sh -o /tmp/kexec-into-rescue.sh && bash /tmp/kexec-into-rescue.sh -u %s", m.Name, manual, imageURL, imageURL)))
-	}
-	if p.freebsd() {
-		// the provider's rescue system is a Linux: this is the server's own
-		// disk again, which the reset started
-		return nil, withExit(exitUnreachable, fmt.Errorf("after the reset FreeBSD answers at %s, not the provider's rescue system: %s started from its disks again, and no kexec leads from FreeBSD into the UMP rescue system. Look at the server at its provider (ump server describe %s, its console) and run this again", info.Address, m.Name, m.Name))
+		manual := fmt.Sprintf("connect by hand (%s) and run: curl -fsSL %s/kexec-into-rescue.sh -o /tmp/kexec-into-rescue.sh && bash /tmp/kexec-into-rescue.sh -u %s", shellJoin(a.sshShown(user, info.Address, []string{keyPath}, true, true, nil)), imageURL, imageURL)
+		// where no key was reported, nothing tells it from the server's own
+		const unasked = "the system that answers on %s %s, so it was not asked what it runs from: it may be the one on the disks of %s, not the provider's rescue system. %s, and only when that shows the rescue system %s"
+		switch {
+		case l == nil:
+			err = fmt.Errorf(unasked, info.Address, "ended the first login before it showed a host key", m.Name, "Look at the server's console", manual)
+		case l.denied && len(info.HostKeyFingerprints) == 0:
+			err = fmt.Errorf(unasked, info.Address, "did not accept UMP's key", m.Name, "Compare its host key "+ssh.FingerprintSHA256(l.key)+" with the one on the server's console", manual)
+		default:
+			err = fmt.Errorf("the rescue system of %s did not accept UMP's key; %s", m.Name, manual)
+		}
+		return nil, left(withExit(exitUnreachable, err))
 	}
 	if p.version != "" {
 		fmt.Fprintf(a.stderr, "%s already runs the UMP rescue system %s.\n", m.Name, p.version)

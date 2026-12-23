@@ -211,7 +211,7 @@ server.
   and the fingerprint, which Robot's documentation gives as MD5 in
   colon-hex form, the form Robot identifies registered keys by. ump
   prints them, compares them (MD5 or SHA256) with the key the rescue
-  system shows at a first login that does nothing, and sends nothing to
+  system shows at a first login that changes nothing, and sends nothing to
   a system with another key (exit code 5, [what to
   do](troubleshooting.md#a-rescue-system-is-not-the-one-ump-expects)):
 
@@ -223,6 +223,27 @@ server.
   first key is believed then, and the plan says so: `host key: Hetzner
   Cloud reports none for its rescue system, so the first one is
   believed`.
+
+  A key that is believed may be that of the server's own system: the reset
+  did not take, or the server did not enter the rescue system. So the first
+  login asks what `/` is on. A system that runs from a disk is not the
+  rescue system: its key is not pinned, nothing is changed there, and ump
+  ends with exit code 5 when it still answers after a minute and a half
+  ([what to
+  do](troubleshooting.md#a-rescue-system-is-not-the-one-ump-expects)). A later
+  login to it that fails, or in which it cannot tell any more, takes nothing
+  back of what it said. One that goes down and comes up again gets that time
+  anew, until the wait for SSH (15 minutes by default) is over too. Any other
+  system that cannot tell is taken, with a warning where nothing proved its
+  key. One that shows a key which nothing proves and does not answer (the
+  connection is cut, or its shell does not take the question) is asked again
+  for as long, and then ump ends with exit code 5 too. One that does not take
+  UMP's key cannot be asked: `--no-image` hands it the terminal, for a
+  password, and says so; on the way into UMP's rescue system ump tries it
+  again every ten seconds for as long, as the keys may not be in place yet,
+  and then ends with exit code 5. The rescue mode of OVHcloud's Public Cloud
+  instances does run from a disk, a second one: ump asks OVHcloud whether the
+  instance is in it.
 - **UMP's rescue system** proves its key. ump passes a random word to the
   entry script that loads it, over the connection it has already, and
   the system that shows the word at the first login is the one that was

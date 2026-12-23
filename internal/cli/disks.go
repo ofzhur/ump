@@ -373,8 +373,11 @@ func (l *diskLook) fromRescue(yes, admin, answered bool) error {
 // reset the server by then, its old system is started again as after every
 // look. After a jump that is left to the operator: the rescue system may
 // only come up late. So it is where the system that answers shows another
-// host key than it should: the server may run its own system again. Nor
-// is a server restarted that has not left its system.
+// host key than it should, or does not say what it runs from: the server may
+// run its own system again. Where it does (startedOwn), there is none to
+// start. Where one that was looked at again went down and nothing came up
+// (staysDown), the old one is started. A server that has not left its system
+// is not restarted.
 func (l *diskLook) notThere(err error, rs provider.Rescue, answered bool) error {
 	a, m, ctx := l.a, l.m, l.cmd.Context()
 	var left *leftSystem
@@ -396,7 +399,10 @@ func (l *diskLook) notThere(err error, rs provider.Rescue, answered bool) error 
 		}
 	}
 	// an interrupt ends ump with that word alone, so this comes first
-	back := fmt.Sprintf("No disk of %s was looked at. Where it has left its own system, %s", m.Name, lowerFirst(a.oldSystemBack(ctx, l.p)))
+	back := fmt.Sprintf("No disk of %s was looked at", m.Name)
+	if !errors.As(err, new(startedOwn)) {
+		back += ". Where it has left its own system, " + lowerFirst(a.oldSystemBack(ctx, l.p))
+	}
 	if ctx.Err() != nil {
 		fmt.Fprintf(a.stderr, "%s.\n", back)
 		return ctx.Err()

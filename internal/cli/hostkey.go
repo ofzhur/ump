@@ -33,12 +33,14 @@ import (
 
 // firstLogin is a login to a system whose host key ump does not have
 // yet: what its command wrote, its exit status, the host key the system
-// showed (nil when ump saw none), and the known_hosts file with it.
+// showed (nil when ump saw none), and the known_hosts file with it. denied
+// says that the system took none of the keys: nothing ran there.
 type firstLogin struct {
-	out  string
-	code int
-	key  ssh.PublicKey
-	file string
+	out    string
+	code   int
+	key    ssh.PublicKey
+	file   string
+	denied bool
 }
 
 // drop forgets the host key of the login.
@@ -52,6 +54,12 @@ func (l *firstLogin) drop() { os.Remove(l.file) }
 var firstLoginLimit = 30 * time.Second
 
 const maxFirstOutput = 16 << 10
+
+// deniedPoll is the pause after a login that a system denied. OpenSSH (since
+// 9.8, by default) counts 5 seconds against an address for that, and one for
+// a connection without a login, as the port probe makes: past 15 it drops
+// what comes from there, before it shows a host key.
+var deniedPoll = 10 * time.Second
 
 // firstOutput keeps what is written to it up to maxFirstOutput; past
 // that it drops the rest and calls full.
@@ -128,6 +136,8 @@ func (a *app) loginFirst(ctx context.Context, user, addr string, identities []st
 	}
 	if err != nil || lctx.Err() != nil {
 		l.code = 255
+	} else {
+		l.denied = l.code == 255 && strings.Contains(errb.String(), "Permission denied (")
 	}
 	if l.code != 0 && a.verbose {
 		fmt.Fprintf(a.stderr, "\nssh %s@%s: %s", user, addr, oneLine(errb.String()))
@@ -263,15 +273,68 @@ func (a *app) noteBelieved(m provider.Machine, prov provider.Provider, via strin
 	}
 }
 
+// ownDisk asks the provider whether m runs now a rescue system that runs
+// from a disk of its own (provider.DiskRescue: OVHcloud's instances), which
+// looks like the server's own system from inside. A provider that has none
+// is not asked.
+func ownDisk(ctx context.Context, m provider.Machine, prov provider.Provider) (bool, error) {
+	dr, ok := prov.(provider.DiskRescue)
+	if !ok {
+		return false, nil
+	}
+	on, err := dr.InDiskRescue(ctx, m)
+	if err != nil {
+		return false, fmt.Errorf("account %s: whether %s runs the provider's rescue system cannot be told: %w", m.Account, m.Name, err)
+	}
+	return on, nil
+}
+
+// startedOwn is the error of a server whose own system runs again after the
+// provider's reset: there is no old system to start.
+type startedOwn struct{ error }
+
+func (e startedOwn) Unwrap() error { return e.error }
+
+// staysDown is the error of a server that went down after a system on it was
+// not taken for the provider's rescue system, and whose SSH did not answer
+// again within the wait.
+type staysDown struct{ error }
+
+func (e staysDown) Unwrap() error { return e.error }
+
+// stillArmed is what such an error, and that of a system that may be the
+// server's own, adds on the provider's rescue system: the arm of this run may
+// stand, for a boot that nobody expects then. Empty where the provider
+// reboots the server into its rescue system by itself
+// (provider.RescueRebooter): it arms none for later, and OVHcloud reboots an
+// instance to end the rescue mode.
+func stillArmed(m provider.Machine, prov provider.Provider) string {
+	if rr, ok := prov.(provider.RescueRebooter); ok && rr.RescueReboots(m) {
+		return ""
+	}
+	return fmt.Sprintf(". The provider's rescue system may still be armed for the next boot: if you do not run this again, ump server unrescue %s disarms it", m.Name)
+}
+
 // pinProviderRescue logs in to the provider's rescue system for the
-// first time, with a command that does nothing, and pins its host key
-// for the run: a key the provider reported when it armed the rescue
-// system (info), or the first one where it reports none. A system that
-// shows another key than the reported ones, or none to compare with
-// them, gets nothing else, and the error has exit status 5. reached is
-// false when no host key was seen and none was reported: the system did
-// not answer.
-func (a *app) pinProviderRescue(ctx context.Context, m provider.Machine, prov provider.Provider, info *provider.RescueInfo, user, keyPath string) (reached bool, err error) {
+// first time, with a command that changes nothing (inst.RescueProbe), and
+// pins its host key for the run: a key the provider reported when it armed
+// the rescue system (info), or the first one where it reports none. A system
+// that shows another key than the reported ones, or none to compare with
+// them, gets nothing else, and the error has exit status 5. So it is with
+// one that runs from a disk, as the server's own does: it may be the one
+// from before the reset, and has waitDownTime to go down. And so it is
+// where no key was reported and the login fails, or brings no answer: a
+// later one may get in, and that system never said what it runs from. One
+// that answers and cannot tell is taken, with a warning where no key was
+// reported, unless it said before that it runs from a disk. The login that
+// was pinned is returned. One that was denied is among them: such a system
+// runs nothing of ump's, and may take a password; not when it said before
+// that it runs from a disk. needKey says that the caller has no use for
+// that: one that is denied is looked at again first, for a rescue system may
+// answer before its keys are in place. nil when no host key was seen and
+// none was reported: the system did not answer. One that went down and does
+// not come up again is the error staysDown.
+func (a *app) pinProviderRescue(ctx context.Context, m provider.Machine, prov provider.Provider, info *provider.RescueInfo, user, keyPath string, needKey bool) (*firstLogin, error) {
 	reported := info.HostKeyFingerprints
 	var algorithms []string
 	for _, alg := range provider.HostKeyAlgorithms(reported) {
@@ -280,9 +343,134 @@ func (a *app) pinProviderRescue(ctx context.Context, m provider.Machine, prov pr
 			algorithms = append(algorithms, alg)
 		}
 	}
-	l, err := a.loginFirst(ctx, user, info.Address, []string{keyPath}, true, algorithms, 10*time.Second, "true")
-	if err != nil {
-		return false, err
+	var l *firstLogin
+	var on inst.RescueAnswer
+	// own: the provider said that its rescue system runs, from a disk of its
+	// own. Only a system that answers after that is the rescue system.
+	own := false
+	// again: a system was not taken and is looked at again. seen is why the
+	// last one was not that took the key, onDisk that it runs from a disk,
+	// asked the error of the provider's answer to that, and gone that it went
+	// down since: ump saw that, or another system answers, with another host
+	// key than its own, ownKey. ownSays is what it said.
+	var again, onDisk, gone bool
+	var seen string
+	var asked error
+	var ownKey ssh.PublicKey
+	var ownSays inst.RescueAnswer
+	// held is the last login that was denied, until a later one shows a host
+	// key: when none does, that one is the answer
+	var held *firstLogin
+	defer func() {
+		if held != nil {
+			held.drop()
+		}
+	}()
+	// what comes up has waitDownTime of its own; a server that goes up and
+	// down without end has no more than one wait for SSH on top
+	start := time.Now()
+	deadline := start.Add(waitDownTime + a.waitLimit(waitTimeout))
+	for {
+		var err error
+		if l, err = a.loginFirst(ctx, user, info.Address, []string{keyPath}, true, algorithms, 10*time.Second, inst.RescueProbe); err != nil {
+			return nil, err
+		}
+		if held != nil && l.key != nil {
+			held.drop()
+			held = nil
+		}
+		on = inst.ParseRescueProbe(l.out)
+		other := l.key != nil && len(reported) > 0 && provider.CheckHostKey(reported, l.key) != nil
+		disk := on.Root == inst.RootDisk && !own
+		// nothing proves its key, and it did not say what it is
+		mute := l.key != nil && len(reported) == 0 && !l.denied && (l.code != 0 || on.UID == "")
+		if onDisk && ownKey != nil && l.key != nil && !bytes.Equal(l.key.Marshal(), ownKey.Marshal()) {
+			gone = true
+		}
+		if onDisk && !gone && l.key != nil && !mute && !l.denied && on.Root == inst.RootUnsure {
+			// it cannot tell any more, which takes nothing back of what it
+			// said before
+			on, disk = ownSays, true
+		}
+		denied := l.denied && (needKey || onDisk && !gone)
+		// what was not taken may go down within a login
+		down := again && l.key == nil
+		if other || !disk && !mute && !denied && !down {
+			break
+		}
+		says := ""
+		switch {
+		case disk:
+			if own, asked = ownDisk(ctx, m, prov); own {
+				// (what was seen before was that rescue system, or is gone)
+				onDisk, seen = false, ""
+				l.drop()
+				continue
+			}
+			says = "runs from a disk, and a rescue system does not. It may be the one from before the reset, which has yet to go down"
+			onDisk, gone, ownKey, ownSays = true, false, l.key, on
+			seen = fmt.Sprintf("a system that runs from a disk answers on %s (%s, %s), not the provider's rescue system: %s may have started from its disks again", info.Address, nonEmpty(oneLine(on.Name), "unknown system"), oneLine(on.On), m.Name)
+		case mute && onDisk && !gone:
+			// a login that failed takes nothing back of what it said before
+		case mute:
+			why := "it wrote something else"
+			switch l.code {
+			case 0:
+			case 255:
+				why = fmt.Sprintf("the login failed, or took longer than %s", fmtWait(firstLoginLimit))
+			default:
+				why = fmt.Sprintf("exit status %d", l.code)
+			}
+			says = fmt.Sprintf("did not say what it runs from (%s)", why)
+			onDisk, gone, asked = false, false, nil
+			seen = fmt.Sprintf("the system that answers on %s did not say what it runs from (%s), and %s reported no host key: it may be the one on the disks of %s, not the provider's rescue system", info.Address, why, providerName(m), m.Name)
+		case denied:
+			says = "does not take UMP's key yet"
+		}
+		if !again {
+			fmt.Fprintf(a.stderr, "The system that answers on %s %s: looking again (up to %s).\n", info.Address, says, fmtWait(waitDownTime))
+			again = true
+		}
+		if now := time.Now(); now.Sub(start) > waitDownTime || now.After(deadline) {
+			if held != nil {
+				l.drop()
+				l, held, denied = held, nil, true
+			}
+			if seen == "" || denied && gone {
+				break // it took no key to the end: the caller says so
+			}
+			l.drop()
+			err := fmt.Errorf("after the reset %s. Its host key was not pinned, and nothing was changed there. Look at the server at its provider (ump server describe %s, its console) and run this again%s", seen, m.Name, stillArmed(m, prov))
+			if asked != nil {
+				err = fmt.Errorf("%w (%w)", err, asked)
+			} else if onDisk && !gone {
+				err = startedOwn{err}
+			}
+			return nil, withExit(exitUnreachable, err)
+		}
+		pause := waitPoll
+		if l.denied {
+			pause = deniedPoll
+		}
+		if l.denied && l.key != nil && (seen == "" || gone) {
+			// (else seen says more of the system than that)
+			held = l
+		} else {
+			l.drop()
+		}
+		if err := sleepCtx(ctx, pause); err != nil {
+			return nil, err
+		}
+		if !a.answers(ctx, info.Address) {
+			// it is down: what comes up now is looked at anew
+			if err := a.waitForSSH(ctx, info.Address, false); err != nil {
+				if ctx.Err() == nil {
+					err = staysDown{err}
+				}
+				return nil, err
+			}
+			start, gone = time.Now(), true
+		}
 	}
 	var others []string
 	for _, f := range reported {
@@ -291,26 +479,35 @@ func (a *app) pinProviderRescue(ctx context.Context, m provider.Machine, prov pr
 	if l.key == nil {
 		l.drop()
 		if len(reported) == 0 {
-			return false, nil
+			return nil, nil
 		}
-		return false, withExit(exitUnreachable, fmt.Errorf("the rescue system of %s showed no host key to compare with those %s reported (%s): the connection ended before that, or it has keys of other types only. Nothing was sent to it: run this again, and when it stays so look at the server at its provider (its console)", m.Name, providerName(m), strings.Join(others, ", ")))
+		return nil, withExit(exitUnreachable, fmt.Errorf("the rescue system of %s showed no host key to compare with those %s reported (%s): the connection ended before that, or it has keys of other types only. Nothing was sent to it: run this again, and when it stays so look at the server at its provider (its console)", m.Name, providerName(m), strings.Join(others, ", ")))
 	}
 	shown := ssh.FingerprintSHA256(l.key)
-	switch err := provider.CheckHostKey(reported, l.key); {
-	case err == nil:
+	match := provider.CheckHostKey(reported, l.key)
+	switch {
+	case match != nil && !errors.Is(match, provider.ErrNoHostKeys):
+		l.drop()
+		return nil, withExit(exitUnreachable, fmt.Errorf("the rescue system of %s shows the host key %s, and %s reported others (%s): nothing was sent to it. The key it shows is %s, MD5 %s. Either the server started from its disks again, or somebody on the way answers in its place: look at the server at its provider (its console) before you run this again", m.Name, shown, providerName(m), strings.Join(others, ", "), l.key.Type(), ssh.FingerprintLegacyMD5(l.key)))
+	case on.Kernel == "FreeBSD":
+		// the provider's rescue system is a Linux: this is the server's own
+		// disk again, which the reset started
+		l.drop()
+		return nil, withExit(exitUnreachable, startedOwn{fmt.Errorf("after the reset FreeBSD answers at %s, not the provider's rescue system: %s started from its disks again. Look at the server at its provider (ump server describe %s, its console) and run this again%s", info.Address, m.Name, m.Name, stillArmed(m, prov))})
+	case match == nil:
 		fmt.Fprintf(a.stderr, "The rescue system of %s shows a host key that %s reported (%s); it is pinned for this run.\n", m.Name, providerName(m), shown)
-	case errors.Is(err, provider.ErrNoHostKeys):
+	default:
 		// the plan said that the provider reports none; one that reports
 		// them as a rule did not this time
 		if reportsHostKeys(m, prov) {
 			fmt.Fprintf(a.stderr, "Warning: %s reported no host key for the rescue system of %s this time: the first one, %s, is believed, and pinned for this run.\n", providerName(m), m.Name, shown)
 		}
-	default:
-		l.drop()
-		return false, withExit(exitUnreachable, fmt.Errorf("the rescue system of %s shows the host key %s, and %s reported others (%s): nothing was sent to it. The key it shows is %s, MD5 %s. Either the server started from its disks again, or somebody on the way answers in its place: look at the server at its provider (its console) before you run this again", m.Name, shown, providerName(m), strings.Join(others, ", "), l.key.Type(), ssh.FingerprintLegacyMD5(l.key)))
+		if !l.denied && on.Root == inst.RootUnsure {
+			fmt.Fprintf(a.stderr, "Warning: whether the system that answers on %s runs from a disk, as the server's own does, cannot be told (%s), and %s reported no host key: it is taken for the rescue system of %s. Compare its host key %s with the one on the server's console to be sure.\n", info.Address, oneLine(on.On), providerName(m), m.Name, shown)
+		}
 	}
 	a.pinLogin(info.Address, l)
-	return true, nil
+	return l, nil
 }
 
 // pinRunning pins the host key of a UMP rescue system that ran before

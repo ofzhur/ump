@@ -9,15 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	scripts "github.com/ofzhur/ump/install"
 	"github.com/ofzhur/ump/internal/provider"
 )
 
 // The probes the installation library (pkg/install) sends, here so that
 // its fakes (pkg/install/installtest) answer them without importing it.
 const (
-	// RescueProbe asks the provider's rescue system who logged in, what
-	// it is and its kernel, a line each.
-	RescueProbe = `id -u; { sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"'; echo; } | head -n 1; uname -s`
 	// DirectProbe asks the running system on the direct way who logged
 	// in, whether sudo asks no password and its kernel, a line each.
 	DirectProbe = `id -u; sudo -n true 2>/dev/null && echo sudo || echo -; uname -s`
@@ -27,7 +25,88 @@ const (
 	// keep the pattern from matching the command itself. install/survey.sh
 	// asks the same.
 	InstallerRunning = `pgrep -f '[/](tmp/ump-install|run/ump-pxe/install)[.]sh' >/dev/null`
+	// RescueAnswerHead is the line before the answer to RescueProbe. A
+	// system may write something of its own first: Debian's bash reads
+	// root's .bashrc for a command over SSH too.
+	RescueAnswerHead = "ump-rescue-probe"
 )
+
+// RescueProbe asks the system that answers in the place of the provider's
+// rescue system who logged in, what it is, its kernel and what its / is on,
+// a line each after RescueAnswerHead (ParseRescueProbe). It changes nothing
+// there. FreeBSD's csh, a tcsh, would read the function as commands, line
+// after line: it is ended before that, by $tcsh, which it sets. ($version,
+// which it sets too, may be a variable of anybody's in another shell.)
+var RescueProbe = `echo ` + RescueAnswerHead + `; id -u; { sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"'; echo; } | head -n 1; uname -s
+test -z "$tcsh" || exec true
+` + shellFunction(scripts.Survey, "root_on") + `root_on 0 2>/dev/null || true`
+
+// shellFunction is the text of the function name in script: from the line
+// that starts it to the brace at the start of a line that ends it.
+func shellFunction(script, name string) string {
+	_, body, ok := strings.Cut(script, "\n"+name+"() {\n")
+	body, _, ends := strings.Cut(body, "\n}\n")
+	if !ok || !ends {
+		panic("install/survey.sh has no function " + name)
+	}
+	return name + "() {\n" + body + "\n}\n"
+}
+
+// RootPlace is what a system says of its root file system.
+type RootPlace int
+
+const (
+	// RootUnsure: whether it is on a disk cannot be seen from there, or
+	// the system did not say (it has no awk).
+	RootUnsure RootPlace = iota
+	// RootMemory: it is in memory, or comes over the network, as that of
+	// a rescue system.
+	RootMemory
+	// RootDisk: it is on a disk, as that of an installed system.
+	RootDisk
+)
+
+// RescueAnswer is the answer to RescueProbe.
+type RescueAnswer struct {
+	// UID is who logged in, a number; empty when what came is no answer.
+	// Name is the system's name and Kernel its kernel, empty when it did
+	// not say.
+	UID, Name, Kernel string
+	Root              RootPlace
+	// On says what / is on, where Root is RootDisk or RootUnsure: "ext4 on
+	// /dev/sda1". It is what the system wrote.
+	On string
+}
+
+// ParseRescueProbe reads the answer to RescueProbe. What the system wrote
+// before RescueAnswerHead is none of it.
+func ParseRescueProbe(out string) RescueAnswer {
+	_, out, _ = strings.Cut(out, RescueAnswerHead+"\n")
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	for len(lines) < 4 {
+		lines = append(lines, "")
+	}
+	for i, line := range lines {
+		lines[i] = strings.TrimSpace(line)
+	}
+	if _, err := strconv.ParseUint(lines[0], 10, 32); err != nil {
+		return RescueAnswer{On: "it does not say"}
+	}
+	a := RescueAnswer{UID: lines[0], Name: lines[1], Kernel: lines[2]}
+	word, on, _ := strings.Cut(lines[3], " ")
+	switch word {
+	case "memory":
+		a.Root = RootMemory
+	case "disk":
+		a.Root, a.On = RootDisk, on
+	case "unsure":
+		a.On = on
+	}
+	if a.Root != RootMemory && a.On == "" {
+		a.On = "it does not say"
+	}
+	return a
+}
 
 // The installer's run detached from the SSH session, in UMP's rescue
 // system: ump-install-run (images/rescue/overlay/usr/local/sbin) runs

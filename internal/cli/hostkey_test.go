@@ -28,6 +28,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -204,10 +205,12 @@ func hasWord(cmd string) bool {
 }
 
 // resetFakeKeys makes the fake providers report no host keys again.
-func resetFakeKeys() { fakeRescueKeys, fakeReportsKeys = nil, false }
+func resetFakeKeys() {
+	fakeRescueKeys, fakeReportsKeys, fakeDiskRescue, fakeReboots = nil, false, nil, false
+}
 
 // connection is how a remote call checked the host key, and what it ran:
-// "new true", "pinned installer", "unchecked probe".
+// "new look", "pinned installer", "unchecked probe".
 func connection(argv []string) string {
 	how := "unchecked"
 	if file := sshOption(argv, "UserKnownHostsFile"); file != "/dev/null" {
@@ -219,6 +222,8 @@ func connection(argv []string) string {
 	switch {
 	case cmd == inst.VersionCommand:
 		cmd = "version"
+	case cmd == inst.RescueProbe:
+		cmd = "look"
 	case strings.HasPrefix(cmd, "id -u;"):
 		cmd = "probe"
 	case strings.Contains(cmd, "/kexec-into-rescue.sh"):
@@ -274,11 +279,11 @@ func TestHostKeyOfEachConnection(t *testing.T) {
 		want   string
 	}{
 		{"reinstall, the provider's way", []string{"server", "reinstall", "web-01", "--via", "provider", "--no-provision"}, false,
-			"new true, pinned probe, pinned entry" + loaded},
+			"new look, pinned probe, pinned entry" + loaded},
 		{"reinstall, the direct way", []string{"server", "reinstall", "web-01", "--via", "direct", "--no-provision"}, true,
 			"unchecked probe, unchecked probe, unchecked entry" + loaded},
 		{"rescue, the provider's way", []string{"server", "rescue", "web-01", "--via", "provider"}, false,
-			"new true, pinned probe, pinned entry, new version"},
+			"new look, pinned probe, pinned entry, new version"},
 		{"rescue, the direct way", []string{"server", "rescue", "web-01", "--via", "direct"}, true,
 			"unchecked probe, unchecked probe, unchecked entry, new version"},
 	} {
@@ -505,9 +510,9 @@ func TestPinnedSystemChanges(t *testing.T) {
 		want   string
 		args   []string
 	}{
-		{"the probe", "pinned probe", "new true, pinned probe", []string{"--via", "provider"}},
+		{"the probe", "pinned probe", "new look, pinned probe", []string{"--via", "provider"}},
 		{"the installer", "pinned installer", ", new version, pinned installer", []string{"--via", "direct"}},
-		{"the entry script", "pinned entry", "new true, pinned probe, pinned entry", []string{"--via", "provider"}},
+		{"the entry script", "pinned entry", "new look, pinned probe, pinned entry", []string{"--via", "provider"}},
 		{"the keep-data plan", "pinned installer", ", new version, pinned installer", []string{"--via", "direct", "--keep-data"}},
 		{"the keep-data plan's file", "pinned cat /tmp/ump-keep-data.json", ", pinned installer, pinned cat /tmp/ump-keep-data.json", []string{"--via", "direct", "--keep-data"}},
 	} {
@@ -556,7 +561,7 @@ func TestNoTempDir(t *testing.T) {
 		{"rescue, the direct way", []string{"rescue", "web-01", "--via", "direct"}, false, true},
 		{"rescue, the provider's way", []string{"rescue", "web-01", "--via", "provider"}, false, true},
 		{"--no-image, host keys reported", []string{"rescue", "web-01", "--no-image", "--no-connect"}, true, true},
-		{"--no-image, none reported", []string{"rescue", "web-01", "--no-image", "--no-connect"}, false, false},
+		{"--no-image, none reported", []string{"rescue", "web-01", "--no-image", "--no-connect"}, false, true},
 		{"--no-reboot", []string{"rescue", "web-01", "--no-reboot"}, true, false},
 		{"--no-wait", []string{"rescue", "web-01", "--no-wait"}, true, false},
 		{"--no-image as json", []string{"rescue", "web-01", "--no-image", "-o", "json"}, true, false},
@@ -640,7 +645,7 @@ func TestProviderHostKeys(t *testing.T) {
 				e := hostKeyEnv(t)
 				fakeReportsKeys, fakeRescueKeys = true, fingerprintsOf(webAddr, "rescue", fingerprint)
 				_, errOut, code := e.run("", false, args...)
-				if code != 0 || e.connections() != "new true"+w.then {
+				if code != 0 || e.connections() != "new look"+w.then {
 					t.Errorf("right: code %d, connections %s\n%s", code, e.connections(), errOut)
 				}
 				shown := ssh.FingerprintSHA256(hostKeyOf(webAddr, "rescue"))
@@ -659,7 +664,7 @@ func TestProviderHostKeys(t *testing.T) {
 				e = hostKeyEnv(t)
 				fakeReportsKeys, fakeRescueKeys = true, fingerprintsOf(webAddr, "another", fingerprint)
 				_, errOut, code = e.run("", false, args...)
-				if code != exitUnreachable || e.connections() != "new true" || len(e.sshCalls) != 0 {
+				if code != exitUnreachable || e.connections() != "new look" || len(e.sshCalls) != 0 {
 					t.Errorf("wrong: code %d, connections %s, sessions %q\n%s", code, e.connections(), e.sshCalls, errOut)
 				}
 				reported := fingerprint(hostKeyOf(webAddr, "another"))
@@ -679,7 +684,7 @@ func TestProviderHostKeys(t *testing.T) {
 				e = hostKeyEnv(t)
 				fakeReportsKeys, fakeRescueKeys, e.hk.silent = true, fingerprintsOf(webAddr, "rescue", fingerprint), 1
 				_, errOut, code = e.run("", false, args...)
-				if code != exitUnreachable || e.connections() != "new true" || len(e.sshCalls) != 0 {
+				if code != exitUnreachable || e.connections() != "new look" || len(e.sshCalls) != 0 {
 					t.Errorf("no key: code %d, connections %s, sessions %q\n%s", code, e.connections(), e.sshCalls, errOut)
 				}
 				if want := "ump: the rescue system of web-01 showed no host key to compare with those provider type fake reported (ssh-rsa c1:e4:08:73:dd:f7:e1:46:10:d2:73:8a:a9:5b:2b:ce, ssh-ed25519 " + fingerprint(hostKeyOf(webAddr, "rescue")) + "): "; !strings.Contains(errOut, want) || strings.Contains(errOut, "StrictHostKeyChecking=no") {
@@ -702,7 +707,7 @@ func TestProviderHostKeys(t *testing.T) {
 		e := hostKeyEnv(t)
 		fakeReportsKeys = true
 		_, errOut, code := e.run("", false, args...)
-		if code != 0 || strings.Count(errOut, want) != 1 || strings.Contains(errOut, believedLine) || e.connections() != "new true"+w.then {
+		if code != 0 || strings.Count(errOut, want) != 1 || strings.Contains(errOut, believedLine) || e.connections() != "new look"+w.then {
 			t.Errorf("none this time, %q: code %d, connections %s, stderr lacks %q\n%s", w.args, code, e.connections(), want, errOut)
 		}
 		if w.args != nil && (len(e.sshCalls) != 1 || !hasOptions(e.sshCalls[0], "StrictHostKeyChecking=yes")) {
@@ -712,9 +717,461 @@ func TestProviderHostKeys(t *testing.T) {
 		// and no key seen either
 		e = hostKeyEnv(t)
 		fakeReportsKeys, e.hk.silent = true, 1
-		if _, errOut, code = e.run("", false, args...); code != exitUnreachable || len(e.sshCalls) != 0 || e.connections() != "new true" {
+		if _, errOut, code = e.run("", false, args...); code != exitUnreachable || len(e.sshCalls) != 0 || e.connections() != "new look" || !strings.Contains(errOut, "ended the first login before it showed a host key") {
 			t.Errorf("none this time, no key, %q: code %d, connections %s, sessions %q\n%s", w.args, code, e.connections(), e.sshCalls, errOut)
 		}
+	}
+}
+
+// TestProviderRescueOnDisk: what answers after the provider's reset is asked
+// what its / is on before its host key is pinned and before anything else
+// goes there. One that runs from a disk is the server's own system.
+func TestProviderRescueOnDisk(t *testing.T) {
+	const (
+		onDisk = "disk ext4 on /dev/sda1\n"
+		says   = "The system that answers on " + webAddr + " runs from a disk, and a rescue system does not. It may be the one from before the reset, which has yet to go down: looking again (up to "
+		warns  = "Warning: whether the system that answers on " + webAddr + " runs from a disk, as the server's own does, cannot be told ("
+	)
+	ways := []struct {
+		name string
+		args []string
+		// then is what runs after the first login when it is right
+		then string
+	}{
+		{"reinstall", []string{"server", "reinstall", "web-01", "--no-provision"}, ", pinned probe, pinned entry, new version, pinned installer, pinned reboot, unchecked new system"},
+		{"rescue", []string{"server", "rescue", "web-01"}, ", pinned probe, pinned entry, new version"},
+		{"--no-image", []string{"server", "rescue", "web-01", "--no-image"}, ""},
+	}
+	for _, w := range ways {
+		for _, reports := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, host keys reported %v", w.name, reports), inBubble(func(t *testing.T) {
+				args := append(slices.Clone(w.args), "--via", "provider", "--yes", "--account", "one")
+				if w.name == "--no-image" {
+					args = append(args, "--", "wipefs", "-a", "/dev/sda")
+				}
+				run := func(roots ...string) (*testEnv, string, int) {
+					e := hostKeyEnv(t)
+					ownWaits()
+					e.rescueRoots = roots
+					if fakeReportsKeys = reports; reports {
+						fakeRescueKeys = fingerprintsOf(webAddr, "rescue", ssh.FingerprintSHA256)
+					}
+					_, errOut, code := e.run("", false, args...)
+					return e, errOut, code
+				}
+				// refused says what is wrong with a run that took no system
+				refused := func(e *testEnv, errOut string, code int) {
+					t.Helper()
+					if left := strings.Trim(strings.ReplaceAll(e.connections(), "new look", ""), ", "); code != exitUnreachable || left != "" || len(e.sshCalls) != 0 || strings.Contains(errOut, "pinned for this run") {
+						t.Errorf("code %d, connections %s, sessions %q\n%s", code, e.connections(), e.sshCalls, errOut)
+					}
+					armed := " and run this again. The provider's rescue system may still be armed for the next boot: if you do not run this again, ump server unrescue web-01 disarms it"
+					if strings.Contains(errOut, armed) == fakeReboots || strings.Contains(errOut, "unrescue") == fakeReboots {
+						t.Errorf("an arm that reboots %v: %s", fakeReboots, errOut)
+					}
+					want := "after the reset a system that runs from a disk answers on " + webAddr + " (Debian GNU/Linux 12 (bookworm), ext4 on /dev/sda1), not the provider's rescue system: web-01 may have started from its disks again. Its host key was not pinned, and nothing was changed there. Look at the server at its provider (ump server describe web-01, its console) and run this again"
+					if !strings.Contains(errOut, want) || strings.Count(errOut, says) != 1 {
+						t.Errorf("stderr lacks %q, or does not say once %q\n%s", want, says, errOut)
+					}
+				}
+
+				// it stays the server's own system
+				e, errOut, code := run(onDisk)
+				refused(e, errOut, code)
+
+				// it was the one from before the reset
+				e, errOut, code = run(onDisk, onDisk, "memory\n")
+				if code != 0 || e.connections() != "new look, new look, new look"+w.then || strings.Count(errOut, says) != 1 || strings.Contains(errOut, warns) {
+					t.Errorf("then the rescue system: code %d, connections %s\n%s", code, e.connections(), errOut)
+				}
+
+				// one that cannot tell is taken, with a warning where nothing
+				// proved its key
+				for root, why := range map[string]string{"": "it does not say", "unsure aufs on none\n": "aufs on none"} {
+					e, errOut, code = run(root)
+					if code != 0 || e.connections() != "new look"+w.then || strings.Contains(errOut, warns+why+"), and provider type fake reported no host key") != !reports || strings.Contains(errOut, says) {
+						t.Errorf("cannot tell (%s): code %d, connections %s\n%s", why, code, e.connections(), errOut)
+					}
+				}
+
+				// a rescue system that runs from a disk of its own, as the
+				// provider says: the one that answers after that is taken
+				asked := 0
+				diskRescue := func(answer func() (bool, error)) (*testEnv, string, int) {
+					asked = 0
+					e := hostKeyEnv(t)
+					ownWaits()
+					e.rescueRoots = []string{onDisk}
+					if fakeReportsKeys = reports; reports {
+						fakeRescueKeys = fingerprintsOf(webAddr, "rescue", ssh.FingerprintSHA256)
+					}
+					fakeDiskRescue = func() (bool, error) { asked++; return answer() }
+					_, errOut, code := e.run("", false, args...)
+					return e, errOut, code
+				}
+				e, errOut, code = diskRescue(func() (bool, error) { return true, nil })
+				if code != 0 || asked != 1 || e.connections() != "new look, new look"+w.then || strings.Contains(errOut, says) || strings.Contains(errOut, warns) {
+					t.Errorf("a disk of its own: code %d, asked %d, connections %s\n%s", code, asked, e.connections(), errOut)
+				}
+				e, errOut, code = diskRescue(func() (bool, error) { return false, nil })
+				refused(e, errOut, code)
+				// (its rescue mode is a reboot by the provider: none is armed)
+				fakeReboots = true
+				e.rescueRoots = []string{onDisk}
+				e.remoteCalls = nil
+				_, errOut, code = e.run("", false, args...)
+				refused(e, errOut, code)
+				e, errOut, code = diskRescue(func() (bool, error) { return false, errors.New("no answer") })
+				refused(e, errOut, code)
+				if !strings.Contains(errOut, "(account one: whether web-01 runs the provider's rescue system cannot be told: no answer)") {
+					t.Errorf("no answer: %s", errOut)
+				}
+			}))
+		}
+	}
+}
+
+// TestProviderRescueNoAnswer: a system that shows a host key which nothing
+// proves, and does not say what it is, is looked at again before its key is
+// pinned: the next login may get into the server's own system. What a system
+// writes before its answer does not hide it. One that takes no key gets the
+// terminal of --no-image at once; on the way into UMP's rescue system it is
+// looked at again, as its keys may not be in place yet.
+func TestProviderRescueNoAnswer(t *testing.T) {
+	type answer struct {
+		out, errOut string
+		code        int
+		// last: every login after it ends before the host key
+		last bool
+	}
+	const (
+		system = inst.RescueAnswerHead + "\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\n"
+		bashrc = "Welcome\nto\nweb-01\n"
+		onDisk = "ump: after the reset a system that runs from a disk answers on " + webAddr + " (Debian GNU/Linux 12 (bookworm), ext4 on /dev/sda1), not the provider's rescue system: web-01 may have started from its disks again. Its host key was not pinned, and nothing was changed there."
+		noWord = "ump: after the reset the system that answers on " + webAddr + " did not say what it runs from (%s), and provider type fake reported no host key: it may be the one on the disks of web-01, not the provider's rescue system. Its host key was not pinned, and nothing was changed there."
+		again  = "did not say what it runs from (%s): looking again (up to "
+		noKey  = "The system that answers on " + webAddr + " does not take UMP's key yet: looking again (up to "
+	)
+	cut := "the login failed, or took longer than " + fmtWait(firstLoginLimit)
+	disk, memory := answer{out: system + "disk ext4 on /dev/sda1\n"}, answer{out: system + "memory\n"}
+	denied := answer{errOut: "root@" + webAddr + ": Permission denied (publickey,password).\n", code: 255}
+	dropped := denied
+	dropped.last = true
+	noKeyTaken := "ump: the system that answers on " + webAddr + " did not accept UMP's key, so it was not asked what it runs from: it may be the one on the disks of web-01, not the provider's rescue system. Compare its host key " + ssh.FingerprintSHA256(hostKeyOf(webAddr, "rescue")) + " with the one on the server's console, and only when that shows the rescue system connect by hand (ssh "
+	for name, c := range map[string]struct {
+		// answers are those to each look, the last one from then on
+		answers []answer
+		reports bool
+		// refused is the error of a system that is not taken; said is what
+		// else ump writes
+		refused, said string
+		// looks are how often one that is taken was looked at; terminal is
+		// the same where --no-image takes one that takes no key
+		looks, terminal int
+	}{
+		"the connection is cut, then a disk":     {answers: []answer{{code: 255}, disk}, refused: onDisk, said: fmt.Sprintf(again, cut)},
+		"cut after a part of it, then a disk":    {answers: []answer{{out: system, code: 255}, disk}, refused: onDisk, said: fmt.Sprintf(again, cut)},
+		"the shell refuses the text":             {answers: []answer{{errOut: "syntax error\n", code: 127}}, refused: fmt.Sprintf(noWord, "exit status 127"), said: fmt.Sprintf(again, "exit status 127")},
+		"something else, without an error":       {answers: []answer{{out: bashrc}}, refused: fmt.Sprintf(noWord, "it wrote something else"), said: fmt.Sprintf(again, "it wrote something else")},
+		"the connection is cut, then in memory":  {answers: []answer{{code: 255}, memory}, looks: 2, said: fmt.Sprintf(again, cut)},
+		"cut, with a key the provider reported":  {answers: []answer{{code: 255}}, reports: true, looks: 1, said: "shows a host key that provider type fake reported"},
+		"a disk, after lines of its own":         {answers: []answer{{out: bashrc + disk.out}}, refused: onDisk},
+		"a disk, after a line that does not end": {answers: []answer{{out: "> " + disk.out}}, refused: onDisk},
+		"FreeBSD, after lines of its own":        {answers: []answer{{out: bashrc + inst.RescueAnswerHead + "\n0\n\nFreeBSD\n"}}, refused: "ump: after the reset FreeBSD answers at " + webAddr},
+		"in memory, after lines of its own":      {answers: []answer{{out: bashrc + memory.out}}, looks: 1},
+		"no key is taken":                        {answers: []answer{denied}, terminal: 1, said: noKey, refused: noKeyTaken},
+		// as OpenSSH does after some logins that it denied
+		"no key is taken, then cut before the host key":           {answers: []answer{denied, dropped}, terminal: 1, said: noKey, refused: noKeyTaken},
+		"no key is taken, then cut, with a key that was reported": {answers: []answer{denied, dropped}, reports: true, terminal: 1, said: noKey, refused: "ump: the rescue system of web-01 did not accept UMP's key; connect by hand (ssh "},
+		"no key is taken, the host key reported":                  {answers: []answer{denied}, reports: true, terminal: 1, said: noKey, refused: "ump: the rescue system of web-01 did not accept UMP's key; connect by hand (ssh "},
+		"no key at first, then in memory":                         {answers: []answer{denied, memory}, terminal: 1, looks: 2, said: noKey},
+		"no key at first, then with one reported":                 {answers: []answer{denied, memory}, reports: true, terminal: 1, looks: 2, said: noKey},
+		"no key at first, then a disk":                            {answers: []answer{denied, disk}, terminal: 1, refused: onDisk, said: noKey},
+		"a disk, which takes the key no more then":                {answers: []answer{disk, denied}, refused: onDisk, said: "runs from a disk, and a rescue system does not."},
+	} {
+		for way, w := range map[string]struct {
+			args []string
+			// then is what runs after the first login when it is right
+			then string
+		}{
+			"reinstall":  {[]string{"server", "reinstall", "web-01", "--no-provision"}, ", pinned probe, pinned entry, new version, pinned installer, pinned reboot, unchecked new system"},
+			"rescue":     {[]string{"server", "rescue", "web-01"}, ", pinned probe, pinned entry, new version"},
+			"--no-image": {[]string{"server", "rescue", "web-01", "--no-image"}, ""},
+		} {
+			t.Run(name+", "+way, inBubble(func(t *testing.T) {
+				args := append(slices.Clone(w.args), "--via", "provider", "--yes", "--account", "one")
+				if way == "--no-image" {
+					args = append(args, "--", "wipefs", "-a", "/dev/sda")
+				}
+				e := hostKeyEnv(t)
+				ownWaits()
+				if fakeReportsKeys = c.reports; c.reports {
+					fakeRescueKeys = fingerprintsOf(webAddr, "rescue", ssh.FingerprintSHA256)
+				}
+				answers := c.answers
+				e.onRemote = func(argv []string, _ string) (string, string, int, bool) {
+					if argv[len(argv)-1] != inst.RescueProbe {
+						return "", "", 0, false
+					}
+					a := answers[0]
+					if len(answers) > 1 {
+						answers = answers[1:]
+					}
+					if a.last {
+						e.hk.silent = 1 << 30
+					}
+					return a.out, a.errOut, a.code, true
+				}
+				_, errOut, code := e.run("", false, args...)
+				looks := strings.TrimSuffix(strings.Repeat("new look, ", c.looks), ", ")
+				switch {
+				case c.terminal != 0 && way == "--no-image":
+					looks = strings.TrimSuffix(strings.Repeat("new look, ", c.terminal), ", ")
+					note := "The system that answers on " + webAddr + " does not take UMP's key, so it was not asked whether it is the rescue system. Its host key is " + ssh.FingerprintSHA256(hostKeyOf(webAddr, "rescue")) + ".\n"
+					if code != 0 || e.connections() != looks || len(e.sshCalls) != 1 || !hasOptions(e.sshCalls[0], "StrictHostKeyChecking=yes") || strings.Contains(errOut, note) == c.reports || strings.Contains(errOut, noKey) {
+						t.Errorf("code %d, connections %s, sessions %q\n%s", code, e.connections(), e.sshCalls, errOut)
+					}
+					return
+				case c.refused != "":
+					if left := strings.Trim(strings.ReplaceAll(e.connections(), "new look", ""), ", "); code != exitUnreachable || left != "" || len(e.sshCalls) != 0 || !strings.Contains(errOut, c.refused) {
+						t.Errorf("code %d, connections %s, sessions %q, stderr lacks %q\n%s", code, e.connections(), e.sshCalls, c.refused, errOut)
+					}
+				case code != 0 || e.connections() != looks+w.then:
+					t.Errorf("code %d, connections %s\n%s", code, e.connections(), errOut)
+				}
+				if n := strings.Count(errOut, "looking again"); !strings.Contains(errOut, c.said) || n > 1 || strings.Contains(errOut, "cannot be told") {
+					t.Errorf("looking again said %d times, stderr lacks %q\n%s", n, c.said, errOut)
+				}
+			}))
+		}
+	}
+}
+
+// TestProviderRescueUpAndDown: a server that goes down and comes up again is
+// looked at anew, and what was seen before that is not forgotten; one that
+// does so without end ends the wait all the same.
+func TestProviderRescueUpAndDown(t *testing.T) {
+	type answer struct {
+		out  string
+		code int
+		// key: the system shows a host key; denied: and takes no key of ump's
+		key, denied bool
+		// down: the port does not answer once after it
+		down bool
+		// other: it is another system, with another host key
+		other bool
+	}
+	const system = inst.RescueAnswerHead + "\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\n"
+	disk, memory := answer{out: system + "disk ext4 on /dev/sda1\n", key: true}, answer{out: system + "memory\n", key: true}
+	unsure := answer{out: system, key: true}
+	cut, mute, denied := answer{code: 255}, answer{code: 127, key: true}, answer{code: 255, key: true, denied: true}
+	down := func(a answer) answer { a.down = true; return a }
+	other := func(a answer) answer { a.other = true; return a }
+	const onDisk, noWord = "after the reset a system that runs from a disk answers on " + webAddr, "did not say what it runs from (exit status 127)"
+	noReply := errors.New("no reply")
+	for name, c := range map[string]struct {
+		answers []answer // the last one from then on
+		// err is in the error, which has exit status 5; own: the server runs
+		// its own system
+		err string
+		own bool
+		// key is whether a system is taken, taken what it says of its /, tells
+		// that it says something (else it took no key), and looks how often it
+		// was looked at
+		key   bool
+		taken inst.RootPlace
+		tells bool
+		looks int
+		// rescues is what the provider says in turn when it is asked whether
+		// its rescue system runs, from a disk of its own; nothing: it does not
+		rescues []error
+		// reports: the provider reported the host key
+		reports bool
+		// long: it ends with the wait for SSH, and not 90 seconds after the
+		// server came up last
+		long bool
+	}{
+		"a disk, down, then in memory":            {answers: []answer{disk, down(disk), memory}, key: true, taken: inst.RootMemory, tells: true, looks: 3},
+		"a disk, down, then cut before the key":   {answers: []answer{down(disk), cut}, err: onDisk},
+		"a disk that stays":                       {answers: []answer{down(disk), disk}, err: onDisk, own: true},
+		"a disk, up and down without end":         {answers: []answer{down(disk)}, err: onDisk, own: true, long: true},
+		"no answer, up and down without end":      {answers: []answer{down(mute)}, err: noWord, long: true},
+		"no key taken, up and down without end":   {answers: []answer{down(denied)}, key: true, long: true},
+		"no key taken, then cut before the key":   {answers: []answer{denied, cut}, key: true},
+		"no key taken, cut without end":           {answers: []answer{denied, down(cut)}, key: true, long: true},
+		"a disk, down, no key, then cut":          {answers: []answer{down(disk), denied, cut}, key: true},
+		"a disk, then no key, down, then cut":     {answers: []answer{disk, down(denied), cut}, err: onDisk},
+		"no key, then a disk, down, then cut":     {answers: []answer{denied, down(disk), cut}, err: onDisk},
+		"a disk, down, then no key taken":         {answers: []answer{down(disk), denied}, key: true},
+		"a disk, down, no key, then in memory":    {answers: []answer{down(disk), denied, down(denied), memory}, key: true, taken: inst.RootMemory, tells: true, looks: 4},
+		"a disk, then no key, and it stays there": {answers: []answer{disk, denied}, err: onDisk, own: true},
+		"a disk, then no answer of the same one":  {answers: []answer{disk, mute}, err: onDisk, own: true},
+		"a disk, then failed logins of the same":  {answers: []answer{disk, {code: 255, key: true}, cut}, err: onDisk, own: true},
+		"a disk, down, then no answer":            {answers: []answer{down(disk), mute}, err: noWord},
+		"a disk, then no answer of another one":   {answers: []answer{disk, other(mute)}, err: noWord},
+		"a disk, then another one takes no key":   {answers: []answer{disk, other(denied)}, key: true},
+		"no answer, then a disk, then no answer":  {answers: []answer{mute, disk, mute}, err: onDisk, own: true},
+		"a disk, then the same one cannot tell":   {answers: []answer{disk, unsure}, err: onDisk, own: true},
+		"a disk, cut, then the same cannot tell":  {answers: []answer{disk, cut, mute, unsure}, err: onDisk, own: true},
+		"a disk, then the same, key reported":     {answers: []answer{disk, unsure}, reports: true, err: onDisk, own: true},
+		"a disk, then no answer, key reported":    {answers: []answer{disk, mute}, reports: true, err: onDisk, own: true},
+		"a disk, asked in vain, cannot tell":      {answers: []answer{disk, unsure}, rescues: []error{noReply}, err: "no reply"},
+		"a disk, then another one cannot tell":    {answers: []answer{disk, other(unsure)}, key: true, tells: true, looks: 2},
+		"a disk, down, then it cannot tell":       {answers: []answer{down(disk), unsure}, key: true, tells: true, looks: 2},
+		"a disk, asked in vain, then a rescue":    {answers: []answer{disk, disk, unsure}, rescues: []error{noReply, nil}, key: true, tells: true, looks: 3},
+		"a disk, the provider's, then no answer":  {answers: []answer{disk, disk, mute}, rescues: []error{noReply, nil}, err: noWord},
+		"a disk, the provider's, then no key":     {answers: []answer{disk, disk, denied}, rescues: []error{noReply, nil}, key: true},
+	} {
+		t.Run(name, inBubble(func(t *testing.T) {
+			resetFakePower()
+			resetFakeKeys()
+			e := newTestEnv(t)
+			ownWaits()
+			t.Setenv("UMP_WAIT", "5m")
+			if rescues := c.rescues; rescues != nil {
+				fakeDiskRescue = func() (bool, error) {
+					err := rescues[0]
+					if len(rescues) > 1 {
+						rescues = rescues[1:]
+					}
+					return err == nil, err
+				}
+			}
+			info := &provider.RescueInfo{Address: webAddr, User: "root"}
+			if c.reports {
+				info.HostKeyFingerprints = fingerprintsOf(webAddr, e.system(), ssh.FingerprintSHA256)
+			}
+			began := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+			answers, looks, fails := c.answers, 0, false
+			var errOut strings.Builder
+			a := &app{stdout: io.Discard, stderr: &errOut, routes: &sshRoutes{},
+				probe: func(context.Context, string) bool { up := !fails; fails = false; return up },
+				sshExec: func(_ context.Context, argv []string, _ io.Reader, stdout, stderr io.Writer) (int, error) {
+					w := answers[0]
+					if len(answers) > 1 {
+						answers = answers[1:]
+					}
+					looks++
+					fails = w.down
+					if e.hk.shows = ""; w.other {
+						e.hk.shows = "another"
+					}
+					if w.key {
+						e.hk.taken = map[string]string{}
+						e.checkHostKey(argv)
+					}
+					if w.denied {
+						io.WriteString(stderr, "root@"+webAddr+": Permission denied (publickey).\n")
+					}
+					io.WriteString(stdout, w.out)
+					return w.code, nil
+				}}
+			defer a.routes.clean()
+			m := provider.Machine{Provider: "fake", ID: "1", Name: "web-01", IPv4: webAddr}
+			l, err := a.pinProviderRescue(ctx, m, &fakeProvider{}, info, "root", "key", true)
+			if ctx.Err() != nil {
+				t.Fatalf("it did not end: %d looks", looks)
+			}
+			if c.err != "" {
+				if l != nil || err == nil || exitCodeFor(err) != exitUnreachable || !strings.Contains(err.Error(), c.err) || errors.As(err, new(startedOwn)) != c.own || a.route(webAddr).knownHosts != "" {
+					t.Errorf("%+v, %v", l, err)
+				}
+			} else if err != nil || (l != nil) != c.key || c.key && (inst.ParseRescueProbe(l.out).Root != c.taken || l.denied == c.tells || a.route(webAddr).knownHosts == "") || c.looks != 0 && looks != c.looks {
+				t.Errorf("%+v, %v, %d looks", l, err, looks)
+			}
+			if took := time.Since(began); (took > 3*time.Minute) != c.long || took > 8*time.Minute {
+				t.Errorf("it took %s", took)
+			}
+			if n := strings.Count(errOut.String(), "looking again"); n != 1 {
+				t.Errorf("looking again said %d times\n%s", n, errOut.String())
+			}
+			// only the host key that was pinned is still there
+			files, _ := filepath.Glob(filepath.Join(a.routes.tmp, "known_hosts-*"))
+			if pinned := a.route(webAddr).knownHosts; pinned == "" && len(files) != 0 || pinned != "" && !slices.Equal(files, []string{pinned}) {
+				t.Errorf("pinned %q, left %q", pinned, files)
+			}
+		}))
+	}
+}
+
+// TestProviderRescuePenalties: an OpenSSH that counts the logins it denies
+// against ump's address (PerSourcePenalties) does not come to drop its
+// connections: the login after the keys are in place gets in.
+func TestProviderRescuePenalties(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newTestEnv(t)
+		ownWaits()
+		waitDownTime = time.Hour
+		var until time.Time
+		penalty := func(seconds int) {
+			if now := time.Now(); until.Before(now) {
+				until = now
+			}
+			until = until.Add(time.Duration(seconds) * time.Second)
+		}
+		looks, dropped := 0, 0
+		a := &app{stdout: io.Discard, stderr: io.Discard, routes: &sshRoutes{},
+			probe: func(context.Context, string) bool { penalty(1); return true },
+			sshExec: func(_ context.Context, argv []string, _ io.Reader, stdout, stderr io.Writer) (int, error) {
+				looks++
+				if time.Until(until) > 15*time.Second {
+					dropped++
+					return 255, nil
+				}
+				e.hk.taken = map[string]string{}
+				e.checkHostKey(argv)
+				if looks < 10 {
+					penalty(5)
+					io.WriteString(stderr, "root@"+webAddr+": Permission denied (publickey).\n")
+					return 255, nil
+				}
+				io.WriteString(stdout, inst.RescueAnswerHead+"\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\nmemory\n")
+				return 0, nil
+			}}
+		defer a.routes.clean()
+		m := provider.Machine{Provider: "fake", ID: "1", Name: "web-01", IPv4: webAddr}
+		l, err := a.pinProviderRescue(context.Background(), m, &fakeProvider{}, &provider.RescueInfo{Address: webAddr, User: "root"}, "root", "key", true)
+		if err != nil || l == nil || l.denied || looks != 10 || dropped != 0 {
+			t.Errorf("%+v, %v, %d looks, %d of them dropped", l, err, looks, dropped)
+		}
+	})
+}
+
+// TestProviderRescueStaysDown: a system that is not taken goes down, and
+// nothing comes up. The error says so by its type, but for an interrupt.
+func TestProviderRescueStaysDown(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupted %v", interrupted), inBubble(func(t *testing.T) {
+			resetFakePower()
+			resetFakeKeys()
+			e := newTestEnv(t)
+			ownWaits()
+			t.Setenv("UMP_WAIT", "5m")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			probes := 0
+			a := &app{stdout: io.Discard, stderr: io.Discard, routes: &sshRoutes{},
+				probe: func(context.Context, string) bool {
+					if probes++; probes == 2 && interrupted {
+						cancel()
+					}
+					return false
+				},
+				sshExec: func(_ context.Context, argv []string, _ io.Reader, stdout, _ io.Writer) (int, error) {
+					e.hk.taken = map[string]string{}
+					e.checkHostKey(argv)
+					io.WriteString(stdout, inst.RescueAnswerHead+"\n0\nDebian GNU/Linux 12 (bookworm)\nLinux\ndisk ext4 on /dev/sda1\n")
+					return 0, nil
+				}}
+			defer a.routes.clean()
+			m := provider.Machine{Provider: "fake", ID: "1", Name: "web-01", IPv4: webAddr}
+			l, err := a.pinProviderRescue(ctx, m, &fakeProvider{}, &provider.RescueInfo{Address: webAddr, User: "root"}, "root", "key", true)
+			if l != nil || err == nil || errors.As(err, new(staysDown)) == interrupted || errors.Is(err, context.Canceled) != interrupted || !interrupted && exitCodeFor(err) != exitUnreachable {
+				t.Errorf("%+v, %v", l, err)
+			}
+		}))
 	}
 }
 
@@ -838,21 +1295,21 @@ func TestHetznerHostKeys(t *testing.T) {
 		a := &app{stdout: io.Discard, stderr: &errOut, routes: &sshRoutes{},
 			sshExec: func(_ context.Context, argv []string, _ io.Reader, _, _ io.Writer) (int, error) {
 				e.hk.taken = map[string]string{}
-				if cmd := argv[len(argv)-1]; cmd != "true" || e.checkHostKey(argv) != "" {
+				if cmd := argv[len(argv)-1]; cmd != inst.RescueProbe || e.checkHostKey(argv) != "" {
 					t.Errorf("ran %q", argv)
 				}
 				return 0, nil
 			}}
-		ok, err := a.pinProviderRescue(context.Background(), m, &fakeProvider{}, info, "root", "key")
+		l, err := a.pinProviderRescue(context.Background(), m, &fakeProvider{}, info, "root", "key", false)
 		pinned := a.route(webAddr).knownHosts
 		shown := ssh.FingerprintSHA256(hostKeyOf(webAddr, "running"))
 		if right {
-			if !ok || err != nil || pinned == "" || errOut.String() != "The rescue system of web-01 shows a host key that Hetzner Robot reported ("+shown+"); it is pinned for this run.\n" {
-				t.Errorf("right: %v, %v, pinned %q, %q", ok, err, pinned, errOut.String())
+			if l == nil || err != nil || pinned == "" || errOut.String() != "The rescue system of web-01 shows a host key that Hetzner Robot reported ("+shown+"); it is pinned for this run.\n" {
+				t.Errorf("right: %v, %v, pinned %q, %q", l, err, pinned, errOut.String())
 			}
-		} else if ok || pinned != "" || exitCodeFor(err) != exitUnreachable ||
+		} else if l != nil || pinned != "" || exitCodeFor(err) != exitUnreachable ||
 			!strings.HasPrefix(err.Error(), "the rescue system of web-01 shows the host key "+shown+", and Hetzner Robot reported others (") || !strings.Contains(err.Error(), "): nothing was sent to it") {
-			t.Errorf("wrong: %v, pinned %q, %v", ok, pinned, err)
+			t.Errorf("wrong: %v, pinned %q, %v", l, pinned, err)
 		}
 		a.routes.clean()
 	}
@@ -1194,11 +1651,17 @@ func TestFirstLoginWithSSH(t *testing.T) {
 		{[]string{ssh.KeyAlgoED25519}, host},
 	} {
 		l, err := a.loginFirst(ctx, "root", srv.addr, []string{keyFile}, true, c.algorithms, 30*time.Second, "true")
-		if err != nil || l.code != 0 || l.key == nil || !bytes.Equal(l.key.Marshal(), c.want.PublicKey().Marshal()) {
+		if err != nil || l.code != 0 || l.denied || l.key == nil || !bytes.Equal(l.key.Marshal(), c.want.PublicKey().Marshal()) {
 			t.Fatalf("%v: %v, %+v\n%s", c.algorithms, err, l, errOut.String())
 		}
 		l.drop()
 	}
+	// a system that does not take the key, as ssh says it
+	e.port = newSSHD(t, host.PublicKey(), "", host).port
+	if l, err := a.loginFirst(ctx, "root", srv.addr, []string{keyFile}, true, nil, 30*time.Second, "true"); err != nil || l.code != 255 || !l.denied || l.key == nil {
+		t.Errorf("the key is not taken: %v, %+v\n%s", err, l, errOut.String())
+	}
+	e.port = srv.port
 
 	// a login that is not pinned leaves nothing: the next one takes
 	// whatever key the server has then
@@ -1256,8 +1719,8 @@ func TestFirstLoginWithSSH(t *testing.T) {
 		provider.NewHostKeyFingerprint("RSA", 2048, ssh.FingerprintSHA256(rsaKey.PublicKey())),
 		provider.NewHostKeyFingerprint("ED25519", 256, ssh.FingerprintSHA256(host.PublicKey())),
 	}}
-	if ok, err := a.pinProviderRescue(ctx, m, &fakeProvider{}, info, "root", keyFile); err != nil || !ok {
-		t.Fatalf("with a configuration: %v, %v\n%s", ok, err, errOut.String())
+	if l, err := a.pinProviderRescue(ctx, m, &fakeProvider{}, info, "root", keyFile, false); err != nil || l == nil {
+		t.Fatalf("with a configuration: %v, %v\n%s", l, err, errOut.String())
 	}
 	if n := agents(); n != 0 {
 		t.Errorf("the first login forwarded the agent")
@@ -1329,8 +1792,8 @@ func TestFirstLoginEndsWithSSH(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				l, err := e.a.loginFirst(context.Background(), "root", srv.addr, []string{e.keyFile}, true, nil, time.Minute, inst.VersionCommand)
-				if err == nil && l.code != 255 {
-					err = fmt.Errorf("exit status %d", l.code)
+				if err == nil && (l.code != 255 || l.denied) {
+					err = fmt.Errorf("exit status %d, denied %v", l.code, l.denied)
 				}
 				done <- err
 			}()

@@ -168,8 +168,11 @@ type Installation struct {
 	// disarmed again, and the step fails with ErrNoHostKey. With a decision
 	// of the way keep it should refuse the keys that the program knows as
 	// the server's own: after the reset the server may start its old system
-	// again, and nothing else tells it from the rescue system where the
-	// server was off at first.
+	// again. Where the server was off at first, only what its / is on tells
+	// that one from the rescue system, and not every system can say that
+	// (EnterProviderRescue). It is asked at every try of the wait, before it
+	// is known what answers: one that keeps the first key it sees may keep
+	// the old system's, and refuse the rescue system's.
 	RescueHostKey ssh.HostKeyCallback
 	// ImageHostKey checks the host key of UMP's rescue system, and
 	// SystemHostKey that of the new system. Both make new keys at their
@@ -232,7 +235,8 @@ type Installation struct {
 	// system that was told to shut down is down: a timeout and "no route to
 	// host" count as silence and a refusal as a kernel that runs, while any
 	// other error, and a net.OpError or net.DNSError of another address
-	// than the server's (a jump host's), say nothing about the server.
+	// than the server's (a jump host's), say nothing about the server. Every
+	// wait tells by them whether a system that answered is gone.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// RunningPort is the SSH port of the system the server runs before
 	// the installation; 22 when zero. It is dialled for that system
@@ -262,7 +266,12 @@ type Installation struct {
 	Waits Waits
 }
 
-// Waits are how long the steps wait for the server.
+// Waits are how long the steps wait for the server. A wait asks the server
+// again and again, and its last try has 15 seconds at least, for a login over
+// a slow connection. So a step may return later than its wait says, by a pause
+// (Poll), that try (a second one, where the provider says only then that its
+// rescue system runs from a disk: provider.DiskRescue) and a last look at the
+// server of 5 seconds. The context ends each of these at once.
 type Waits struct {
 	// Rescue is how long the provider's rescue system has to let the
 	// installation in after the reset; 15 minutes.
@@ -398,11 +407,36 @@ var (
 	// cannot go on by itself, and running the step again would repeat a
 	// side effect that may have happened: the arm of an earlier run may
 	// have gone out, or the server still runs, or runs again, the system
-	// it ran before after the reset. A person looks at the server (at its
-	// provider, its console); then the program starts the step over
-	// (Checkpoint.Restart). Retrying without the restart fails the same
-	// way.
-	ErrLookAtServer = errors.New("a person must look at the server, then start the step over (Checkpoint.Restart)")
+	// it ran before after the reset: one with that host key, FreeBSD, or
+	// one that runs from a disk (ErrOwnSystem for these two). LoadImage
+	// meets such a one only with a checkpoint of a version that did not ask,
+	// and the program then starts over with a new checkpoint. A person looks
+	// at the server (at its provider, its console); then the program starts
+	// the step over (Checkpoint.Restart). Retrying without the restart fails
+	// the same way.
+	ErrLookAtServer = errors.New("a person must look at the server, then start over")
+	// ErrOwnSystem is matched, beside ErrLookAtServer, when the server runs
+	// its own system from its disks where the provider's rescue system should
+	// run: what answers there said that its / is on a disk, or it is FreeBSD.
+	// EnterProviderRescue and EnterRescue end so (with ErrWaited, but for
+	// FreeBSD), and LoadImage. Its host key was not pinned by that call, and
+	// nothing was changed there: LeaveRescue is enough to give up, and a reset
+	// would cut that system off. It is not matched where the server shows the
+	// host key of the system that it ran before: that one is not logged in to,
+	// and may be a rescue system (AskRoot asks it). Nor where the host key is
+	// none of those that the provider reported (provider.ErrHostKeyMismatch,
+	// beside ErrWaited alone): that may be the server's own system too. Nor
+	// where the provider could not say whether its rescue system runs from a
+	// disk (ErrNoAnswer).
+	ErrOwnSystem = errors.New("the server runs its own system from its disks")
+	// ErrNoAnswer is matched when it is not known what the system that
+	// answers runs from, and so whether it is the provider's rescue system:
+	// the question failed or brought no answer, or the system runs from a
+	// disk and the provider could not say whether its rescue system does
+	// (provider.DiskRescue). Nothing was changed there, and the same call may
+	// be made again. LoadImage and AskRoot end so, and EnterProviderRescue and
+	// EnterRescue beside ErrWaited, where that was the last they met.
+	ErrNoAnswer = errors.New("the system did not say what it runs from")
 )
 
 // Check checks an installation before anything is done: what it needs,
