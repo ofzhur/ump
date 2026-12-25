@@ -25,8 +25,11 @@ Images are built in a privileged Debian container (`make rescue-image`,
 `make os-image`; Docker or Podman) and the rescue image boots in QEMU
 with `make rescue-test`, over the network from `ump pxe serve` with
 `make pxe-test`, and installs a system from there by itself with `make
-pxe-install-test`. See [the rescue image](images/rescue/README.md)
-and [the base images](images/base/README.md).
+pxe-install-test`. On Debian and Ubuntu these need the packages
+`qemu-system-x86`, `qemu-utils`, `ovmf`, `ipxe` and `jq`, and `/dev/kvm`
+writable (the group `kvm`) to be fast. See
+[the rescue image](images/rescue/README.md) and
+[the base images](images/base/README.md).
 
 Anything that erases disks is tested on a machine you can afford to
 lose: `ump server reinstall NAME --dry-run` first, then a throwaway

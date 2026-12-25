@@ -25,7 +25,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/out/$ARCH}"
 WORK="$(mktemp -d /tmp/ump-rescue.XXXXXX)"
 ROOTFS="$WORK/rootfs"
-trap 'rm -rf "$WORK"' EXIT
+# never into what is still mounted there, such as the UEFI variables of this machine
+trap 'rm -rf --one-file-system "$WORK"' EXIT
 
 case "$ARCH" in
 	amd64|arm64) ;;
@@ -67,6 +68,8 @@ fi
 
 packages="$(grep -vE '^[[:space:]]*(#|$)' "$HERE/packages.txt" | sed 's/[[:space:]]//g' | paste -sd, -),linux-image-$ARCH"
 
+# On a machine started with UEFI a package mounts its firmware's variables,
+# writable, in the new system: the first hook takes them out again.
 log "bootstrapping Debian $SUITE for $ARCH"
 mmdebstrap \
 	--arch="$ARCH" \
@@ -82,10 +85,16 @@ mmdebstrap \
 	--dpkgopt='path-exclude=/usr/share/locale/*' \
 	--dpkgopt='path-include=/usr/share/locale/locale.alias' \
 	--include="$packages" \
+	--customize-hook='! mountpoint -q "$1/sys/firmware/efi/efivars" || umount "$1/sys/firmware/efi/efivars"' \
 	--customize-hook="sync-in $HERE/overlay /" \
 	--customize-hook="copy-in $HERE/finish.sh /tmp" \
 	--customize-hook="chroot \"\$1\" env UMP_VERSION=$VERSION UMP_ARCH=$ARCH sh /tmp/finish.sh && rm -f \"\$1/tmp/finish.sh\"" \
 	"$SUITE" "$ROOTFS" "$MIRROR"
+if grep -q " $ROOTFS/" /proc/self/mountinfo; then
+	echo "build.sh: still mounted in the new system, and not to go into the image:" >&2
+	grep " $ROOTFS/" /proc/self/mountinfo >&2
+	exit 1
+fi
 
 log "assembling the image"
 mkdir -p "$OUT"

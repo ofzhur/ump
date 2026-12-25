@@ -37,7 +37,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-$HERE/out/$OS/$ARCH}"
 WORK="$(mktemp -d /tmp/ump-base.XXXXXX)"
 ROOTFS="$WORK/rootfs"
-trap 'rm -rf "$WORK"' EXIT
+# never into what is still mounted there, such as the UEFI variables of this machine
+trap 'rm -rf --one-file-system "$WORK"' EXIT
 
 case "$ARCH" in
 	amd64) boot="grub-efi-amd64-bin,grub-pc-bin" ;;
@@ -101,6 +102,8 @@ packages="$(awk -v suite="$SUITE" '
 comps="${components//,/ }"
 sources=("deb $MIRROR $SUITE $comps" "deb $MIRROR $SUITE-updates $comps" "deb $SECURITY $SUITE-security $comps")
 
+# On a machine started with UEFI a package mounts its firmware's variables,
+# writable, in the new system: the first hook takes them out again.
 log "bootstrapping $OS ($SUITE, with -updates and -security) for $ARCH from $MIRROR"
 mmdebstrap \
 	--arch="$ARCH" \
@@ -115,10 +118,16 @@ mmdebstrap \
 	--dpkgopt='path-exclude=/usr/share/info/*' \
 	--dpkgopt='path-exclude=/usr/share/lintian/*' \
 	--include="$packages" \
+	--customize-hook='! mountpoint -q "$1/sys/firmware/efi/efivars" || umount "$1/sys/firmware/efi/efivars"' \
 	--customize-hook="sync-in $HERE/overlay /" \
 	--customize-hook="copy-in $HERE/finish.sh /tmp" \
 	--customize-hook="chroot \"\$1\" env UMP_VERSION=$VERSION UMP_ARCH=$ARCH UMP_SUITE=$SUITE UMP_DISTRO=$DISTRO sh /tmp/finish.sh && rm -f \"\$1/tmp/finish.sh\"" \
 	"$SUITE" "$ROOTFS" "${sources[@]}"
+if grep -q " $ROOTFS/" /proc/self/mountinfo; then
+	echo "build.sh: still mounted in the new system, and not to go into the image:" >&2
+	grep " $ROOTFS/" /proc/self/mountinfo >&2
+	exit 1
+fi
 
 log "assembling the image"
 mkdir -p "$OUT"

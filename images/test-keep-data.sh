@@ -111,11 +111,12 @@ arm64)
 	;;
 amd64)
 	qemu=qemu-system-x86_64; qmachine=(-M q35 -cpu max); fw=edk2-x86_64-code.fd; vars=edk2-i386-vars.fd
+	[ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -w /dev/kvm ] && qmachine=(-M q35 -accel kvm -cpu host)
 	;;
 *) echo "unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
-share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
-code="$WORK/code.fd"; cp "$share/$fw" "$code"; [ "$ARCH" = arm64 ] && truncate -s 64M "$code"
+. "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+code="$WORK/code.fd"; cp "$fw" "$code"; [ "$ARCH" = arm64 ] && truncate -s 64M "$code"
 
 # the storage: the images and the installer's files; broken/ has the
 # manifests and archives that break off, for an installation that fails
@@ -159,7 +160,7 @@ spec() {
 machine() {
 	M="$WORK/$1"; shift
 	mkdir -p "$M"
-	cp "$share/$vars" "$M/vars.fd"; [ "$ARCH" = arm64 ] && truncate -s 64M "$M/vars.fd"
+	cp "$vars" "$M/vars.fd"; [ "$ARCH" = arm64 ] && truncate -s 64M "$M/vars.fd"
 	drives=(); local n=0 s
 	for s in "$@"; do
 		n=$((n + 1)); truncate -s "$s" "$M/disk$n.img"

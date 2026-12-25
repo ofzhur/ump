@@ -196,10 +196,10 @@ if [ "$FIRMWARE" = uefi ]; then
 	fi
 fi
 
-share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
 firmware=()
 if [ "$FIRMWARE" = uefi ]; then
-	cp "$share/$fw" "$WORK/code.fd" && cp "$share/$vars" "$WORK/vars.fd"
+	. "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+	cp "$fw" "$WORK/code.fd" && cp "$vars" "$WORK/vars.fd"
 	[ "$ARCH" = arm64 ] && truncate -s 64M "$WORK/code.fd" "$WORK/vars.fd"
 	firmware=(-drive "if=pflash,format=raw,readonly=on,file=$WORK/code.fd" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
 fi
@@ -251,6 +251,7 @@ PY
 echo "==> the storage: rescue image $(jq -r .version "$manifest"), $OS $(jq -r .version "$IMAGE/manifest.json") for $ARCH, install/ of this tree, on 127.0.0.1:$storage_port (10.0.2.2 for the machine)"
 python3 -I "$WORK/storage.py" "$WORK/storage" "$storage_port" >/dev/null 2>&1 &
 storage_pid=$!
+curl -s -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$storage_port/" # it answers
 
 cat > "$home/.config/ump/config.yaml" <<EOF
 storage: http://10.0.2.2:$storage_port

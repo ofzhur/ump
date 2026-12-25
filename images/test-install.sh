@@ -100,7 +100,8 @@ amd64)
 	qemu=qemu-system-x86_64; machine=(-M q35); fw=edk2-x86_64-code.fd; vars=edk2-i386-vars.fd
 	# FreeBSD's kernel stops with a page fault while zfs.ko loads under
 	# QEMU's newer CPU models (Haswell, max); with qemu64 it loads
-	[ "$family" != freebsd ] || machine=(-M q35 -cpu qemu64)
+	if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -w /dev/kvm ]; then machine=(-M q35 -accel kvm -cpu host)
+	elif [ "$family" = freebsd ]; then machine=(-M q35 -cpu qemu64); fi
 	;;
 *) echo "unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
@@ -109,10 +110,10 @@ uefi) ;;
 bios) [ "$ARCH" = amd64 ] || { echo "FIRMWARE=bios is for amd64" >&2; exit 2; } ;;
 *) echo "FIRMWARE is uefi or bios" >&2; exit 2 ;;
 esac
-share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
-cp "$share/$vars" "$WORK/vars.fd"
+. "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+cp "$vars" "$WORK/vars.fd"
 [ "$ARCH" = arm64 ] && truncate -s 64M "$WORK/vars.fd"
-code="$WORK/code.fd"; cp "$share/$fw" "$code"; [ "$ARCH" = arm64 ] && truncate -s 64M "$code"
+code="$WORK/code.fd"; cp "$fw" "$code"; [ "$ARCH" = arm64 ] && truncate -s 64M "$code"
 firmware=(-drive "if=pflash,format=raw,readonly=on,file=$code" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
 [ "$FIRMWARE" = uefi ] || firmware=()
 
