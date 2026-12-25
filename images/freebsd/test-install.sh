@@ -143,8 +143,8 @@ esac
 command -v "$qemu" >/dev/null || { echo "$qemu not found" >&2; exit 2; }
 firmware=()
 if [ "$FIRMWARE" = uefi ]; then
-	share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
-	cp "$share/$fw" "$WORK/code.fd"; cp "$share/$vars" "$WORK/vars.fd"
+	. "$HERE/../qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+	cp "$fw" "$WORK/code.fd"; cp "$vars" "$WORK/vars.fd"
 	[ "$ARCH" != arm64 ] || truncate -s 64M "$WORK/code.fd" "$WORK/vars.fd"
 	firmware=(-drive "if=pflash,format=raw,readonly=on,file=$WORK/code.fd" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
 fi

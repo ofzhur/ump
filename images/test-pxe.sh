@@ -183,10 +183,10 @@ if [ "$FIRMWARE" = uefi ] || [ "$TFTP" = 1 ]; then
 	fi
 fi
 
-share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
 firmware=()
 if [ "$FIRMWARE" = uefi ]; then
-	cp "$share/$fw" "$WORK/code.fd" && cp "$share/$vars" "$WORK/vars.fd"
+	. "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+	cp "$fw" "$WORK/code.fd" && cp "$vars" "$WORK/vars.fd"
 	[ "$ARCH" = arm64 ] && truncate -s 64M "$WORK/code.fd" "$WORK/vars.fd"
 	firmware=(-drive "if=pflash,format=raw,readonly=on,file=$WORK/code.fd" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
 fi
@@ -215,6 +215,7 @@ power_off() {
 echo "==> the rescue image $(jq -r .version "$manifest") for $ARCH, served on 127.0.0.1:$http_port"
 python3 -m http.server --bind 127.0.0.1 --directory "$RESCUE" "$http_port" >/dev/null 2>&1 &
 http_pid=$!
+curl -s -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$http_port/" # it answers
 cat > "$home/.config/ump/config.yaml" <<EOF
 staging:
   image: http://127.0.0.1:$http_port

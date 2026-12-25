@@ -70,7 +70,9 @@ amd64)
 	drivers="$drivers if_ixl if_bxe if_qlnxe if_axp if_enic sfxge aacraid smartpqi ciss isci arcmsr hptiop ips"
 	qemu=qemu-system-x86_64; code=edk2-x86_64-code.fd; vars=edk2-i386-vars.fd
 	machine=(-M q35)
-	if [ "$host_os" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -w /dev/kvm ]; then machine+=(-accel kvm -cpu host)
+	# without KVM's clock, which would show FreeBSD this machine's time
+	# instead of the 2020 that the test gives it
+	if [ "$host_os" = Linux ] && [ "$(uname -m)" = x86_64 ] && [ -w /dev/kvm ]; then machine+=(-accel kvm -cpu host,-kvmclock)
 	# emulated: with QEMU's models of newer CPUs (Haswell, max) the kernel
 	# faults while zfs.ko loads; with qemu64 it loads
 	else machine+=(-cpu qemu64); fi
@@ -88,7 +90,7 @@ arm64)
 *) echo "unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
 command -v "$qemu" >/dev/null || { echo "$qemu not found" >&2; exit 2; }
-share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
+. "$HERE/../qemu-firmware.sh"; code="$(qemu_firmware "$qemu" "$code")"; vars="$(qemu_firmware "$qemu" "$vars")"
 if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then echo "port $PORT is in use; set PORT" >&2; exit 2; fi
 
 # The disk is written with the tools the UMP Linux rescue system has for
@@ -147,8 +149,8 @@ boot() {
 	shift 3
 	if [ "$fw" = uefi ]; then
 		# variables of its own for every boot: nothing remembers a boot entry
-		cp "$share/$code" "$WORK/code.fd"
-		cp "$share/$vars" "$WORK/vars.fd"
+		cp "$code" "$WORK/code.fd"
+		cp "$vars" "$WORK/vars.fd"
 		[ "$ARCH" != arm64 ] || truncate -s 64M "$WORK/code.fd" "$WORK/vars.fd"
 		firmware=(-drive "if=pflash,format=raw,readonly=on,file=$WORK/code.fd" -drive "if=pflash,format=raw,file=$WORK/vars.fd")
 	fi

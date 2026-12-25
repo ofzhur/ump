@@ -103,8 +103,8 @@ amd64)
 *) echo "test-disks.sh: unsupported architecture $ARCH" >&2; exit 2 ;;
 esac
 command -v "$qemu" >/dev/null || { echo "test-disks.sh: $qemu is missing" >&2; exit 2; }
-share="$(dirname "$(dirname "$(command -v "$qemu")")")/share/qemu"
-cp "$share/$fw" "$WORK/code.fd"; cp "$share/$vars" "$WORK/vars.new"; chmod u+w "$WORK/code.fd" "$WORK/vars.new"
+. "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+cp "$fw" "$WORK/code.fd"; cp "$vars" "$WORK/vars.new"; chmod u+w "$WORK/code.fd" "$WORK/vars.new"
 if [ "$ARCH" = arm64 ]; then python3 -I -c 'import sys
 for f in sys.argv[1:]: open(f, "r+b").truncate(64 << 20)' "$WORK/code.fd" "$WORK/vars.new"; fi
 ssh-keygen -q -t ed25519 -N '' -C ump-disks-test -f "$WORK/key"
