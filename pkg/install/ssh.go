@@ -12,9 +12,12 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/ofzhur/ump/internal/sshconn"
 )
 
 // The SSH transport: ump's library talks to servers with
@@ -55,7 +58,9 @@ type Target struct {
 	Password string
 	// HostKeyCallback checks the server's host key; Dial refuses to
 	// connect without one. ssh.InsecureIgnoreHostKey accepts any key,
-	// and then a password goes to whoever answers.
+	// and then a password goes to whoever answers. A server that shows
+	// another key later, when keys are exchanged again, has it checked as
+	// well, in a goroutine of the connection; an error ends the connection.
 	HostKeyCallback ssh.HostKeyCallback
 	// HostKeyAlgorithms asks the server for a host key of these types,
 	// in order (provider.HostKeyAlgorithms); nil is x/crypto/ssh's
@@ -78,7 +83,7 @@ type Target struct {
 
 // Client is an SSH connection to a server, made by Dial.
 type Client struct {
-	client  *ssh.Client
+	client  *sshconn.Client
 	hostKey ssh.PublicKey
 	done    chan struct{}
 	once    sync.Once
@@ -136,7 +141,9 @@ func (t Target) ways() string {
 // Dial connects to the server and logs in. The host key is checked
 // before anything is sent that logs in; an error from the
 // HostKeyCallback comes back wrapped (errors.Is finds it), a login the
-// server refused matches ErrAuth.
+// server refused matches ErrAuth. Dial returns within a second after the
+// Timeout or the context ended, whatever the server does; it waits longer
+// only for the Target's own Dial and HostKeyCallback.
 func Dial(ctx context.Context, t Target) (*Client, error) {
 	if t.HostKeyCallback == nil {
 		return nil, errors.New("install: no host key callback: the server's host key must be checked (ssh.InsecureIgnoreHostKey accepts any)")
@@ -161,17 +168,6 @@ func Dial(ctx context.Context, t Target) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ssh %s@%s: %w", user, addr, err)
 	}
-	// the handshake and the login end with the context as well: by the
-	// deadline where the connection takes one, and by its close, which
-	// ends them on any connection (a jump host's channel takes no
-	// deadline)
-	if deadline, ok := ctx.Deadline(); ok {
-		conn.SetDeadline(deadline)
-	}
-	stop := context.AfterFunc(ctx, func() {
-		conn.SetDeadline(time.Unix(1, 0))
-		conn.Close()
-	})
 	var seen ssh.PublicKey
 	check := t.HostKeyCallback
 	cfg := &ssh.ClientConfig{
@@ -181,18 +177,17 @@ func Dial(ctx context.Context, t Target) (*Client, error) {
 			if err := check(hostname, remote, key); err != nil {
 				return err
 			}
-			seen = key
+			if seen == nil {
+				// (another one can come while Dial reads this one)
+				seen = key
+			}
 			return nil
 		},
 		HostKeyAlgorithms: t.HostKeyAlgorithms,
 	}
-	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
-	if !stop() && err == nil {
-		sc.Close()
-		err = ctx.Err()
-	}
+	// the handshake and the login end with the context as well
+	client, err := sshconn.Login(ctx, conn, addr, cfg)
 	if err != nil {
-		conn.Close()
 		cerr := ctx.Err()
 		if d, ok := ctx.Deadline(); cerr == nil && ok && !time.Now().Before(d) {
 			// the connection's deadline, which is the context's, came
@@ -207,8 +202,7 @@ func Dial(ctx context.Context, t Target) (*Client, error) {
 		}
 		return nil, fmt.Errorf("ssh %s@%s: %w", user, addr, err)
 	}
-	conn.SetDeadline(time.Time{})
-	c := &Client{client: ssh.NewClient(sc, chans, reqs), hostKey: seen, done: make(chan struct{})}
+	c := &Client{client: client, hostKey: seen, done: make(chan struct{})}
 	keepAlive := t.KeepAlive
 	if keepAlive == 0 {
 		keepAlive = 5 * time.Second
@@ -258,11 +252,11 @@ func (c *Client) drop() {
 	c.client.Close()
 }
 
-// HostKey is the host key the server showed, which the HostKeyCallback
-// accepted.
+// HostKey is the host key the server showed first, which the
+// HostKeyCallback accepted.
 func (c *Client) HostKey() ssh.PublicKey { return c.hostKey }
 
-// Close ends the connection.
+// Close ends the connection. It returns within a second.
 func (c *Client) Close() error {
 	c.once.Do(func() { close(c.done) })
 	return c.client.Close()
@@ -282,15 +276,21 @@ func (c *Client) Close() error {
 // is left (its session closed); while the server has not yet opened
 // the session or started the command, the connection is closed, since
 // nothing else ends that wait.
+//
+// Run returns at the latest a second or two after the context ended,
+// whatever the server does. It writes nothing to stdout and stderr once
+// it returned; only a Write that takes longer than that second is still
+// under way then. stdin may still be read.
 func (c *Client) Run(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return -1, err
 	}
-	s, in, err := c.start(ctx, command, stdin != nil, stdout, stderr)
+	out, errOut := &outlet{to: stdout}, &outlet{to: stderr}
+	s, in, err := c.start(ctx, command, stdin != nil, out, errOut)
+	defer leave(s, out, errOut)
 	if err != nil {
 		return -1, err
 	}
-	defer s.Close()
 	if in != nil {
 		go func() {
 			io.Copy(in, stdin)
@@ -301,8 +301,13 @@ func (c *Client) Run(ctx context.Context, command string, stdin io.Reader, stdou
 	go func() { done <- s.Wait() }()
 	select {
 	case err = <-done:
+	case <-c.client.Gone():
+		// as wherever the connection ends: no Write is under way then
+		if !sshconn.Ends(ctx, func() { out.close(); errOut.close() }) {
+			return -1, ctx.Err()
+		}
+		return -1, c.failed(nil)
 	case <-ctx.Done():
-		s.Close()
 		return -1, ctx.Err()
 	}
 	var exit *ssh.ExitError
@@ -316,6 +321,52 @@ func (c *Client) Run(ctx context.Context, command string, stdin io.Reader, stdou
 		return -1, c.failed(nil)
 	}
 	return -1, err
+}
+
+// outlet is a writer of Run's caller until Run returns; nil takes
+// everything.
+type outlet struct {
+	mu   sync.Mutex // held for a Write
+	to   io.Writer
+	shut atomic.Bool
+}
+
+// Write drops what comes too late: a server that sends on is read all
+// the same, so that x/crypto does not hold it.
+func (o *outlet) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.to == nil || o.shut.Load() {
+		return len(p), nil
+	}
+	return o.to.Write(p)
+}
+
+// close ends the outlet once a Write that is under way is over.
+func (o *outlet) close() {
+	o.shut.Store(true)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.to = nil
+}
+
+// leave closes a command's session, if there is one, and its outlets. It
+// waits a second at most, for a server that does not take the session's
+// end and for a Write that is under way.
+func leave(s *ssh.Session, outlets ...*outlet) {
+	for _, o := range outlets {
+		o.shut.Store(true)
+	}
+	sshconn.Soon(func() {
+		var over sync.WaitGroup
+		if s != nil {
+			over.Go(func() { s.Close() })
+		}
+		for _, o := range outlets {
+			o.close()
+		}
+		over.Wait()
+	})
 }
 
 // start opens a session and starts the command in it, with a pipe to
@@ -365,13 +416,17 @@ func (c *Client) start(ctx context.Context, command string, withStdin bool, stdo
 	select {
 	case st := <-done:
 		return st.s, st.in, st.err
+	case <-c.client.Gone():
+		return nil, nil, c.failed(nil)
 	case <-ctx.Done():
 		// the session's opening and the command's start have no context:
-		// the connection's end is what stops them
-		c.Close()
-		if st := <-done; st.s != nil {
-			st.s.Close()
-		}
+		// the connection's end is what stops them, if anything does
+		sshconn.Soon(func() {
+			c.Close()
+			if st := <-done; st.s != nil {
+				st.s.Close()
+			}
+		})
 		return nil, nil, ctx.Err()
 	}
 }

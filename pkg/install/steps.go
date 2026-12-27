@@ -253,7 +253,7 @@ func LoadImage(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	command := iinst.EntryScriptCommand(script, image, iinst.RescueHostname(in.Machine.Name), in.keys(), iinst.WordCmdline(word), cp.User != "root")
 	status, err := c.Run(ctx, command, nil, stdout, stderr)
 	if ctx.Err() == nil {
-		// a command the context left may still write
+		// (else a Write may still be under way: Client.Run)
 		stdout.Flush()
 		stderr.Flush()
 	}

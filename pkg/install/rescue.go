@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	iprov "github.com/ofzhur/ump/internal/provider"
+	"github.com/ofzhur/ump/internal/sshconn"
 	"github.com/ofzhur/ump/pkg/provider"
 )
 
@@ -885,6 +886,11 @@ func (e *RescueEntry) awaitRescue(ctx context.Context, cp *Checkpoint, sent bool
 	}
 }
 
+// maxTry is how much a server may send in one try of a wait: a login and
+// the few lines that a probe asks for. A server that breaks the protocol can
+// leave behind what it sent, and a wait has hundreds of tries.
+const maxTry = 512 << 10
+
 // probe logs in to addr as user with the host key check and runs
 // command there, the whole bounded as one try of a wait that ends at
 // deadline (tryTimeout): what the command wrote, its status and the
@@ -894,7 +900,14 @@ func (e *RescueEntry) probe(ctx context.Context, deadline time.Time, addr, user 
 	ctx, cancel := context.WithTimeout(ctx, tryTimeout(deadline))
 	defer cancel()
 	try := *e
-	try.Dial = last.dial(e.dialer(), addr)
+	dial := last.dial(e.dialer(), addr)
+	try.Dial = func(ctx context.Context, network, to string) (net.Conn, error) {
+		conn, err := dial(ctx, network, to)
+		if err != nil {
+			return nil, err
+		}
+		return sshconn.Bounded(conn, maxTry), nil
+	}
 	c, err := try.dial(ctx, addr, sshPort, user, last.check(check), algorithms)
 	if err != nil {
 		return "", -1, nil, err
@@ -1017,7 +1030,7 @@ func (e *RescueEntry) knock(ctx context.Context, addr string, port int) error {
 	if err != nil {
 		return err
 	}
-	conn.Close()
+	sshconn.Soon(func() { conn.Close() }) // (a jump host may not answer)
 	return nil
 }
 

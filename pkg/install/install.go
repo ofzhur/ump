@@ -730,12 +730,15 @@ func (in *Installation) dialPinned(ctx context.Context, addr string, port int, u
 // in the order provider.HostKeyAlgorithms gives them, so that a system
 // with keys of several types shows the same key each time
 // (x/crypto/ssh's own order puts ECDSA and RSA first). The insecure
-// ones come last, as x/crypto/ssh offers them too.
+// one comes last, as x/crypto/ssh offers it too. There is no DSA:
+// x/crypto/ssh does not know it any more, and where nothing else is asked
+// for it fails by itself, so that dialRunning would not learn that the
+// server has no such key.
 var hostKeyPreference = []string{
 	ssh.KeyAlgoED25519,
 	ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
 	ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256,
-	ssh.KeyAlgoRSA, ssh.InsecureKeyAlgoDSA,
+	ssh.KeyAlgoRSA,
 }
 
 // algorithmsFor are the host key algorithms that ask a server for a
