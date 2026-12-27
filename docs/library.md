@@ -901,7 +901,8 @@ to get in over a slow connection as well. So a wait takes longer than its time
 by a pause (`Waits.Poll`), those 15 seconds and a last look at the server of 5
 at most, and a server that lets the installation in and never answers holds it
 no longer than that. (Where the provider says only then that its rescue system
-runs from a disk, one more try follows.) The context ends it at once.
+runs from a disk, one more try follows.) The context ends it at once; a server
+that breaks the protocol on purpose can take a second or two of that.
 
 ### The checkpoint
 
@@ -1443,7 +1444,10 @@ status, err := c.Run(ctx, "uname -a", nil, os.Stdout, os.Stderr)
   ways were tried.
 - **Host keys:** `HostKeyCallback` is required; its error comes back
   wrapped (`errors.Is` finds it). `Client.HostKey` is the key the
-  server showed.
+  server showed. SSH exchanges keys again on a long connection: a server
+  that shows another host key then has it checked by your callback as
+  well, in a goroutine of the connection, and its error ends the
+  connection.
 - **Commands:** `Run` takes the command's stdin (nil: none) and its
   stdout and stderr, and returns its exit status; a status other than 0
   is no error, and a command a signal ended has 128 plus its number.
@@ -1457,8 +1461,10 @@ status, err := c.Run(ctx, "uname -a", nil, os.Stdout, os.Stderr)
   the context ends first, `Run` returns its error: a command that runs
   is left, its session closed; while the server has not yet opened the
   session or started the command, the connection is closed, since
-  nothing else ends that wait. `Output` keeps `MaxOutput` (64 KiB) of
-  stdout and leaves a command that writes more, with
+  nothing else ends that wait. `Run` returns a second or two after the
+  context's end at the latest, whatever the server does, and writes
+  nothing to stdout and stderr then. `Output` keeps `MaxOutput` (64
+  KiB) of stdout and leaves a command that writes more, with
   `ErrOutputTooLong`.
 - **Keepalives:** a request every 5 seconds (`KeepAlive`), and one left
   unanswered for three of them ends the connection, as the CLI's
@@ -1468,7 +1474,17 @@ status, err := c.Run(ctx, "uname -a", nil, os.Stdout, os.Stderr)
   `Dial` makes the TCP connection. When the timeout or the context
   ends the login, the connection is closed, so it ends also on a
   connection that takes no deadline (the channel of a jump host's
-  `x/crypto/ssh` client).
+  `x/crypto/ssh` client). `Dial` returns within a second then; it takes
+  longer only where your own `HostKeyCallback` or `Target.Dial` does.
+  `Close` returns within a second as well.
+- **Servers that break the protocol** on purpose hold no call longer
+  than that, and may send 256 KiB until the login is done. A server that
+  takes no answers after it is read slowly from 3 MiB on, until the
+  keepalives end the connection. `x/crypto/ssh` can be brought to keep
+  what came last until the program ends: up to 5 MiB of a connection
+  that was logged in (more than 90 once it carried 64 GiB), 256 KiB of
+  one that was not, and 512 KiB of each try of a wait. No ordinary server
+  does that.
 
 `ump`'s own commands still run OpenSSH, so that your `~/.ssh/config`,
 `ProxyJump` and agent keep working there.
@@ -2113,6 +2129,31 @@ changes it says so in its release notes, and reads the formats before it
 or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
+
+New in v0.13.1. Nothing that was there changed its name, and there are no
+new names.
+
+In `pkg/install`, a call returns a second or two after the end of its context
+at the latest, whatever the server does ([the SSH
+transport](#the-ssh-transport)). In v0.13.0 a server that breaks the SSH
+protocol on purpose could hold `Run` and `Output` for good, and with them
+`AskRoot`, `Survey` and every step of an installation. `Run` writes nothing to
+stdout and stderr once it returned, where a command that the context left could
+still write before. In `pkg/provider`, `EnableRescue` for a Linode instance ends
+in the same way: it did not when Linode's console gateway stopped answering. It
+gives up after the 5 minutes that it has for the console.
+
+The library needs `golang.org/x/crypto` v0.61.0, where v0.13.0 needed v0.58.0:
+there a server whose host key was accepted could end the whole program with a
+panic in `Dial`. The new version knows no DSA keys any more: a server that has
+no other host key cannot be logged in to, and a DSA key among the `Keys` is
+refused.
+
+Two changes concern ump itself. The iPXE scripts of [`ump pxe`](pxe.md) end in
+`exit 1` where a machine is to start from its disk, so that UEFI does not stop
+in its menu. A build of the [rescue image](../images/rescue/README.md) or of a
+[base image](../images/base/README.md) never removes the UEFI boot entries of
+the machine it runs on.
 
 New in v0.13.0. Nothing that was there changed its name.
 

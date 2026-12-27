@@ -1143,6 +1143,7 @@ func TestImportBoundary(t *testing.T) {
 		"github.com/ofzhur/ump/pkg/profile", "github.com/ofzhur/ump/internal/profile",
 		"github.com/ofzhur/ump/profiles",
 		"github.com/ofzhur/ump/pkg/disks", "github.com/ofzhur/ump/install",
+		"github.com/ofzhur/ump/internal/sshconn",
 	}
 	for _, d := range deps {
 		switch {
@@ -1201,6 +1202,12 @@ func TestHostKeyTypes(t *testing.T) {
 	}
 	if hostKeyPreference[0] != ssh.KeyAlgoED25519 {
 		t.Errorf("preference: %v", hostKeyPreference)
+	}
+	known := append(ssh.SupportedAlgorithms().HostKeys, ssh.InsecureAlgorithms().HostKeys...)
+	for _, a := range hostKeyPreference {
+		if !slices.Contains(known, a) {
+			t.Errorf("the preference has %s, which x/crypto/ssh does not know", a)
+		}
 	}
 	// any key the provider reported for its rescue system is refused as
 	// that system's, also one of another type than the one pinned

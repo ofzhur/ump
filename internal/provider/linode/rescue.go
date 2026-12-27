@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/ofzhur/ump/internal/provider"
+	"github.com/ofzhur/ump/internal/sshconn"
 )
 
 // Linode's rescue mode boots Finnix from RAM with the instance's disks
@@ -41,7 +42,8 @@ var (
 // computes it, so that the echo of the typed command never matches.
 const readyMark = "UMP-RESCUE-READY-42"
 
-// console opens the instance's console through Lish; tests replace it.
+// console opens the instance's console through Lish, within ctx, which
+// does not end the open console; tests replace it.
 type consoleDialer func(ctx context.Context, region, user, label string, signer ssh.Signer) (io.ReadWriteCloser, error)
 
 // RescueEnabled implements provider.Rescue. Rescue mode lasts one boot
@@ -260,42 +262,59 @@ func dialLish(ctx context.Context, region, user, label string, signer ssh.Signer
 	if err != nil {
 		return nil, fmt.Errorf("Lish gateway %s: %w", addr, err)
 	}
+	return openLish(ctx, conn, addr, user, label, signer)
+}
+
+// openLish opens the console on a connection to the gateway at addr, and
+// ends with ctx whatever the gateway does.
+func openLish(ctx context.Context, conn net.Conn, addr, user, label string, signer ssh.Signer) (io.ReadWriteCloser, error) {
 	cfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // see above
-		Timeout:         20 * time.Second,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), //nolint:gosec // see dialLish
 	}
-	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	client, err := sshconn.Login(ctx, conn, addr, cfg)
 	if err != nil {
-		conn.Close()
 		return nil, fmt.Errorf("Lish gateway %s: %w", addr, err)
 	}
-	client := ssh.NewClient(c, chans, reqs)
-	sess, err := client.NewSession()
+	stop := context.AfterFunc(ctx, func() { client.Close() })
+	var con *lishConsole
+	ended := sshconn.Ends(ctx, func() { con, err = lishSession(client, label) })
+	if !stop() || !ended {
+		client.Close()
+		return nil, fmt.Errorf("Lish: %w", ctx.Err())
+	}
 	if err != nil {
 		client.Close()
+		return nil, err
+	}
+	return con, nil
+}
+
+// lishSession opens the console in a session of its own.
+func lishSession(client *sshconn.Client, label string) (*lishConsole, error) {
+	sess, err := client.NewSession()
+	if err != nil {
 		return nil, fmt.Errorf("Lish: %w", err)
 	}
 	if err := sess.RequestPty("vt100", 24, 200, ssh.TerminalModes{ssh.ECHO: 1}); err != nil {
-		client.Close()
 		return nil, fmt.Errorf("Lish: %w", err)
 	}
 	stdin, err := sess.StdinPipe()
 	if err != nil {
-		client.Close()
 		return nil, err
 	}
 	stdout, err := sess.StdoutPipe()
 	if err != nil {
-		client.Close()
 		return nil, err
 	}
 	if err := sess.Start(label); err != nil {
-		client.Close()
 		return nil, fmt.Errorf("Lish console of %s: %w", label, err)
 	}
-	return &lishConsole{Reader: stdout, Writer: stdin, close: func() error { sess.Close(); return client.Close() }}, nil
+	return &lishConsole{Reader: stdout, Writer: stdin, close: func() error {
+		sshconn.Soon(func() { sess.Close() })
+		return client.Close()
+	}}, nil
 }
 
 type lishConsole struct {
@@ -356,13 +375,23 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 // consoleSession is one connection to the console: it reports whether
 // the setup ran, what the console printed, and why it ended otherwise
-// (the console closed, or the deadline passed).
+// (the console closed, or the deadline passed). No wait for the gateway
+// is longer than the deadline.
 func consoleSession(ctx context.Context, dial consoleDialer, region, user, label string, signer ssh.Signer, cmd string, deadline time.Time) (bool, string, error) {
-	con, err := dial(ctx, region, user, label, signer)
+	until, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	con, err := dial(until, region, user, label, signer)
 	if err != nil {
 		return false, "", err
 	}
 	defer con.Close()
+	typeIn := func(s string) error {
+		var err error
+		if !sshconn.Ends(until, func() { _, err = io.WriteString(con, s) }) {
+			return until.Err()
+		}
+		return err
+	}
 
 	var mu sync.Mutex
 	var out bytes.Buffer
@@ -415,7 +444,7 @@ func consoleSession(ctx context.Context, dial consoleDialer, region, user, label
 			}
 			continue
 		}
-		if _, err := io.WriteString(con, cmd); err != nil {
+		if err := typeIn(cmd); err != nil {
 			s, _ := seen()
 			return false, s, err
 		}
@@ -434,7 +463,7 @@ func consoleSession(ctx context.Context, dial consoleDialer, region, user, label
 		// no answer: a fresh line, and the command again at its prompt
 		s, _ := seen()
 		from = len(s)
-		if _, err := io.WriteString(con, "\r"); err != nil {
+		if err := typeIn("\r"); err != nil {
 			return false, s, err
 		}
 	}

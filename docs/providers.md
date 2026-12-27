@@ -212,6 +212,10 @@ the binary does not pick up an SDK's dependency tree.
    system gets its name in `providerNames` (`internal/cli/hostkey.go`),
    for what ump says of its host keys.
 
+A provider that opens an SSH connection itself, as Linode's does to the
+Lish console, logs in with `internal/sshconn`: with `x/crypto/ssh` alone, a
+server that stops answering or breaks the protocol can hold ump for good.
+
 Provider quirks stay inside the provider package. If one leaks into the
 rest of ump, the interface is missing something. Providers UMP does not
 have yet are listed in the [roadmap](roadmap.md).
