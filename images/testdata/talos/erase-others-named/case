@@ -1,0 +1,6 @@
+# the disk is named, and the others are erased; a disk on USB is none that ump
+# installs on
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk nvme1n1 512110190592 model=EXAMPLE-1
+disk sda 64023257088 tran=usb model=STICK
+change='.disks = ["/dev/nvme1n1"]'; talos='.erase_others = true'

@@ -1,0 +1,10 @@
+case: missing-name
+wrong in the file: LinkConfig without a name
+command: talosctl validate --mode cloud --config missing-name.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* LinkConfig/: name must be specified
+
+

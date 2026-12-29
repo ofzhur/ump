@@ -1,0 +1,10 @@
+case: unknown-key-named-document
+wrong in the file: LinkConfig PLANTED-NAME-1: addres
+command: talosctl validate --mode cloud --config unknown-key-named-document.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/LinkConfig/PLANTED-NAME-1 (line 323): unknown keys found during decoding:
+addres:
+    - PLANTED-ADDRESS-1
+

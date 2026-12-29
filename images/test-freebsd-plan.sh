@@ -188,7 +188,7 @@ plan_case() {
 	defaults
 	. "$CASE/case"
 	if [ -f "$CASE/layout.json" ]; then l="$(jq -c . "$CASE/layout.json")"; else l="$(layout_json "$layout")"; fi
-	storage=https://ump.example.net/dl; image_url="$storage/os/$os/$arch"; keep=0; dry=0
+	storage=https://ump.example.net/dl; image_url="$storage/os/$os/$arch"; keep=0; tl=0; dry=0
 	spec="$(jq -n -c --arg os "$os" --argjson layout "$l" --arg wanted "$wanted" '{os: $os, layout: $layout, disks: ($wanted | split(" ") | map(select(. != ""))), userdata: []}')"
 	layout_name="$(jq -r '.layout.name // "inline"' <<< "$spec")"
 	eval "$FBLINE"
@@ -264,7 +264,7 @@ guard_stage() {
 	[ -f "$CASE/case" ] || { echo "no case mirror-two-nvme"; return 1; }
 	( set -e; plan_case ) > /dev/null || { echo "no plan"; return 1; }
 	defaults; . "$CASE/case"
-	storage=https://ump.example.net/dl; keep=0; family=freebsd
+	storage=https://ump.example.net/dl; keep=0; tl=0; family=freebsd
 	spec="$(jq -n -c --argjson layout "$(layout_json "$layout")" '{layout: $layout, disks: []}')"; layout_name="$layout"
 	eval "$FBLINE"; eval "$DISKS"; eval "$PLAN"
 	rescue_mac="$mac"; rescue_ip4="$ip4"; rescue_ip6="$ip6"

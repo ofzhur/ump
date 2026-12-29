@@ -1,0 +1,6 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: the machine configuration sets up the network for 192.0.2.11, and this server has 192.0.2.10: it may not come back (--network-from-config takes the file as it is)
+install.sh: nothing was written to the disks
+(exit status 2)

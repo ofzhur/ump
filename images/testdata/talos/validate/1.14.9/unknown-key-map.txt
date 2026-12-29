@@ -1,0 +1,15 @@
+case: unknown-key-map
+wrong in the file: machine.sekrets, a mapping with a mapping and a list
+command: talosctl validate --mode cloud --config unknown-key-map.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): unknown keys found during decoding:
+machine:
+    sekrets:
+        deep:
+            token: PLANTED-TOKEN-1
+        list:
+            - PLANTED-TOKEN-2
+            - name: PLANTED-TOKEN-3
+

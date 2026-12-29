@@ -1,0 +1,7 @@
+case: unknown-apiversion
+wrong in the file: apiVersion v9PLANTED-1
+command: talosctl validate --mode cloud --config unknown-apiversion.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v9PLANTED-1/HostnameConfig/ (line 281): "HostnameConfig" "v9PLANTED-1": not registered

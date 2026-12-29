@@ -1,0 +1,12 @@
+case: bad-wireguard-key
+wrong in the file: WireguardConfig: privateKey
+command: talosctl validate --mode cloud --config bad-wireguard-key.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* WireguardConfig/wg0: wireguard private key is invalid: illegal base64 data at input byte 7
+wireguard peer public key is invalid (peer index 0): illegal base64 data at input byte 7
+wireguard peer preshared key is invalid (peer index 0): illegal base64 data at input byte 7
+
+

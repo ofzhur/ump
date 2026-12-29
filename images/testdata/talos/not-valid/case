@@ -1,0 +1,8 @@
+# the configuration has a word that this Talos does not know
+disk nvme0n1 512110190592 model=EXAMPLE-1
+validate=1; warns='WARNING: "PLANTED" is deprecated
+error decoding document /v1alpha1/ (line 1): unknown keys found during decoding:
+machine:
+    tokn: '"$SECRET"'
+
+'

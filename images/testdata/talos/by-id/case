@@ -1,0 +1,4 @@
+# the disk is named by its link: everything goes by the kernel's name
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk nvme1n1 512110190592 model=EXAMPLE-1
+change='.disks = ["/dev/disk/by-id/nvme-EXAMPLE-nvme1n1"]'

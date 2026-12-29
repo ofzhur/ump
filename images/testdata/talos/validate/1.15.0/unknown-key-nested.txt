@@ -1,0 +1,11 @@
+case: unknown-key-nested
+wrong in the file: machine.ca.kye
+command: talosctl validate --mode cloud --config unknown-key-nested.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): unknown keys found during decoding:
+machine:
+    ca:
+        kye: PLANTED-KEY-1
+

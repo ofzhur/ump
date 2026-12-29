@@ -1,0 +1,14 @@
+# arrays with a journal, on disks that are erased: they stay closed, one
+# that udev has made already too; the array of the disk that stays is looked at
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592
+disk sdb 512110190592
+disk sdc 512110190592
+disk sdd 512110190592
+array md0 sda says='Feature Map : 0x201'
+array md127 sdb says='RWH Policy : Multiple distributed PPLs' there=inactive
+dev md127 raid5 sdb
+array md1 sdc
+array md126 sdd there=inactive
+dev md126 raid1 sdd
+checked=1; change='.erase = ["/dev/sda", "/dev/sdb"]'

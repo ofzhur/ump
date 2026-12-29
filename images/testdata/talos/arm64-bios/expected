@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: Talos's image for arm64 starts with UEFI only
+install.sh: nothing was written to the disks
+(exit status 2)

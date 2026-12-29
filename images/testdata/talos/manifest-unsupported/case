@@ -1,0 +1,3 @@
+# the manifest says why there is nothing for this machine
+disk nvme0n1 512110190592 model=EXAMPLE-1
+manifest='{version: "1", family: "talos", unsupported: "for the test"}'

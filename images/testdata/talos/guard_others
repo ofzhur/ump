@@ -1,0 +1,16 @@
+three specifications, from a file and through a pipe: read as they are
+ubuntu-24.04 without users:
+    install.sh: the specification names no users
+    install.sh: nothing was written to the disks
+debian-13 without users:
+    install.sh: the specification names no users
+    install.sh: nothing was written to the disks
+nixos-25.11 without users:
+    install.sh: the specification names no users
+    install.sh: nothing was written to the disks
+arch without users:
+    install.sh: the specification names no users
+    install.sh: nothing was written to the disks
+freebsd-15.1 without users:
+    install.sh: the specification names no users
+    install.sh: nothing was written to the disks

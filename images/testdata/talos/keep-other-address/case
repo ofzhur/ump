@@ -1,0 +1,3 @@
+# the configuration's own network, for another server
+disk nvme0n1 512110190592 model=EXAMPLE-1
+talos='.network = "keep" | .host_route = false | .address = "192.0.2.11"'

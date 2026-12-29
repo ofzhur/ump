@@ -1,0 +1,8 @@
+# the disk that stays is a copy of the one that is erased, and its volumes hold
+# a Talos: LVM is asked about the copy alone
+disk nvme0n1 512110190592 parts=1
+disk sda 512110190592 parts=1
+groups='aaaa-0|vg0|/dev/nvme0n1p1'
+copies='  vg0|/dev/sda1|duplicate
+'
+volume vg0/talos -wi------- linear nvme0n1p1,sda1 table=META,STATE

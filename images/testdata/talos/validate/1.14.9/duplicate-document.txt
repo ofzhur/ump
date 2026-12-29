@@ -1,0 +1,7 @@
+case: duplicate-document
+wrong in the file: HostnameConfig is there twice
+command: talosctl validate --mode cloud --config duplicate-document.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+duplicate document v1alpha1/HostnameConfig/ is not allowed (line 285)

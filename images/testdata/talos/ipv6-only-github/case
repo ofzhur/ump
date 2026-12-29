@@ -1,0 +1,4 @@
+# a server without IPv4, and files that are on a host without IPv6
+disk nvme0n1 512110190592 model=EXAMPLE-1
+cmdline='ump.mac=52:54:00:12:34:56 ump.ip6=2001:db8:1::2/64,fe80::1'
+addresses='eth0 inet6 2001:db8:1::2/64'

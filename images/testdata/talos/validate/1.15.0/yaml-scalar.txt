@@ -1,0 +1,7 @@
+case: yaml-scalar
+wrong in the file: one word instead of a file
+command: talosctl validate --mode cloud --config yaml-scalar.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+expected a YAML document at line 1

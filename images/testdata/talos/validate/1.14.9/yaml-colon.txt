@@ -1,0 +1,7 @@
+case: yaml-colon
+wrong in the file: a colon where none may be
+command: talosctl validate --mode cloud --config yaml-colon.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in scanner at L6.C27: mapping values are not allowed in this context

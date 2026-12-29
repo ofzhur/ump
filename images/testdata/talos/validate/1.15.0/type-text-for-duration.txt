@@ -1,0 +1,7 @@
+case: type-text-for-duration
+wrong in the file: FilesystemTrimConfig: interval is no duration
+command: talosctl validate --mode cloud --config type-text-for-duration.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/FilesystemTrimConfig/ (line 48): error decoding FilesystemTrimConfig to *block.FilesystemTrimConfigV1Alpha1: yaml: construct errors: line 50: cannot construct !!str `PLANTED...` into time.Duration

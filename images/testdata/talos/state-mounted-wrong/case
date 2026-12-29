@@ -1,0 +1,4 @@
+# the bytes of STATE are right, and the file in it is another one when the
+# partition is mounted
+disk nvme0n1 512110190592
+: > "$M/spoil-mounted"

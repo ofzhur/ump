@@ -1,0 +1,8 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+    lvchange --devices /dev/sda1 -ay -K --config activation { read_only_volume_list = [ "vg0/good", "vg0/half" ] monitoring = 0 } vg0/good vg0/half
+install.sh: the volume vg0/half cannot be looked into without a write to its disk, so nobody can say whether it holds a Talos: erase its disks, or take them out of the server; nothing was changed
+    lvchange --devices /dev/sda1 -an vg0/good vg0/half
+install.sh: nothing was written to the disks
+(exit status 2)

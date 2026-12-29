@@ -1,0 +1,6 @@
+# a group that misses a disk: LVM has no path of it
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+groups='aaaa-0|vg0|/dev/sda1
+aaaa-0|vg0|[unknown]'
+volume vg0/files -wi------- linear sda1

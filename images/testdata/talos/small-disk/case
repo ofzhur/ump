@@ -1,0 +1,2 @@
+# a disk of less than 10 GB
+disk nvme0n1 9999999488

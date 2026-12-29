@@ -1,0 +1,7 @@
+case: empty-token
+wrong in the file: machine.token is empty
+command: talosctl validate --mode cloud --config empty-token.yaml   (talosctl 1.14.9)
+status: 0
+--- stdout
+empty-token.yaml is valid for cloud mode
+--- stderr

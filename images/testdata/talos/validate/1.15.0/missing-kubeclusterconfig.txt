@@ -1,0 +1,10 @@
+case: missing-kubeclusterconfig
+wrong in the file: no KubeClusterConfig
+command: talosctl validate --mode cloud --config missing-kubeclusterconfig.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* cluster name and endpoint are required when Kubernetes is configured: either .cluster.clusterName/.cluster.controlPlane.endpoint or the KubeClusterConfig document
+
+

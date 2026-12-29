@@ -1,0 +1,7 @@
+case: duplicate-key
+wrong in the file: machine.token is there twice
+command: talosctl validate --mode cloud --config duplicate-key.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: yaml: construct errors: line 7: mapping key "token" already defined at line 6

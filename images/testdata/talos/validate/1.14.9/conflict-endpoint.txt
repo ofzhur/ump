@@ -1,0 +1,10 @@
+case: conflict-endpoint
+wrong in the file: cluster.controlPlane.endpoint and a KubeClusterConfig
+command: talosctl validate --mode cloud --config conflict-endpoint.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* cluster endpoint is already set in the v1alpha1 config (.cluster.controlPlane.endpoint). Please remove it and use only the new KubeClusterConfig document to avoid conflicts
+
+

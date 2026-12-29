@@ -1,0 +1,13 @@
+case: persist-false
+wrong in the file: persist: false
+command: talosctl validate --mode cloud --config persist-false.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* v1alpha1.Config: 1 error occurred:
+	* .persist should be enabled
+
+
+
+

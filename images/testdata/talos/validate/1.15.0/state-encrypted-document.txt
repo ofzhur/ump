@@ -1,0 +1,7 @@
+case: state-encrypted-document
+wrong in the file: VolumeConfig STATE with encryption
+command: talosctl validate --mode cloud --config state-encrypted-document.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+state-encrypted-document.yaml is valid for cloud mode
+--- stderr

@@ -1,0 +1,8 @@
+case: warning-cidr
+wrong in the file: machine.network.interfaces[0].cidr, deprecated
+command: talosctl validate --mode cloud --config warning-cidr.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+warning-cidr.yaml is valid for cloud mode
+--- stderr
+WARNING: "PLANTED-CARD-1": machine.network.interface.cidr is deprecated, please use machine.network.interface.addresses

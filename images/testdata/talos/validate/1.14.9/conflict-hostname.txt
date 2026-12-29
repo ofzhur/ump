@@ -1,0 +1,10 @@
+case: conflict-hostname
+wrong in the file: machine.network.hostname and a HostnameConfig
+command: talosctl validate --mode cloud --config conflict-hostname.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* static hostname is already set in v1alpha1 config
+
+

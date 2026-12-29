@@ -1,0 +1,7 @@
+case: yaml-colon
+wrong in the file: a colon where none may be
+command: talosctl validate --mode cloud --config yaml-colon.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+decode error: yaml: line 6: mapping values are not allowed in this context

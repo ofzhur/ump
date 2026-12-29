@@ -1,0 +1,7 @@
+case: state-encrypted
+wrong in the file: machine.systemDiskEncryption.state with a passphrase
+command: talosctl validate --mode cloud --config state-encrypted.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+state-encrypted.yaml is valid for cloud mode
+--- stderr

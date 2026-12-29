@@ -1,0 +1,4 @@
+# a rescue system that was told its card and no address (DHCP)
+disk nvme0n1 512110190592 model=EXAMPLE-1
+cmdline='ump.mac=52:54:00:12:34:56'
+talos='.network = "keep" | .host_route = false | .address = "192.0.2.10"'

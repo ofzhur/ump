@@ -1,0 +1,16 @@
+case: warning-machine-type
+wrong in the file: machine.type: join, the old word for worker
+command: talosctl validate --mode cloud --config warning-machine-type.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+WARNING: use "worker" instead of "join" for machine type
+2 errors occurred:
+	* v1alpha1.Config: 2 errors occurred:
+	* etcd config is only allowed on control plane machines
+	* issuing Talos API CA key is not allowed on non-controlplane nodes (.machine.ca)
+
+
+	* the following document kinds are only allowed on control plane machines: [KubeAPIServerConfig KubeAdmissionControlConfig KubeAggregatorCAConfig KubeAuditPolicyConfig KubeAuthenticationConfig KubeAuthorizerConfig KubeControllerManagerConfig KubeCoreDNSConfig KubeEtcdEncryptionConfig KubeFlannelCNIConfig KubeProxyConfig KubeSchedulerConfig KubeServiceAccountConfig]
+
+

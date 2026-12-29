@@ -5,6 +5,7 @@
 package install
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -289,6 +290,31 @@ func TestTalosInstall(t *testing.T) {
 				r.check()
 			})
 		}
+	}
+}
+
+// TestTalosInstaller: the installer beside the library does what the library
+// asks a storage for, and both are tested with one example.
+func TestTalosInstaller(t *testing.T) {
+	var file, want map[string]any
+	for text, into := range map[string]*map[string]any{capabilities(t): &file, talosCapabilities: &want} {
+		if err := json.Unmarshal([]byte(text), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(file, want) || !slices.Contains(file["features"].([]any), any(talosFeature)) {
+		t.Errorf("install/capabilities.json: %v, want %v", file, want)
+	}
+	theirs, err := os.ReadFile("../../images/testdata/talos/spec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, err := os.ReadFile("../../internal/install/testdata/talos-spec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(theirs, ours) {
+		t.Error("images/testdata/talos/spec.json and internal/install/testdata/talos-spec.json differ")
 	}
 }
 

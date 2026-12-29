@@ -1,0 +1,8 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+    lvchange --devices /dev/sda1 -ay -K --config activation { read_only_volume_list = [ "vg0/talos" ] monitoring = 0 } vg0/talos
+install.sh: /dev/vg0/talos holds the disk of a Talos machine (META, STATE). Talos finds its partitions by these names anywhere, so the new system would use that disk or its configuration. Erase it, or take that disk out of the server; nothing was changed
+    lvchange --devices /dev/sda1 -an vg0/talos
+install.sh: nothing was written to the disks
+(exit status 2)

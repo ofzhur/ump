@@ -1,0 +1,4 @@
+# --checked: the server starts again between the look and the installation;
+# this run finds out right before the first write
+disk nvme0n1 512110190592 model=EXAMPLE-1
+checked=1; later='echo 11111111-2222-4333-8444-555555555555 > "$M/proc/sys/kernel/random/boot_id"'

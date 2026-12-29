@@ -1,0 +1,5 @@
+# the layout's target fits one of the disks
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 4000787030016 tran=sata rota=1
+system=/dev/sda
+change='.disks = [] | .layout.parts[0].target = ["/dev/sda"]'

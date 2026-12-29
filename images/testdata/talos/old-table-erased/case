@@ -1,0 +1,4 @@
+# the old table is on a disk that is erased as well
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata parts=1 old=EFI,META,STATE,EPHEMERAL
+talos='.erase_others = true'

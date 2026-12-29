@@ -1,0 +1,4 @@
+# two disks are named
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk nvme1n1 512110190592 model=EXAMPLE-1
+change='.disks = ["/dev/nvme0n1", "/dev/nvme1n1"]'

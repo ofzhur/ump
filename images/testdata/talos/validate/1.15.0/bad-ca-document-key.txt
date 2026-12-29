@@ -1,0 +1,10 @@
+case: bad-ca-document-key
+wrong in the file: KubeAPIServerCAConfig: issuingCA.key is no PEM
+command: talosctl validate --mode cloud --config bad-ca-document-key.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* KubeAPIServerCAConfig: issuing CA: key: no PEM blocks found
+
+

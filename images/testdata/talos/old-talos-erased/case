@@ -1,0 +1,4 @@
+# the same, but its disk is erased as well
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata table=EFI,META,STATE,EPHEMERAL parts=4
+talos='.erase_others = true'

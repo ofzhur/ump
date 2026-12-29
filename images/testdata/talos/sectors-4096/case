@@ -1,0 +1,2 @@
+# a disk with sectors of 4096 bytes
+disk nvme0n1 512110190592 sector=4096

@@ -1,0 +1,12 @@
+case: bad-expression
+wrong in the file: LinkAliasConfig: selector.match does not parse
+command: talosctl validate --mode cloud --config bad-expression.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* LinkAliasConfig/uplink: link selector is invalid: ERROR: <input>:1:43: Syntax error: missing ')' at '<EOF>'
+ | mac(link.permanent_addr == "PLANTED-MAC-1"
+ | ..........................................^
+
+

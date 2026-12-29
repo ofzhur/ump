@@ -1,0 +1,13 @@
+case: unknown-key-in-list
+wrong in the file: machine.network.interfaces[0].adress and [1].mtuu
+command: talosctl validate --mode cloud --config unknown-key-in-list.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): unknown keys found during decoding:
+machine:
+    network:
+        interfaces:
+            - adress: PLANTED-ADDRESS-1
+            - mtuu: PLANTED-MTU-1
+

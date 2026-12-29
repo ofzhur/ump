@@ -1,0 +1,7 @@
+case: bad-token
+wrong in the file: machine.token has not the form of a token
+command: talosctl validate --mode cloud --config bad-token.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+bad-token.yaml is valid for cloud mode
+--- stderr

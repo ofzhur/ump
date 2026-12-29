@@ -1,0 +1,7 @@
+case: type-text-for-map
+wrong in the file: machine.ca is text
+command: talosctl validate --mode cloud --config type-text-for-map.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: yaml: construct errors: line 7: cannot construct !!str `PLANTED...` into struct { Crt string "yaml:\"crt\""; Key string "yaml:\"key\"" }

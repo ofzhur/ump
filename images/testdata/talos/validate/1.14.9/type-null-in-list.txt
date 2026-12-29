@@ -1,0 +1,7 @@
+case: type-null-in-list
+wrong in the file: machine.certSANs with null in it
+command: talosctl validate --mode cloud --config type-null-in-list.yaml   (talosctl 1.14.9)
+status: 0
+--- stdout
+type-null-in-list.yaml is valid for cloud mode
+--- stderr

@@ -1,0 +1,105 @@
+del(.talos)
+    install.sh: Talos needs a newer ump: this one sends no machine configuration
+    install.sh: nothing was written to the disks
+.os = "debian-13"
+    install.sh: the specification has a part talos, and debian-13 is not Talos
+    install.sh: nothing was written to the disks
+.talos = "metal"
+    install.sh: the part talos is not an object
+    install.sh: nothing was written to the disks
+.talos = null
+    install.sh: the part talos is not an object
+    install.sh: nothing was written to the disks
+.talos.extra = 1
+    install.sh: the part talos has the field extra, which this installer does not know: publish the installer of this version of ump
+    install.sh: nothing was written to the disks
+.talos["a name\nwith more"] = 1
+    install.sh: the part talos has the field (a name withheld), which this installer does not know: publish the installer of this version of ump
+    install.sh: nothing was written to the disks
+del(.talos.platform)
+    install.sh: the part talos: platform is not metal or hcloud
+    install.sh: nothing was written to the disks
+.talos.platform = "vultr"
+    install.sh: the part talos: platform is not metal or hcloud
+    install.sh: nothing was written to the disks
+del(.talos.machine_config)
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = ""
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = 1
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = "PLANTED.0123456789abcdef"
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = "bWFj\naGluZToK"
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = "bWFjaGluZToK\n"
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = "bWFjaGluZTo"
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+.talos.machine_config = ("AAAA" * 349526)
+    install.sh: the part talos: machine_config is not a text in base64, on one line, of 1 byte to 1 MiB
+    install.sh: nothing was written to the disks
+del(.talos.network)
+    install.sh: the part talos: network is not add or keep
+    install.sh: nothing was written to the disks
+.talos.network = "refuse"
+    install.sh: the part talos: network is not add or keep
+    install.sh: nothing was written to the disks
+.talos.platform = "hcloud"
+    install.sh: the part talos: network is not keep, which hcloud needs
+    install.sh: nothing was written to the disks
+.talos.address = "192.0.2.10"
+    install.sh: the part talos: address is not empty, which network add needs
+    install.sh: nothing was written to the disks
+.talos.network = "keep" | .talos.host_route = false | .talos.address = "192.0.2.10/24"
+    install.sh: the part talos: address is not an IP address without a prefix
+    install.sh: nothing was written to the disks
+.talos.network = "keep" | .talos.host_route = false | .talos.address = 5
+    install.sh: the part talos: address is not an IP address without a prefix
+    install.sh: nothing was written to the disks
+.talos.network = "keep"
+    install.sh: the part talos: host_route is not false, which network keep needs
+    install.sh: nothing was written to the disks
+.talos.host_route = "yes"
+    install.sh: the part talos: host_route is not true or false
+    install.sh: nothing was written to the disks
+.talos.erase_others = 1
+    install.sh: the part talos: erase_others is not true or false
+    install.sh: nothing was written to the disks
+.talos.volume_labels = "CRI"
+    install.sh: the part talos: volume_labels is not a list of the names of partitions
+    install.sh: nothing was written to the disks
+.talos.volume_labels = [""]
+    install.sh: the part talos: volume_labels is not a list of the names of partitions
+    install.sh: nothing was written to the disks
+.talos.erase_others = true (--checked)
+    install.sh: erase_others does not go with --checked: erase names the disks
+    install.sh: nothing was written to the disks
+. (--keep-data)
+    install.sh: Talos keeps data by leaving the other disks alone: leave --keep-data out
+    install.sh: nothing was written to the disks
+.keep_data = {}
+    install.sh: Talos keeps data by leaving the other disks alone: leave --keep-data out
+    install.sh: nothing was written to the disks
+. (--keep-data --plan /tmp/plan)
+    install.sh: Talos keeps data by leaving the other disks alone: leave --keep-data out
+    install.sh: nothing was written to the disks
+.layout.parts[0].type = "slice"
+    install.sh: the layout is not Talos's: one part of the type image, with a target and the size all
+    install.sh: nothing was written to the disks
+.layout.parts[0].size = "10G"
+    install.sh: the layout is not Talos's: one part of the type image, with a target and the size all
+    install.sh: nothing was written to the disks
+.layout.parts += .layout.parts
+    install.sh: the layout is not Talos's: one part of the type image, with a target and the size all
+    install.sh: nothing was written to the disks
+del(.storage)
+    install.sh: the specification needs os, hostname and storage
+    install.sh: nothing was written to the disks

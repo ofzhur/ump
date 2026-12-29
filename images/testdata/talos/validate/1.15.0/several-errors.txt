@@ -1,0 +1,18 @@
+case: several-errors
+wrong in the file: several values
+command: talosctl validate --mode cloud --config several-errors.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+3 errors occurred:
+	* v1alpha1.Config: 4 errors occurred:
+	* [networking.os.device.addresses] "eth0": failed to parse IP address "PLANTED-ADDRESS-1"
+	* [networking.os.device.route[0].network] "PLANTED-NETWORK-1": invalid network address
+	* [networking.os.device.route[0].gateway] "PLANTED-GATEWAY-1": invalid network address
+	* kubelet nodeIP subnet is not valid: "PLANTED-SUBNET-1"
+
+
+	* .machine.kubelet.nodeIP is already set in v1alpha1 config
+	* kubelet config is already set in v1alpha1 config (.machine.kubelet)
+
+

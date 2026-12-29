@@ -1,0 +1,7 @@
+case: yaml-binary
+wrong in the file: !!binary that is not base64
+command: talosctl validate --mode cloud --config yaml-binary.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: go-yaml load error in constructor at L6.C12: !!binary value contains invalid base64 data

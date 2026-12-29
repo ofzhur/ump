@@ -1,0 +1,10 @@
+case: unknown-key-top
+wrong in the file: clustr.secret at the top of the main document
+command: talosctl validate --mode cloud --config unknown-key-top.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): unknown keys found during decoding:
+clustr:
+    secret: PLANTED-SECRET-1
+

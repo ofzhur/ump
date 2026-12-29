@@ -1,0 +1,5 @@
+# IPv6 alone, from the kernel's command line
+disk nvme0n1 512110190592 model=EXAMPLE-1
+cmdline='ump.mac=52:54:00:12:34:56 ump.ip6=2001:db8:1::2/64,2001:db8:1::1'
+addresses='eth0 inet6 2001:db8:1::2/64'
+manifest='.platforms.metal.url = "https://storage.example.com/metal.raw.zst" | .talosctl.url = "https://storage.example.com/talosctl"'

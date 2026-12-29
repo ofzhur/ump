@@ -1,0 +1,7 @@
+case: yaml-not-utf8
+wrong in the file: bytes that are not UTF-8
+command: talosctl validate --mode cloud --config yaml-not-utf8.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+decode error: yaml: invalid leading UTF-8 octet (value: 255)

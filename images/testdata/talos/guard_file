@@ -1,0 +1,22 @@
+cut off
+    install.sh: /tmp/ump-install.json is not valid JSON
+    install.sh: nothing was written to the disks
+cut off, another name
+    install.sh: /tmp/spec.json is not valid JSON
+    install.sh: nothing was written to the disks
+nothing in it
+    install.sh: /tmp/ump-install.json is not valid JSON
+    install.sh: nothing was written to the disks
+twice
+    install.sh: /tmp/ump-install.json is not valid JSON
+    install.sh: nothing was written to the disks
+another system's, then Talos's
+    install.sh: /tmp/ump-install.json is not valid JSON
+    install.sh: nothing was written to the disks
+not there
+    cat: /tmp/ump-install.json: No such file or directory
+    install.sh: cannot read /tmp/ump-install.json
+    install.sh: nothing was written to the disks
+through a pipe
+    install.sh: the specification holds a machine configuration: give it as a file (--spec FILE)
+    install.sh: nothing was written to the disks

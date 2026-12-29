@@ -1,0 +1,4 @@
+# a dry run ends when the configuration is checked, and leaves nothing
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk nvme1n1 512110190592 model=EXAMPLE-1
+args=--dry-run

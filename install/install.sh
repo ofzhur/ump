@@ -23,6 +23,10 @@
 #                   starts it, and the installer for FreeBSD
 #                   (install/freebsd/install.sh on the storage) makes the
 #                   layout, a ZFS one, and installs there
+#   talos           writes Talos's own disk image to one disk, and the
+#                   machine configuration to a partition STATE beside it,
+#                   where Talos looks for it at its first start; no users,
+#                   userdata or layout of the profile's (README.md)
 #
 # Usage: install.sh --spec FILE [--record DIR] [--checked] [--dry-run] [--force]
 #        install.sh --spec FILE --keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]...
@@ -37,10 +41,13 @@
 #                    networks, private the first, recorded in /etc/ump/install,
 #                    configured nowhere yet; uplink: the uplink's interface by
 #                    MAC, its IPv4 and IPv6 and its resolvers, where the
-#                    provider knows them, else what the rescue system has)
+#                    provider knows them, else what the rescue system has);
+#                    for Talos the part talos, which holds the machine
+#                    configuration: that file is removed at every end
 #   --record DIR     copy /etc/ump/install and the SSH host keys (public) of
 #                    the new system into DIR at the end (with --keep-data
-#                    also the plan, keep-data.json)
+#                    also the plan, keep-data.json; for Talos the record
+#                    alone, which that system does not have itself)
 #   --checked        write only to the machine that was looked at: the
 #                    specification names every disk and says in expect what each
 #                    must be (the size, serial number and WWID under each path)
@@ -96,7 +103,7 @@
 #
 # What this installer can do, for a program that reads the storage: the
 # same words are in capabilities.json beside it (see README.md).
-# Features: exact-disks writing-begins checked keep-plan
+# Features: exact-disks writing-begins checked keep-plan talos
 set -Eeuo pipefail
 # the new system's files as a root shell over SSH makes them, whatever
 # umask the caller has (a PXE machine's runner has 077: /etc/ump would
@@ -218,11 +225,863 @@ warn() { echo "install.sh: warning: $*" >&2; }
 is_block() { [ -b "$1" ]; }
 TARGET=/mnt/target
 
+# --- Talos: its disk image, with the machine configuration beside it ----
+
+# Functions only, which images/test-talos-plan.sh runs on machines of its
+# own. Talos comes as a disk image, and takes its machine configuration
+# from an XFS partition STATE, which this installer makes beside the
+# image's own. A Talos that finds none is open to everybody on port 50000
+# (maintenance mode), and one with the wrong one is somebody else's.
+# Hence: the configuration is on the disk, and read back, before the disk
+# has a partition table; until then, and after every failure, the disk
+# starts nothing. The configuration holds the keys of a cluster: it goes
+# from file to file in memory, and into no variable, argument, message or
+# record. What the machine holds comes through the tl_fact_ functions
+# alone (the test has its own), which only read.
+
+TL=/run/ump-talos
+tl=0                # 1 when Talos is installed
+tl_spec_file=""     # the specification that holds the configuration: every end of the run removes it
+tl_config=0         # 1 when machine_config was a text as it has to be
+tl_armed=0          # 1 while a failure has to take the partition table away again
+tl_network_was=""   # what the plan says about the network
+tl_added=0          # 1 when the uplink was added to the configuration
+# what tl_look started, and nothing else, is stopped by tl_put_back
+tl_md_had=""; tl_md_new=""; tl_md_was=""; tl_lv_new=(); tl_pvs=""; tl_volumes=""
+declare -A tl_users=()   # disk that stays -> Talos's user volumes on it
+declare -A tl_boots=()   # disk that stays -> 1 when it has a boot partition
+
+# tl_read FILE: takes a specification with a part talos apart: the machine
+# configuration into $TL/config.yaml, the rest into spec. It leaves every
+# other one to the lines that have always read it. (What jq says about a
+# text that it cannot read may show a part of it: it is not passed on.)
+tl_read() {
+	local what t
+	[ -f "$1" ] || return 0
+	what="$(jq -rs 'if length == 0 then error("empty") elif any(.[]; type == "object" and has("talos")) then "talos \(length)" else "other" end' "$1" 2>/dev/null)" || what=""
+	case "$what" in
+	other) return 0 ;;
+	"")
+		# (a connection that ended in the middle: nobody can tell what it was
+		# for)
+		[ "$1" != /tmp/ump-install.json ] || rm -f "$1"
+		die "$1 is not valid JSON"
+		;;
+	esac
+	tl_spec_file="$1"; at_end=tl_end
+	umask 077
+	[ "$what" = "talos 1" ] || die "$1 is not valid JSON"
+	for t in mkfs.xfs partx truncate cmp base64 timeout od; do
+		command -v "$t" >/dev/null || die "$t is missing in this rescue system; Talos needs it (images/rescue/packages.txt)"
+	done
+	# (what a run left that was killed goes first)
+	umount -R -l "$TL" 2>/dev/null || true
+	mkdir -p "$TL"
+	mount -t tmpfs -o mode=700,size=90% ump-talos "$TL" || die "no memory for Talos's files at $TL"
+	if jq -e '.talos | type == "object" and (.machine_config | type == "string")' "$1" >/dev/null 2>&1; then
+		jq -j '.talos.machine_config' "$1" > "$TL/config.b64" 2>/dev/null || die "the part talos cannot be read"
+		# (1398104 characters are 1 MiB. One line of base64 with its padding:
+		# base64 itself takes line breaks)
+		if [ "$(wc -c < "$TL/config.b64")" -le 1398104 ] && [ "$(wc -l < "$TL/config.b64")" -eq 0 ] \
+			&& [ $(($(wc -c < "$TL/config.b64") % 4)) = 0 ] && LC_ALL=C grep -qE '^[A-Za-z0-9+/]+={0,2}$' "$TL/config.b64" \
+			&& base64 -d < "$TL/config.b64" > "$TL/config.yaml" 2>/dev/null \
+			&& [ -s "$TL/config.yaml" ] && [ "$(wc -c < "$TL/config.yaml")" -le 1048576 ]; then
+			tl_config=1
+		fi
+		rm -f "$TL/config.b64"
+	fi
+	spec="$(jq -c 'if (.talos | type) == "object" then del(.talos.machine_config) else . end' "$1" 2>/dev/null)" || die "the part talos cannot be read"
+}
+
+# tl_check_spec: Talos has a part of its own in the specification, and
+# nobody else does; tl says from here on which it is
+tl_check_spec() {
+	local bad
+	if [ -z "$tl_spec_file" ]; then
+		# (through a pipe it was read as a whole: only a file can be removed)
+		! jq -e 'type == "object" and has("talos")' >/dev/null <<< "$spec" || die "the specification holds a machine configuration: give it as a file (--spec FILE)"
+		case "$os" in talos*) die "Talos needs a newer ump: this one sends no machine configuration" ;; esac
+		return 0
+	fi
+	case "$os" in talos*) ;; *) die "the specification has a part talos, and $os is not Talos" ;; esac
+	bad="$(jq -r --argjson config "$tl_config" --argjson checked "$checked" '
+		def name: if length <= 40 and (test("[^A-Za-z0-9_-]") | not) then . else "(a name withheld)" end;
+		def address: type == "string" and length <= 45 and ((test("[^0-9.]") | not) or (contains(":") and (test("[^0-9A-Fa-f:.]") | not)));
+		def title: type == "string" and length > 0 and length <= 36 and (explode | all(. >= 32 and . != 127));
+		.talos as $t | "the part talos: " as $p
+		| if ($t | type) != "object" then "the part talos is not an object"
+		elif ($t | keys) - ["address", "erase_others", "host_route", "network", "platform", "volume_labels"] != [] then
+			"the part talos has the field \(($t | keys) - ["address", "erase_others", "host_route", "network", "platform", "volume_labels"] | .[0] | name), which this installer does not know: publish the installer of this version of ump"
+		elif $t.platform != "metal" and $t.platform != "hcloud" then $p + "platform is not metal or hcloud"
+		elif $config != 1 then $p + "machine_config is not a text in base64, on one line, of 1 byte to 1 MiB"
+		elif $t.network != "add" and $t.network != "keep" then $p + "network is not add or keep"
+		elif $t.platform == "hcloud" and $t.network != "keep" then $p + "network is not keep, which hcloud needs"
+		elif ($t.address // "") != "" and ($t.address | address | not) then $p + "address is not an IP address without a prefix"
+		elif ($t.address // "") != "" and $t.network != "keep" then $p + "address is not empty, which network add needs"
+		elif ($t | has("host_route")) and ($t.host_route | type) != "boolean" then $p + "host_route is not true or false"
+		elif $t.host_route == true and $t.network != "add" then $p + "host_route is not false, which network keep needs"
+		elif ($t | has("erase_others")) and ($t.erase_others | type) != "boolean" then $p + "erase_others is not true or false"
+		elif ($t | has("volume_labels")) and (($t.volume_labels | type) != "array" or any($t.volume_labels[]; title | not)) then $p + "volume_labels is not a list of the names of partitions"
+		elif $t.erase_others == true and $checked == 1 then "erase_others does not go with --checked: erase names the disks"
+		else empty end' <<< "$spec" 2>/dev/null)" || bad="the part talos cannot be read"
+	[ -z "$bad" ] || die "$bad"
+	if [ "$keep" = 1 ] || jq -e '.keep_data != null and .keep_data != false' >/dev/null <<< "$spec"; then
+		die "Talos keeps data by leaving the other disks alone: leave --keep-data out"
+	fi
+	jq -e '.layout.parts | type == "array" and length == 1 and .[0].type == "image" and .[0].size == "all" and (.[0].target | type) == "array"' >/dev/null 2>&1 <<< "$spec" \
+		|| die "the layout is not Talos's: one part of the type image, with a target and the size all"
+	tl=1
+}
+
+# tl_end: at every end of the run, whatever the status: a table that must
+# not stay goes, what was started is stopped, and the configuration goes
+# from memory
+tl_end() {
+	umount -l "$TL/state" 2>/dev/null || true
+	[ "$wrote$tl_armed" != 11 ] || tl_zero "$boot_disk"
+	tl_put_back
+	umount -R -l "$TL" 2>/dev/null || true
+	rm -rf "$TL"
+	[ -z "$tl_spec_file" ] || rm -f "$tl_spec_file"
+}
+
+# tl_zero DISK: the first and the last MiB, where the two partition tables
+# are: a disk whose installation failed starts nothing
+tl_zero() {
+	local size ok=1
+	size="$(disk_bytes "$1")" || size=""
+	dd if=/dev/zero of="$1" bs=1M count=1 conv=notrunc,fsync status=none || ok=0
+	[ -n "$size" ] && dd if=/dev/zero of="$1" bs=1M count=1 seek=$((size - 1048576)) oflag=seek_bytes conv=notrunc,fsync status=none || ok=0
+	tl_reread "$1"
+	if [ "$ok" = 1 ]; then
+		echo "install.sh: $1 has no partition table now, and starts nothing" >&2
+	else
+		echo "install.sh: the partition table of $1 cannot be taken away again: it may start a Talos that is not whole; do not start the server before the disk is erased" >&2
+	fi
+}
+
+# tl_lim SECONDS COMMAND...: a command that ends: nobody follows the clock
+tl_lim() { timeout -k 5 "$@"; }
+
+# tl_fact_cpu: the flags of the processor
+tl_fact_cpu() { awk -F ':' '/^flags/ {print $2; exit}' /proc/cpuinfo; }
+# tl_fact_sector DISK: the size of its sectors
+tl_fact_sector() { blockdev --getss "$1"; }
+# tl_fact_free: the memory that can be had, in MB
+tl_fact_free() { awk '/^MemAvailable/ {printf "%d", $2 / 1024}' /proc/meminfo; }
+# tl_fact_secure_boot: 1 when the firmware checks what it starts (the
+# variable's last byte; the four before it are its attributes)
+tl_fact_secure_boot() {
+	{ tail -c 1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null || true; } | od -An -tu1 | tr -d ' \n'
+}
+# tl_fact_addresses MAC: the global addresses on the card, one per line;
+# without a MAC those of every card
+tl_fact_addresses() {
+	local d
+	for d in /sys/class/net/*; do
+		[ -e "$d/address" ] || continue
+		[ -z "$1" ] || [ "$(cat "$d/address")" = "$1" ] || continue
+		ip -o addr show dev "${d##*/}" scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}'
+	done
+}
+# tl_fact_host HOST: the addresses of a host, one per line; an IPv4
+# address that stands in for an IPv6 one begins with ::ffff:
+tl_fact_host() { { tl_lim 20 getent ahostsv6 "$1" 2>/dev/null || true; } | awk '!seen[$1]++ {print $1}'; }
+# tl_fact_blocks: every block device, one per line: its path and type
+tl_fact_blocks() { lsblk -nr -o PATH,TYPE 2>/dev/null | sort -u; }
+# tl_fact_names DEVICE [ARGUMENT...]: the names of the partitions in the
+# table that the device itself holds, one per line. (With the - a partition
+# is asked for a table of its own; without it partx shows its entry in the
+# disk's)
+tl_fact_names() { { tl_lim 20 partx "${@:2}" -g -s -o NAME - "$1" 2>/dev/null || true; } | sed 's/^ *//; s/ *$//; /^$/d'; }
+# tl_fact_old_names DEVICE: the same for a GPT that Linux does not use any
+# more, and Talos does: it wants no MBR in front of one, and where sector 1
+# holds something else it takes the second one, at the end of the device. A
+# disk that got an MBR, or went to LVM as a whole, may still have that of
+# its old system. partx goes by the MBR: it is shown the two ends of the
+# device behind one that says GPT
+tl_fact_old_names() {
+	local f="$TL/ends" size sector last
+	size="$(disk_bytes "$1" 2>/dev/null)" && sector="$(tl_fact_sector "$1" 2>/dev/null)" || return 0
+	[ "$size" -ge 2097152 ] || return 0
+	# (all zero is no table for Talos, whatever the end holds)
+	[ "$({ tl_lim 20 dd if="$1" bs="$sector" count=1 skip=1 status=none 2>/dev/null || true; } | tr -d '\000' | wc -c)" -gt 0 ] || return 0
+	last=$((size - 1048576))
+	if tl_lim 20 dd if="$1" of="$f" bs=1M count=1 status=none 2>/dev/null && truncate -s "$size" "$f" \
+		&& tl_lim 20 dd if="$1" of="$f" bs=1M count=1 skip="$last" seek="$last" iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc status=none 2>/dev/null; then
+		{ head -c 446 /dev/zero; printf '\000\000\002\000\356\377\377\377\001\000\000\000\377\377\377\377'; head -c 48 /dev/zero; printf '\125\252'; } \
+			| dd of="$f" conv=notrunc status=none
+		tl_fact_names "$f" -S "$sector"
+	fi
+	rm -f "$f"
+}
+# tl_fact_types DISK: the types of its partitions, one per line
+tl_fact_types() { lsblk -nr -o PARTTYPE "$1" 2>/dev/null || true; }
+# tl_fact_parts DISK [NAME]: its partitions in the order of their numbers,
+# and what lies on them; or the one with a name
+tl_fact_parts() {
+	if [ $# -gt 1 ]; then
+		lsblk -nr -o PATH,PARTLABEL "$1" | awk -v n="$2" '$2 == n && !seen++ {print $1}'
+	else
+		lsblk -nr -o PATH,TYPE,PARTN "$1" | awk '$2 != "disk" {print ($2 == "part" ? $3 + 0 : 1000000), $1}' | sort -n | awk '!seen[$2]++ {print $2}'
+	fi
+}
+# tl_fact_md: the arrays that there are, one per line: the name, the
+# state, the kind of its superblock, the members
+tl_fact_md() {
+	local d
+	for d in /sys/class/block/md*; do
+		[ ! -e "$d/md/array_state" ] || echo "${d##*/} $(cat "$d/md/array_state") $(cat "$d/md/metadata_version") $(ls "$d/slaves" 2>/dev/null | sed 's|!|/|g; s|^|/dev/|' | paste -sd' ' -)"
+	done
+}
+# tl_md_state NAME STATE: an array that is there gets another state; one
+# that something lies on keeps it
+tl_md_state() {
+	local d
+	for d in "/sys/class/block/$1"/holders/*; do [ ! -e "$d" ] || return 0; done
+	echo "$2" > "/sys/class/block/$1/md/array_state"
+}
+# tl_fact_log DEVICE...: an array of these members writes to them when it
+# is started, for reading too: one with a journal or a log of its parity
+# (of the bits 0x200, 0x400 and 0x800), also a firmware RAID's
+tl_fact_log() {
+	local d
+	for d in "$@"; do
+		! { tl_lim 20 mdadm --examine "$d" 2>/dev/null || true; } | grep -E '^ *(Feature Map : 0x[0-9a-f]*[2-9a-f][0-9a-f]{2}$|RWH Policy : .*PPL)' >/dev/null || return 0
+	done
+	return 1
+}
+# tl_fact_started: the volumes that run, one per line, as the kernel names
+# them
+tl_fact_started() { cat /sys/class/block/dm-*/dm/uuid 2>/dev/null || true; }
+# tl_fact_volumes DEVICES: the logical volumes on these physical ones, one
+# per line, with | between: the kernel's name for it, what it is, its
+# group and name. plain and thin can be started without a write to the
+# disk, other cannot (RAID, a mirror, a cache, one with snapshots); a pool
+# holds other volumes and no table. A thin volume starts what its pool
+# lies on: hidden volumes (in brackets), which can be of any kind too
+tl_fact_volumes() {
+	tl_lim 60 lvs -a --devices "$1" --readonly --noheadings --separator '|' -o vg_uuid,lv_uuid,lv_attr,segtype,vg_name,lv_name,pool_lv,data_lv,metadata_lv 2>/dev/null | awk -F '|' '
+		{
+			sub(/^ */, ""); hidden = $6 ~ /^\[/; gsub(/[][]/, "")
+			id = $1 $2; gsub(/-/, "", id)
+			if (!(id in kind)) {
+				kind[id] = $3 ~ /^V/ ? "thin" : "plain"; flat[$1, $6] = 1
+				if (!hidden) order[++n] = id
+			}
+			name[id] = $5 "/" $6; group[id] = $1; pool[id] = $7
+			if ($4 !~ /^(linear|striped)$/) flat[$1, $6] = 0
+			if ($4 ~ /-pool$/) {kind[id] = "pool"; data[$1, $6] = $8; meta[$1, $6] = $9}
+			else if ($3 !~ /^[-V]/ || $4 !~ /^(linear|striped|thin)$/) kind[id] = "other"
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				id = order[i]; g = group[id]; p = pool[id]
+				if (kind[id] == "thin" && !(flat[g, data[g, p]] && flat[g, meta[g, p]])) kind[id] = "other"
+				print "LVM-" id "|" kind[id] "|" name[id]
+			}
+		}'
+}
+
+# tl_disks: the one disk that Talos takes, and what must not be on the
+# others
+tl_disks() {
+	local target d x others
+	local -a list=()
+	# (the table's GUID goes by the disk's name in the specification)
+	tl_guid=""
+	others="$(sb .talos.erase_others)"
+	target="$(jq -c '.layout.parts[0].target' <<< "$spec")"
+	if [ -n "$wanted" ]; then
+		[ ${#disks[@]} = 1 ] || die "Talos takes one disk, and the specification names ${#disks[@]}: $(printf '%s\n' "${disks[@]}" | paste -sd, - | sed 's/,/, /g')"
+		tl_guid="$(table_guid "${disks[0]}")"
+		x="$(lsblk -dnr -o PATH "${disks[0]}" | head -n 1)"
+		[ -z "$x" ] || disks=("$x")
+	else
+		mapfile -t list < <(match_disks "$target")
+		if jq -e 'index("first")' >/dev/null <<< "$target"; then
+			# (every machine has a first disk: that is no answer to which one)
+			list=("$boot_disk")
+			[ ${#disks[@]} = 1 ] || [ "$others" = true ] || list=()
+		elif [ -z "${list[0]:-}" ]; then
+			[ ${#disks[@]} -gt 1 ] || die "layout $layout_name: no disk matches $target (disks: ${disks[*]})"
+			list=()
+		fi
+		if [ ${#list[@]} != 1 ]; then
+			x=""; for d in "${disks[@]}"; do x="${x:+$x, }$d ($(describe_disk "$d"))"; done
+			die "this machine has ${#disks[@]} disks, and Talos takes one: name it (--disks ${disks[0]})$([ "$others" = true ] || echo ", or erase them all (--erase-all)"): $x"
+		fi
+		disks=("${list[0]}")
+	fi
+	boot_disk="${disks[0]}"
+	if [ "$others" = true ]; then
+		for d in "${all_disks[@]}"; do [ "$d" = "$boot_disk" ] || erase+=("$d"); done
+	fi
+	check_chosen
+	check_left
+	check_expected
+	tl_machine
+	tl_look
+}
+
+# tl_machine: what Talos and its disk image need
+tl_machine() {
+	local flags f missing="" n
+	if [ "$arch" = amd64 ]; then
+		flags=" $(tl_fact_cpu) "
+		for f in cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2; do case "$flags" in *" $f "*) ;; *) missing="${missing:+$missing }$f" ;; esac; done
+		[ -z "$missing" ] || die "this processor has no x86-64-v2, which Talos needs (missing: $missing)"
+	else
+		[ "$efi" = 1 ] || die "Talos's image for arm64 starts with UEFI only"
+	fi
+	if [ "$efi" = 1 ] && [ "$(tl_fact_secure_boot)" = 1 ]; then die "Secure Boot is on: Talos's image of this profile does not start with it"; fi
+	n="$(tl_fact_sector "$boot_disk")"
+	[ "$n" = 512 ] || die "$boot_disk has sectors of $n bytes, and Talos's disk image is made for 512"
+	n="$(disk_bytes "$boot_disk")"
+	[ "$n" -ge 10000000000 ] || die "$boot_disk has $((n / 1000000000)) GB, and Talos needs 10"
+}
+
+# tl_look: an old Talos on a disk that stays. Talos finds its partitions
+# by their names on every block device there is, also in a table inside a
+# logical volume: beside an older one it would take that one's
+# configuration, or write to its disk. So arrays and volumes are started
+# for the look, as install/survey.sh does it: without a write to a disk
+# that stays, hence not every kind
+tl_look() {
+	local dev type name on x names found old labels
+	tl_start_arrays
+	# (a group on an array is there only now)
+	check_left
+	tl_start_volumes
+	labels="$(printf 'META\nSTATE\nEPHEMERAL\n'; jq -r '.talos.volume_labels // [] | .[]' <<< "$spec")"
+	while read -r dev type; do
+		case "$type" in loop|rom|"") continue ;; esac
+		case "$dev" in /dev/loop*|/dev/zram*|/dev/ram*) continue ;; esac
+		on="$(disks_under "$dev")"
+		! all_chosen $on || continue
+		found=""; old=""; names="$(tl_fact_names "$dev")"
+		[ -n "$names" ] || { old=1; names="$(tl_fact_old_names "$dev")"; }
+		[ -n "$names" ] || continue
+		while IFS= read -r name; do
+			# (where an old table has a user volume, a raw one or swap, there may
+			# be anything now)
+			if grep -qxF -- "$name" <<< "$labels" || { [ -n "$old" ] && [[ "$name" =~ ^[urs]-[A-Za-z0-9._-]+$ ]]; }; then
+				case ", $found, " in *", $name, "*) ;; *) found="${found:+$found, }$name" ;; esac
+			fi
+			# (the names are what somebody wrote to that disk)
+			if [[ "$name" =~ ^u-[A-Za-z0-9._-]+$ ]]; then
+				for x in $on; do case ", ${tl_users[$x]:-}, " in *", $name, "*) ;; *) tl_users[$x]="${tl_users[$x]:+${tl_users[$x]}, }$name" ;; esac; done
+			fi
+		done <<< "$names"
+		[ -n "$found" ] || continue
+		x="$(tl_volume_path "$dev")"
+		[ -z "$old" ] || die "$x still has an old partition table, which Linux does not use any more and Talos does ($found), so the new system may write to what lies there now. Remove that table alone (wipefs -a -t gpt $x), or take that disk out of the server; nothing was changed"
+		die "$x holds the disk of a Talos machine ($found). Talos finds its partitions by these names anywhere, so the new system would use that disk or its configuration. Erase it, or take that disk out of the server; nothing was changed"
+	done < <(tl_fact_blocks)
+	tl_put_back
+	for x in "${all_disks[@]}"; do
+		! chosen "$x" || continue
+		# (an EFI system partition, of a GPT or an MBR, or a BIOS boot one)
+		! grep -qixE 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b|21686148-6449-6e6f-744e-656564454649|0xef' <<< "$(tl_fact_types "$x")" || tl_boots[$x]=1
+	done
+}
+# tl_volume_path DEVICE: a logical volume as LVM's own tools name it
+# (/dev/pve/vm-100-disk-0), every other device as it is
+tl_volume_path() {
+	local id kind name vg lv
+	while IFS='|' read -r id kind name; do
+		vg="${name%%/*}"; lv="${name#*/}"
+		if [ "$1" = "/dev/mapper/${vg//-/--}-${lv//-/--}" ]; then echo "/dev/$name"; return 0; fi
+	done <<< "$tl_volumes"
+	echo "$1"
+}
+
+# tl_start_arrays: every array that can be put together, for reading only;
+# the second call takes those that miss a disk. One that is there and does
+# not run (udev found some of its disks) is started by the kernel's own
+# file. One that would write all the same stays closed: a reason to
+# refuse, unless its disks are erased
+tl_start_arrays() {
+	local name state kind members uuid x _
+	local -a conf=()
+	while IFS='|' read -r uuid _ _ members; do
+		tl_fact_log $members || continue
+		# (one that runs already is looked at as it is)
+		! awk -v on=" $members " '$2 != "inactive" {for (i = 4; i <= NF; i++) if (index(on, " " $i " ")) found = 1} END {exit !found}' <<< "$(tl_fact_md)" || continue
+		all_chosen $(for x in $members; do disks_under "$x"; done) || tl_closed "the RAID array on $(and_list $(printf '%s\n' $members | sort))"
+		echo "ARRAY <ignore> UUID=$uuid" >> "$TL/mdadm.conf"
+		conf=(--config "$TL/mdadm.conf")
+	done < <(disk_fact_arrays)
+	while read -r name state kind members; do
+		[ "$state" = inactive ] || continue
+		case "$kind" in external:*) continue ;; esac
+		! tl_fact_log $members || continue
+		tl_md_was="$tl_md_was $name"
+		tl_md_state "$name" readonly 2>/dev/null || true
+	done < <(tl_fact_md)
+	command -v mdadm >/dev/null || return 0
+	tl_md_had=" $(tl_fact_md | awk '{print $1}' | paste -sd' ' -) "
+	tl_lim 60 mdadm --assemble --scan "${conf[@]}" --readonly >/dev/null 2>&1 || true
+	tl_lim 60 mdadm --assemble --scan "${conf[@]}" --readonly --run >/dev/null 2>&1 || true
+	tl_new_arrays
+	tl_settled
+}
+# tl_settled: udev is done with what the look started: before that not
+# every device is there
+tl_settled() { udevadm settle || die "udev does not come to rest, so nobody can say whether another disk holds a Talos; nothing was changed"; }
+# tl_new_arrays: those that were not there before mdadm was called
+tl_new_arrays() {
+	local name _
+	[ -n "$tl_md_had" ] || return 0
+	while read -r name _; do
+		case "$tl_md_had" in *" $name "*) ;; *) tl_md_new="$tl_md_new $name" ;; esac
+	done < <(tl_fact_md)
+	tl_md_had=""
+}
+
+# tl_start_volumes: every logical volume on a disk that stays. LVM is
+# shown the devices of those disks alone: of a disk that is there twice
+# (a copy), one of which is erased, it would take either
+tl_start_volumes() {
+	local id name path x kind started ro="" rc=0
+	local -a thin=()
+	while IFS= read -r path; do
+		# (of a group that misses a disk LVM has no path)
+		case "$path" in /dev/*) ;; *) continue ;; esac
+		x="$(disks_under "$path")"
+		all_chosen $x || tl_pvs="${tl_pvs:+$tl_pvs,}$path"
+	done < <({ disk_fact_pvs | cut -d'|' -f3-; disk_fact_pv_copies | cut -d'|' -f2-; } | sort -u)
+	[ -n "$tl_pvs" ] || return 0
+	tl_volumes="$(tl_fact_volumes "$tl_pvs")" || rc=$?
+	[ "$rc" != 124 ] && [ "$rc" != 137 ] || die "the logical volumes of this server cannot be read (lvs does not end), so nobody can say whether one holds a Talos; nothing was changed"
+	started="$(tl_fact_started)"
+	while IFS='|' read -r id kind name; do
+		[ -n "$id" ] && [ "$kind" != pool ] || continue
+		! grep -qxF -- "$id" <<< "$started" || continue
+		[ "$kind" != other ] || tl_closed "the volume $name"
+		tl_lv_new+=("$name")
+		if [ "$kind" = thin ]; then thin+=("$name"); else ro="$ro${ro:+, }\"$name\""; fi
+	done <<< "$tl_volumes"
+	[ ${#tl_lv_new[@]} -gt 0 ] || return 0
+	# a thin pool takes no read-only table: its volumes are set read-only as
+	# soon as they are there
+	tl_lim $((60 + ${#tl_lv_new[@]})) lvchange --devices "$tl_pvs" -ay -K --config "activation { read_only_volume_list = [ ${ro:-\"\"} ] monitoring = 0 }" "${tl_lv_new[@]}" >/dev/null 2>&1 || true
+	tl_settled
+	for name in "${thin[@]}"; do tl_lim 10 blockdev --setro "/dev/$name" 2>/dev/null || true; done
+	started="$(tl_fact_started)"
+	while IFS='|' read -r id kind name; do
+		[ -n "$id" ] && [ "$kind" != pool ] || continue
+		grep -qxF -- "$id" <<< "$started" || tl_closed "the volume $name"
+	done <<< "$tl_volumes"
+}
+tl_closed() {
+	die "$1 cannot be looked into without a write to its disk, so nobody can say whether it holds a Talos: erase its disks, or take them out of the server; nothing was changed"
+}
+
+# tl_put_back: what the look started is stopped again, also when a signal
+# came while it was being started
+tl_put_back() {
+	local name
+	[ ${#tl_lv_new[@]} = 0 ] || tl_lim 60 lvchange --devices "$tl_pvs" -an "${tl_lv_new[@]}" >/dev/null 2>&1 || true
+	tl_new_arrays
+	for name in $tl_md_new; do tl_lim 30 mdadm --stop "/dev/$name" >/dev/null 2>&1 || true; done
+	for name in $tl_md_was; do tl_md_state "$name" inactive 2>/dev/null || true; done
+	[ -z "${tl_lv_new[*]}$tl_md_new$tl_md_was" ] || udevadm settle || warn "udev does not come to rest after the look at the disks"
+	tl_lv_new=(); tl_md_new=""; tl_md_was=""
+}
+
+# tl_address ADDRESS: an address as two writings of it are compared: small
+# letters, and an IPv6 one with its eight numbers
+tl_address() {
+	printf '%s\n' "$1" | tr 'A-F' 'a-f' | awk '
+		!/:/ {print; next}
+		{
+			n = split($0, half, "::"); a = split(half[1], left, ":"); b = n > 1 ? split(half[2], right, ":") : 0
+			for (i = 1; i <= 8; i++) {
+				x = i <= a ? left[i] : i > 8 - b ? right[i - 8 + b] : "0"
+				sub(/^0+/, "", x); printf "%s%s", (i == 1 ? "" : ":"), (x == "" ? "0" : x)
+			}
+			print ""
+		}'
+}
+
+# tl_network: the way out of the new system. keep: the configuration has
+# it, and rests on an address that this server must have. add: the uplink,
+# as today's other systems get it, in documents at the end
+tl_network() {
+	local want have x a4 g4 a6 g6 said="" card
+	card="$(tr 'A-F' 'a-f' <<< "$mac")"
+	if [ "$(s .talos.network)" = keep ]; then
+		tl_network_was="as the machine configuration has it"
+		[ "$(s .talos.platform)" != hcloud ] || tl_network_was="from Hetzner Cloud's metadata service"
+		want="$(s .talos.address)"
+		[ -n "$want" ] || return 0
+		have="$({ for x in "$rescue_ip4" "$rescue_ip6"; do x="${x%%,*}"; echo "${x%%/*}"; done; tl_fact_addresses "$card"; } | awk 'NF && !seen[$0]++')"
+		for x in $have; do [ "$(tl_address "$x")" != "$(tl_address "$want")" ] || return 0; done
+		# (of its two kinds of addresses, those of the one that is asked for)
+		x="$({ case "$want" in *:*) grep : ;; *) grep -v : ;; esac <<< "$have" || true; } | paste -sd, - | sed 's/,/, /g')"
+		die "the machine configuration sets up the network for $want, and this server has ${x:-no such address}: it may not come back (--network-from-config takes the file as it is)"
+	fi
+	[ "$ipv6" = true ] || net6=none
+	[ "$net4$net6" != nonenone ] || die "the server has no IPv4 address, and the profile's IPv6 is off (kernel.ipv6): the new system would be unreachable"
+	a4=""; g4=""; a6=""; g6=""
+	if [ "$net4" = static ]; then
+		a4="${ip4%%,*}"; case "$ip4" in *,*) g4="${ip4#*,}" ;; esac
+		[ "$(sb .talos.host_route)" != true ] || a4="${a4%%/*}/32"
+		said="$a4${g4:+ over $g4}"
+	elif [ "$net4" = dhcp ]; then
+		said="DHCP"
+	fi
+	if [ "$net6" = static ]; then
+		a6="${ip6%%,*}"; case "$ip6" in *,*) g6="${ip6#*,}" ;; esac
+		said="${said:+$said and }$a6${g6:+ over $g6}"
+	elif [ "$net6" = auto ]; then
+		said="${said:+$said and }IPv6 as the router announces it"
+	fi
+	tl_network_was="$said on the card $card, added"; tl_added=1
+	{
+		# (the file may end without the end of its last line)
+		[ -z "$(tail -c 1 "$TL/config.yaml" | tr -d '\n')" ] || echo
+		printf -- '---\napiVersion: v1alpha1\nkind: LinkAliasConfig\nname: uplink\nselector:\n  match: mac(link.permanent_addr) == "%s"\n' "$card"
+		[ "$net4" != dhcp ] || printf -- '---\napiVersion: v1alpha1\nkind: DHCPv4Config\nname: uplink\n'
+		if [ "$net4" != dhcp ] || [ -n "$a6" ]; then
+			printf -- '---\napiVersion: v1alpha1\nkind: LinkConfig\nname: uplink\nup: true\n'
+			[ -z "$a4$a6" ] || echo "addresses:"
+			for x in $a4 $a6; do echo "  - address: $x"; done
+			[ -z "$g4$g6" ] || echo "routes:"
+			[ -z "$g4" ] || printf '  - destination: %s/32\n  - gateway: %s\n' "$g4" "$g4"
+			case "$g6" in ""|[Ff][Ee]80:*) ;; *) printf '  - destination: %s/128\n' "$g6" ;; esac
+			# (2001:db8::, the subnet's router, would be a key in YAML)
+			case "$g6" in "") ;; *:) printf '  - gateway: "%s"\n' "$g6" ;; *) printf '  - gateway: %s\n' "$g6" ;; esac
+		fi
+	} > "$TL/added.yaml"
+	cat "$TL/added.yaml" >> "$TL/config.yaml"
+	rm -f "$TL/added.yaml"
+}
+
+# tl_plan: what happens to every disk, and the network
+tl_plan() {
+	local x say
+	log "system disk: $boot_disk ($(describe_disk "$boot_disk")), erased whole"
+	for x in "${erase[@]}"; do log "  $x ($(describe_disk "$x")): erased, not used"; done
+	for x in "${all_disks[@]}"; do
+		! chosen "$x" || continue
+		say="stays as it is"
+		[ -z "${tl_users[$x]:-}" ] || say="$say, with the user volumes ${tl_users[$x]}, which the new Talos finds again"
+		[ -z "${tl_boots[$x]:-}" ] || say="$say; it has a boot partition, and the firmware may start that system first"
+		log "  $x ($(describe_disk "$x")): $say"
+	done
+	log "network: $tl_network_was"
+}
+
+# tl_mb BYTES: millions of them, as the sizes of downloads are written
+tl_mb() { echo $((($1 + 500000) / 1000000)); }
+
+# tl_manifest: Talos's two files as the manifest names them, and that this
+# machine can take them: they lie in memory one after the other
+tl_manifest() {
+	local platform k at size most=0 need have
+	platform="$(s .talos.platform)"
+	[[ "$image_version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "the Talos manifest names no version"
+	tl_schematic="$(jq -r '.schematic // empty' <<< "$manifest")"
+	[[ "$tl_schematic" =~ ^[0-9a-f]{64}$ ]] || die "the Talos manifest names no schematic"
+	for k in ".platforms[\"$platform\"]" .talosctl; do
+		at="$(jq -r "$k | [.url, .sha256, .size] | map(. // \"\" | tostring) | join(\"\\u001f\")" <<< "$manifest" 2>/dev/null)" || at=""
+		[[ "$at" =~ ^https?://[^/@[:space:]]+/[^[:space:]]*$'\037'[0-9a-f]{64}$'\037'[1-9][0-9]*$ ]] \
+			|| die "the Talos manifest names no $([ "$k" = .talosctl ] && echo talosctl || echo "image for the platform $platform") with its url, sha256 and size"
+		size="${at##*$'\037'}"
+		[ "$size" -le "$most" ] || most="$size"
+		if [ "$k" = .talosctl ]; then tl_ctl="$at"; else tl_image="$at"; fi
+	done
+	need=$((most / 1048576 + 512)); have="$(tl_fact_free)"
+	[ "$have" -ge "$need" ] || die "Talos's files need $need MB of free memory, and the rescue system has $have"
+	tl_fetchable "${tl_ctl%%$'\037'*}"
+	tl_fetchable "${tl_image%%$'\037'*}"
+	log "system: Talos $image_version ($platform, $arch) from ${tl_image%%$'\037'*}"
+}
+# tl_fetchable URL: it can be fetched; where the two have no address of
+# one kind, that is said (github.com has IPv4 only)
+tl_fetchable() {
+	local host found own
+	host="${1#*://}"; host="${host%%/*}"
+	case "$host" in
+	\[*) ;;
+	*)
+		host="${host%%:*}"
+		own="$(tl_fact_addresses "")"
+		if ! grep -qE '^[0-9.]+$' <<< "$own"; then
+			found="$(tl_fact_host "$host")"
+			[ -z "$found" ] || grep -qv '^::ffff:' <<< "$found" || die "$host has no IPv6 address: this server needs IPv4, or a storage of your own"
+		fi
+		;;
+	esac
+	fetchable "$1"
+}
+
+# tl_fetch FILE WHAT URL SHA256: into memory, and the sum compared. (A
+# server that stops sending ends the run; one that is slow does not)
+tl_fetch() {
+	curl -fsSL --connect-timeout 30 --speed-limit 10000 --speed-time 60 --retry 3 -o "$TL/$1" "$3" || die "$2 cannot be fetched from $3"
+	[ "$(sha256sum < "$TL/$1" | cut -d' ' -f1)" = "$4" ] || die "$2 from $3 does not have the checksum of the manifest"
+}
+
+# tl_run: everything after the plan, up to the last line
+tl_run() {
+	local url sum size
+	IFS=$'\037' read -r url sum size <<< "$tl_ctl"
+	log "fetching talosctl ($(tl_mb "$size") MB) into memory"
+	tl_fetch talosctl talosctl "$url" "$sum"
+	log "talosctl has the checksum of the manifest"
+	tl_check
+	rm -f "$TL/talosctl"
+	if [ "$dry" = 1 ]; then
+		log "dry run: stopping here, no disk was touched"
+		return 0
+	fi
+	IFS=$'\037' read -r url sum size <<< "$tl_image"
+	log "fetching Talos's image ($(tl_mb "$size") MB) into memory"
+	tl_fetch image "Talos's image" "$url" "$sum"
+	log "the image has the checksum of the manifest"
+	tl_prepare
+	tl_write
+	[ -z "$record" ] || tl_record
+	log "installed: $os $image_version as $hostname on $boot_disk; reboot to start it"
+}
+
+# tl_check: the machine configuration as Talos's own tool of this version
+# judges it, the documents of the network with it
+tl_check() {
+	local rc=0 size warned=""
+	chmod 700 "$TL/talosctl"
+	HOME="$TL" TALOSCONFIG="$TL/none" timeout -k 5 60 "$TL/talosctl" validate --mode cloud --config "$TL/config.yaml" \
+		> "$TL/validate.out" 2> "$TL/validate.err" < /dev/null || rc=$?
+	case "$rc" in
+	0) ;;
+	1) die "the machine configuration is not valid for Talos $image_version: $(cat "$TL/validate.err" "$TL/validate.out" | tl_filter "$image_version"). Run talosctl validate --mode cloud --config FILE to see all of it" ;;
+	124) die "talosctl did not end within a minute, so the machine configuration was not checked" ;;
+	*) die "talosctl cannot check the machine configuration here (exit status $rc)" ;;
+	esac
+	# (a warning can repeat a value of the file)
+	! grep -q . "$TL/validate.err" || warned=", with warnings (talosctl validate --mode cloud --config FILE shows them)"
+	rm -f "$TL/validate.out" "$TL/validate.err"
+	size=$((($(wc -c < "$TL/config.yaml") + 500) / 1000)); [ "$size" -gt 0 ] || size=1
+	log "machine configuration: $size KB, valid for Talos $image_version$warned"
+}
+
+# tl_filter VERSION: what talosctl says, on standard input, as one
+# sentence that holds no value of the file: only words that were known
+# before, the numbers of lines, and names that look like a key or a kind
+# of document
+tl_filter() {
+	LC_ALL=C awk -v version="$1" '
+		BEGIN {
+			known["issuing CA key is required for controlplane nodes (.machine.ca.key)"]
+			known["issuing CA is required (.machine.ca)"]
+			known["machine instructions are required"]
+			known["cluster instructions are required"]
+			known["static hostname is already set in v1alpha1 config"]
+			known["\047auto\047 and \047hostname\047 cannot be set at the same time"]
+			known[".persist should be enabled"]
+			known["UnattendedInstallConfig config is incompatible with v1alpha1 config (.machine.install)"]
+			known["cluster name and endpoint are required when Kubernetes is configured"]
+		}
+		function add(text) { if (!(text in said)) {said[text]; out = out (out == "" ? "" : "; ") text} }
+		function withheld() { add("(text withheld: it may hold a secret)") }
+		function kind_of(s) { return s == "v1alpha1" || (length(s) <= 40 && s ~ /^[A-Z][A-Za-z]*[0-9]?[0-9]?[A-Za-z]+$/) ? s : "(a name withheld)" }
+		function key_of(s) { return length(s) <= 30 && s ~ /^[a-z][A-Za-z]+$/ ? s : "(a name withheld)" }
+		# the number after the first BEFORE in s, "" where none stands there
+		function number(s, before,   i) {
+			i = index(s, before); if (!i) return ""
+			s = substr(s, i + length(before))
+			return match(s, /^[0-9]+/) && RLENGTH <= 7 ? substr(s, 1, RLENGTH) : ""
+		}
+		function line(n) { return n == "" ? "" : "line " n ": " }
+		# the kind in APIVERSION/KIND/NAME
+		function kind_in(s) { s = substr(s, index(s, "/") + 1); return kind_of(substr(s, 1, index(s, "/") - 1)) }
+		# the way to the key that was read last, when nothing lies below it
+		function leaf(   i, way) {
+			if (!depth) return
+			if (++paths > 10) return
+			for (i = 1; i <= depth; i++) way = way (i == 1 ? "" : ".") way_to[i]
+			keys = keys (keys == "" ? "" : ", ") way
+		}
+		mode == "keys" {
+			match($0, /^ */); at = RLENGTH; rest = substr($0, at + 1)
+			if (rest == "" || (below >= 0 && at > below)) next
+			below = -1
+			while (substr(rest, 1, 2) == "- ") {dash = at; at += 2; rest = substr(rest, 3); match(rest, /^ */); at += RLENGTH; rest = substr(rest, RLENGTH + 1); below = dash}
+			if (!match(rest, /:( |$)/)) next
+			below = -1
+			name = substr(rest, 1, RSTART - 1); value = substr(rest, RSTART + 1)
+			if (depth && at <= column[depth]) leaf()
+			while (depth && at <= column[depth]) depth--
+			way_to[++depth] = key_of(name); column[depth] = at
+			# (what stands deeper than a key that has a value is that value)
+			if (value !~ /^ *$/) below = at
+			next
+		}
+		mode == "list" {
+			if (substr($0, 1, 3) != "\t* ") next
+			item = substr($0, 4)
+			if (item ~ /: [0-9]+ errors? occurred:$/) next
+			hit = 0
+			for (k in known) if (index(item, k)) {add(k); hit = 1}
+			if (!hit) withheld()
+			next
+		}
+		/^WARNING: / || /^$/ || done {next}
+		/^[0-9]+ errors? occurred:$/ {mode = "list"; next}
+		/^error decoding document / && match($0, / \(line [0-9]+\): /) {
+			# (number() has a match() of its own: it comes last)
+			document = substr($0, 25, RSTART - 25); what = substr($0, RSTART + RLENGTH); n = number(substr($0, RSTART), "(line "); done = 1
+			if (what == "unknown keys found during decoding:") {mode = "keys"; head = kind_in(document) ", " line(n) "unknown keys: "; below = -1}
+			else if (what ~ /^".*" ".*": not registered$/) add(line(n) "a kind of document that Talos " version " does not know: " kind_of(substr(what, 2, index(substr(what, 2), "\"") - 1)))
+			else if (what == "missing apiVersion") add(line(n) what)
+			else if (index(what, "go-yaml load error ")) add(line(number(what, " at L")) "this is no YAML")
+			else if (index(what, "yaml: construct errors: ")) add(line(number(what, "yaml: construct errors: line ")) "a value of another form than Talos wants")
+			else withheld()
+			next
+		}
+		/^expected a YAML document at line [0-9]+$/ {add(line(number($0, "at line ")) "expected a YAML document"); done = 1; next}
+		/^config not found$/ {add($0); done = 1; next}
+		/^decode error: yaml: / {add(line(number($0, "decode error: yaml: line ")) "this is no YAML"); done = 1; next}
+		/^decode error: go-yaml load error / {add(line(number($0, " at L")) "this is no YAML"); done = 1; next}
+		/^duplicate document .* is not allowed \(line [0-9]+\)$/ {
+			match($0, /\(line [0-9]+\)$/)
+			add(line(number(substr($0, RSTART), "(line ")) "a second document " kind_in(substr($0, 20))); done = 1; next
+		}
+		{withheld(); done = 1}
+		END {
+			if (mode == "keys") {leaf(); add(head (keys == "" ? "(a name withheld)" : keys) (paths > 10 ? " and " paths - 10 " more" : ""))}
+			if (out == "") withheld()
+			print out
+		}'
+}
+
+# tl_prepare: everything that can fail without the disk, before the disk
+# is touched: the partition table as the disk gets it, with STATE in it,
+# and STATE itself with the configuration
+tl_prepare() {
+	local size names n first
+	size="$(disk_bytes "$boot_disk")"
+	# (zstd is cut off after the first MiB)
+	{ zstd -dc "$TL/image" 2>/dev/null || true; } | dd of="$TL/table" bs=1M count=1 iflag=fullblock status=none
+	[ "$(wc -c < "$TL/table")" -eq 1048576 ] || die "Talos's image cannot be read"
+	truncate -s "$size" "$TL/table"
+	# GUIDs of its own for the disk and its partitions: the image has the
+	# same on every machine, and Talos looks for its disk by them
+	sgdisk -e "$TL/table" >/dev/null 2>&1 && sgdisk -n 0:0:+100M -t 0:8300 -c 0:STATE "$TL/table" >/dev/null 2>&1 && sgdisk -G "$TL/table" >/dev/null 2>&1 \
+		|| die "the partition table of Talos's image takes no partition STATE on $boot_disk"
+	[ -z "$tl_guid" ] || sgdisk "--disk-guid=$tl_guid" "$TL/table" >/dev/null 2>&1 || die "the partition table of $boot_disk does not take the GUID $tl_guid"
+	names="$(sgdisk -p "$TL/table" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $2, $7}')"
+	for n in EFI META STATE; do
+		[ "$(awk -v n="$n" '$2 == n' <<< "$names" | wc -l)" -eq 1 ] || die "Talos's image is not as this installer knows it: it has no partition $n, or two"
+	done
+	first="$(sort -n <<< "$names" | awk 'NR == 1 {print $1}')"
+	[ "$first" -ge 2048 ] || die "Talos's image is not as this installer knows it: its first partition begins at sector $first, inside the first MiB"
+	tl_state_at=$(($(awk '$2 == "STATE" {print $1}' <<< "$names") * 512))
+	truncate -s 100M "$TL/state.img"
+	mkfs.xfs --unsupported -q -f -L STATE "$TL/state.img" >/dev/null 2>&1 || die "mkfs.xfs cannot make STATE's file system"
+	mkdir -p "$TL/state"
+	mount -t xfs -o loop "$TL/state.img" "$TL/state" || die "STATE's file system cannot be mounted"
+	cat "$TL/config.yaml" > "$TL/state/config.yaml"
+	umount "$TL/state" || die "STATE's file system cannot be unmounted"
+}
+
+# tl_write: the disk. Its old system loses what starts it first, the
+# partition table that starts the new one comes last, and in between
+# neither firmware finds anything to start: the first table is not there,
+# and the second, which UEFI would take for it, is written only when the
+# configuration has been read back
+tl_write() {
+	local disk="$boot_disk" size last x part
+	size="$(disk_bytes "$disk")"; last=$((size - 1048576))
+	release_disks
+	check_expected
+	tl_armed=1
+	writing_begins
+	stop_arrays
+	for x in "$disk" "${erase[@]}"; do tl_wipe "$x"; done
+	zstd -dc "$TL/image" | { dd of=/dev/null bs=1M count=1 iflag=fullblock status=none; dd of="$disk" bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none; } \
+		|| die "Talos's image cannot be written to $disk"
+	rm -f "$TL/image"
+	dd if="$TL/state.img" of="$disk" bs=1M seek="$tl_state_at" oflag=seek_bytes conv=notrunc,fsync status=none || die "STATE cannot be written to $disk"
+	# (from the disk itself, past the kernel's memory of it)
+	blockdev --flushbufs "$disk"
+	dd if="$disk" bs=1M count=100 skip="$tl_state_at" iflag=direct,skip_bytes,fullblock status=none | cmp -s - "$TL/state.img" \
+		|| die "the machine configuration does not read back the same from $disk"
+	log "the image and the machine configuration are written, and the configuration reads back the same; the partition table comes last"
+	dd if="$TL/table" of="$disk" bs=1M count=1 skip="$last" seek="$last" iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none || die "the second partition table cannot be written to $disk"
+	dd if="$TL/table" of="$disk" bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none || die "the partition table cannot be written to $disk"
+	tl_reread "$disk"
+	part="$(tl_fact_parts "$disk" STATE)"
+	[ -n "$part" ] || die "the partition STATE of $disk did not appear"
+	mount -t xfs -o ro,norecovery,nodev,nosuid,noexec "$part" "$TL/state" || die "STATE cannot be read from $part"
+	cmp -s "$TL/config.yaml" "$TL/state/config.yaml" || die "the machine configuration does not read back the same from $part"
+	umount "$TL/state" || die "$part cannot be unmounted"
+	# (not grep -q: it leaves at the first match, and an sgdisk that still
+	# writes would then count as one that failed)
+	sgdisk -v "$disk" 2>/dev/null | grep 'No problems found' >/dev/null || die "the partition table of $disk has problems (sgdisk -v $disk)"
+	sync
+	tl_armed=0
+}
+# tl_wipe DISK: its partitions one after the other, each on the disk
+# before the next: in every table of Talos, what starts it stands before
+# its configuration. The signatures are not enough: UEFI starts from a
+# FAT that has lost them, and an older Talos whose EFI was still good and
+# whose STATE was not would be open to everybody
+tl_wipe() {
+	local p
+	for p in $(tl_fact_parts "$1"); do
+		wipefs -af "$p" >/dev/null 2>&1 || true
+		# (one that is smaller has no room for all of it)
+		dd if=/dev/zero of="$p" bs=1M count=1 conv=notrunc,fsync status=none 2>/dev/null || true
+		sync
+	done
+	sgdisk --zap-all "$1" >/dev/null 2>&1 || true
+	wipefs -af "$1" >/dev/null || die "$1 cannot be erased"
+	dd if=/dev/zero of="$1" bs=1M count=1 conv=notrunc,fsync status=none || die "$1 cannot be erased"
+	sync
+	tl_reread "$1"
+}
+# tl_reread DISK: the kernel reads the table anew. (partprobe would call
+# the image's first blocks a fault)
+tl_reread() {
+	local i
+	blockdev --flushbufs "$1" 2>/dev/null || true
+	for i in 1 2 3 4 5; do
+		udevadm settle || true
+		if blockdev --rereadpt "$1" 2>/dev/null; then udevadm settle || true; return 0; fi
+		sleep 1
+	done
+	partx -u "$1" 2>/dev/null || true
+	udevadm settle || true
+}
+
+# tl_record: what the caller reads. A new Talos can be asked for nothing
+# of it, and has no host key
+tl_record() {
+	(umask 022; mkdir -p "$record")
+	rm -f "$record/install" "$record/keep-data.json" "$record"/ssh_host_*_key.pub
+	{
+		printf 'os=%s\nimage_version=%s\ninstalled=%s\nprofile=%s\nlayout=%s\ndisks=%s\nboot_disk=%s\nhostname=%s\n' \
+			"$os" "$image_version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$profile_name" "$layout_name" "$boot_disk" "$boot_disk" "$hostname"
+		printf 'talos_platform=%s\ntalos_schematic=%s\n' "$(s .talos.platform)" "$tl_schematic"
+		[ "$tl_added" = 0 ] || printf 'interfaces=uplink=%s\nuplink=uplink\n' "$(tr 'A-F' 'a-f' <<< "$mac")"
+	} > "$record/install"
+	chmod 644 "$record/install"
+	log "record: $record"
+}
+
 # --- the specification -------------------------------------------------
 
 if [ -n "$spec_file" ]; then
-	spec="$(cat "$spec_file")" || die "cannot read $spec_file"
-	jq -e . >/dev/null <<< "$spec" || die "$spec_file is not valid JSON"
+	# (Talos's holds the machine configuration: no variable gets that)
+	tl_read "$spec_file"
+	if [ -z "$tl_spec_file" ]; then
+		spec="$(cat "$spec_file")" || die "cannot read $spec_file"
+		jq -e . >/dev/null <<< "$spec" || die "$spec_file is not valid JSON"
+	fi
 else
 	[ -n "$storage" ] || { echo "install.sh: --storage URL is required" >&2; exit 2; }
 	[ -n "$hostname" ] || { echo "install.sh: --hostname NAME is required" >&2; exit 2; }
@@ -247,6 +1106,7 @@ s() { jq -r "$1 // empty" <<< "$spec"; }           # a string, empty when absent
 sb() { jq -r "$1 // false" <<< "$spec"; }           # a boolean
 os="$(s .os)"; hostname="$(s .hostname)"; timezone="$(s .timezone)"; storage="$(s .storage)"
 [ -n "$os" ] && [ -n "$hostname" ] && [ -n "$storage" ] || die "the specification needs os, hostname and storage"
+tl_check_spec
 [ -n "$timezone" ] || timezone=UTC
 storage="${storage%/}"
 mitigations="$(sb .kernel.mitigations)"; ipv6="$(sb .kernel.ipv6)"; kernel_extra="$(s .kernel.extra)"
@@ -280,7 +1140,7 @@ fi
 # run plans it and puts that system on the disks
 fb=0
 if [ "$keep" = 0 ] && jq -e '[.layout.parts[] | select(.type == "zfs")] | length > 0' >/dev/null <<< "$spec"; then fb=1; fi
-jq -e '.users | length > 0' >/dev/null <<< "$spec" || die "the specification names no users"
+[ "$tl" = 1 ] || jq -e '.users | length > 0' >/dev/null <<< "$spec" || die "the specification names no users"
 profile_name="$(s .profile.name)"
 # the private networks, in order; a specification from before several
 # networks has the one, private
@@ -2584,8 +3444,9 @@ disk_fact_maps() {
 # mdadm would give it, the name in the superblock, the members. The name
 # is whatever wrote the disk put there, also a |, a "UUID=" or a new line:
 # it must not hide an array, or a member. Hence a UUID by its form, the
-# members from the line that begins with them, and an array that has
-# members but no UUID to be read goes by its members
+# members from the line that begins with them (or with the number of
+# spares, of which a journal is one), and an array that has members but no
+# UUID to be read goes by its members
 disk_fact_arrays() {
 	command -v mdadm >/dev/null || return 0
 	{ mdadm --examine --scan --verbose 2>/dev/null || true; } | awk '
@@ -2596,7 +3457,8 @@ disk_fact_arrays() {
 			uuid = dev = name = members = ""
 		}
 		$1 == "ARRAY" {out(); if ($2 ~ /^\//) dev = word($2)}
-		$1 ~ /^devices=/ {members = word(substr($1, 9)); gsub(/,/, " ", members); next}
+		{m = $1 ~ /^spares=[0-9]+$/ ? $2 : $1}
+		m ~ /^devices=/ {members = word(substr(m, 9)); gsub(/,/, " ", members); next}
 		{for (i = 1; i <= NF; i++) {
 			if (uuid == "" && $i ~ /^UUID=[0-9a-f]+:[0-9a-f:]+$/) uuid = substr($i, 6)
 			# (in quotes: one with blanks, which the device has without)
@@ -3165,7 +4027,7 @@ check_expected
 return 0
 }
 has_bios=0; has_efi=0; root_dev=""
-if [ "$keep" = 0 ]; then plan_layout; fi
+if [ "$tl" = 1 ]; then tl_disks; elif [ "$keep" = 0 ]; then plan_layout; fi
 
 # --- the uplink of this machine, and its interfaces ------------------------
 
@@ -3254,6 +4116,8 @@ if [ -z "$uplink" ]; then
 	IF_MAC=("$mac" "${IF_MAC[@]}"); IF_KIND=(ext "${IF_KIND[@]}"); IF_OLD=("?" "${IF_OLD[@]}"); IF_NAME=("$uplink" "${IF_NAME[@]}")
 fi
 
+[ "$tl" = 0 ] || tl_network
+
 # --- the plan, printed ---------------------------------------------------
 
 log "machine: $arch, $([ "$efi" = 1 ] && echo UEFI || echo BIOS) firmware, $(nproc) CPUs, $(awk '/^MemTotal/ {printf "%d", $2 / 1024}' /proc/meminfo) MB RAM"
@@ -3295,6 +4159,9 @@ if [ -n "$Z_POOL" ]; then
 fi
 return 0
 }
+if [ "$tl" = 1 ]; then
+tl_plan
+else
 if [ "$keep" = 0 ]; then print_layout; fi
 log "network: $(net_plan); hostname $hostname; time zone $timezone"
 ifs=""
@@ -3319,6 +4186,7 @@ fi
 if [ "$dry" = 1 ] && [ "$keep" = 0 ]; then
 	log "dry run: stopping here, no disk was touched"
 	exit 0
+fi
 fi
 
 # --- the image: the manifest first, so that a missing image costs no disk ---
@@ -3352,7 +4220,7 @@ fetchable() {
 
 fetch_manifest() {
 log "fetching the manifest"
-manifest="$(curl -fsSL --connect-timeout 30 --max-time 120 "$image_url/manifest.json")" || die "cannot fetch $image_url/manifest.json; the storage must serve the image (see images/base/README.md)"
+manifest="$(curl -fsSL --connect-timeout 30 --max-time 120 "$image_url/manifest.json")" || die "cannot fetch $image_url/manifest.json; the storage must $([ "$tl" = 1 ] && echo "have the manifest of this Talos (see images/talos/README.md)" || echo "serve the image (see images/base/README.md)")"
 family="$(printf '%s' "$manifest" | jq -r '.family // "image"')"
 image_version="$(printf '%s' "$manifest" | jq -r '.version // empty')"
 image_kernel="$(printf '%s' "$manifest" | jq -r '.kernel // empty')"
@@ -3362,6 +4230,11 @@ unpacked_mb="$(printf '%s' "$manifest" | jq -r '.unpacked_mb // empty')"
 # arm64)
 unsupported="$(printf '%s' "$manifest" | jq -r '.unsupported // empty')"
 [ -z "$unsupported" ] || die "$os on $arch: $unsupported"
+if [ "$tl" = 1 ]; then
+	[ "$family" = talos ] || die "$os is Talos, and its manifest is of the family $family"
+	tl_manifest
+	return 0
+fi
 case "$family" in
 image)
 	want_sum="$(printf '%s' "$manifest" | jq -r '.files["rootfs.tar.zst"].sha256 // empty')"
@@ -3407,7 +4280,8 @@ freebsd)
 		fb_manifest
 	fi
 	;;
-*) die "the manifest's family $family is not one this installer knows (image, nixos, arch, freebsd)" ;;
+talos) die "the manifest of $os is of the family talos, and $os is not Talos" ;;
+*) die "the manifest's family $family is not one this installer knows (image, nixos, arch, freebsd, talos)" ;;
 esac
 [ "$fb" = 0 ] || [ "$family" = freebsd ] || die "layout $layout_name is a ZFS layout, which only FreeBSD takes; $os is of the family $family"
 # the userdata must be of the kind the system takes
@@ -3417,7 +4291,7 @@ bad_ud="$(jq -r --arg t "$want_ud" '[.userdata[] | select((.type // "bash") != $
 return 0
 }
 fetch_manifest
-[ "$keep" = 1 ] || [ "$fb" = 1 ] || check_root
+[ "$keep" = 1 ] || [ "$fb" = 1 ] || [ "$tl" = 1 ] || check_root
 if [ "$keep" = 1 ]; then
 	# keep-data: the old system found, read-only, and what becomes of every
 	# volume: the plan. The image's size is part of it, hence the manifest
@@ -3460,15 +4334,10 @@ kill_chrooted() {
 	return 0
 }
 
-# The whole-disk steps: every disk released, wiped and partitioned, the
-# layout's arrays, volume groups and file systems made. Never with
-# --keep-data, which calls kd_write instead.
-wipe_disks() {
+# release_disks: nothing uses the chosen disks any more: swap, mounts,
+# volume groups and mappings. No byte on a disk changes
+release_disks() {
 [ "$keep" = 0 ] || die "keep-data: the disks are never wiped"
-# (what a keep-data installation that failed here still held in memory
-# of an old system is of no use once the disks are wiped)
-rm -rf /run/ump-keep-data
-log "releasing the disks"
 kill_chrooted
 # (only what lies on the chosen disks: swap or a volume of a disk that is
 # left alone, which somebody turned on, mounted or started here, stays as
@@ -3500,16 +4369,15 @@ for _ in 1 2 3 4 5; do
 	done < <(disk_fact_maps)
 	[ -n "$removed" ] || break
 done
+return 0
+}
 
-# (the disks are as they were when the plan was made, right before the
-# first write once more)
-check_expected
-writing_begins
-log "wiping the disks"
-# the arrays first, while they run: what one holds (a volume group) would
-# be there again when the new one is made at the same place. Then they
-# are stopped, the upper of two before the lower, and their members wiped
-# with everything else.
+# stop_arrays: the arrays on the chosen disks, wiped while they run: what
+# one holds (a volume group) would be there again when the new one is made
+# at the same place. Then they are stopped, the upper of two before the
+# lower, and their members wiped with everything else.
+stop_arrays() {
+[ "$keep" = 0 ] || die "keep-data: the disks are never wiped"
 for _ in 1 2 3 4; do
 	running=""
 	for a in $(disk_fact_running); do
@@ -3519,6 +4387,26 @@ for _ in 1 2 3 4; do
 	done
 	[ -n "$running" ] || break
 done
+return 0
+}
+
+# The whole-disk steps: every disk released, wiped and partitioned, the
+# layout's arrays, volume groups and file systems made. Never with
+# --keep-data, which calls kd_write instead, nor for Talos (tl_write).
+wipe_disks() {
+[ "$keep" = 0 ] || die "keep-data: the disks are never wiped"
+# (what a keep-data installation that failed here still held in memory
+# of an old system is of no use once the disks are wiped)
+rm -rf /run/ump-keep-data
+log "releasing the disks"
+release_disks
+
+# (the disks are as they were when the plan was made, right before the
+# first write once more)
+check_expected
+writing_begins
+log "wiping the disks"
+stop_arrays
 for x in "${disks[@]}" "${erase[@]}"; do
 	for p in $(lsblk -nr -o PATH "$x" | tail -n +2); do wipefs -af "$p" >/dev/null 2>&1 || true; done
 	sgdisk --zap-all "$x" >/dev/null 2>&1 || true
@@ -3694,6 +4582,12 @@ if [ ${#VG_PVS[@]} -gt 0 ]; then
 fi
 return 0
 }
+# Talos: a disk image, which needs none of this and has no root file system
+# to go on with
+if [ "$tl" = 1 ]; then
+	tl_run
+	exit 0
+fi
 if [ "$keep" = 1 ]; then
 	kd_write
 else

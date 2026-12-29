@@ -1,0 +1,9 @@
+case: unknown-key-document
+wrong in the file: HostnameConfig: hostnam
+command: talosctl validate --mode cloud --config unknown-key-document.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/HostnameConfig/ (line 281): unknown keys found during decoding:
+hostnam: PLANTED-HOST-1
+

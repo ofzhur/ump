@@ -1,0 +1,4 @@
+# the specification of the seam, as it is written there: a server of Hetzner
+# Robot, whose disks are both new
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk nvme1n1 512110190592 model=EXAMPLE-1

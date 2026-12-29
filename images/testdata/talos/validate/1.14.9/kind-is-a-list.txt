@@ -1,0 +1,7 @@
+case: kind-is-a-list
+wrong in the file: kind is a list
+command: talosctl validate --mode cloud --config kind-is-a-list.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/v1alpha1/ (line 285): kind decode: yaml: construct errors: line 286: cannot construct !!seq into string

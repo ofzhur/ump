@@ -1,0 +1,7 @@
+case: yaml-tag
+wrong in the file: an unknown tag
+command: talosctl validate --mode cloud --config yaml-tag.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+yaml-tag.yaml is valid for cloud mode
+--- stderr

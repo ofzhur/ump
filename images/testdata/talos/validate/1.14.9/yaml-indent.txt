@@ -1,0 +1,7 @@
+case: yaml-indent
+wrong in the file: a line too far to the right
+command: talosctl validate --mode cloud --config yaml-indent.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in scanner at L7.C11: mapping values are not allowed in this context

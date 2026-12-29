@@ -1,0 +1,4 @@
+# the layout's target does not fit the one disk there is: it is not erased
+# for want of another
+disk nvme0n1 512110190592 model=EXAMPLE-1
+change='.disks = [] | .layout.parts[0].target = ["^/dev/sd"]'

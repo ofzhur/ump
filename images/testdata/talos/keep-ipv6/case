@@ -1,0 +1,5 @@
+# an IPv6 address, written in another way
+disk nvme0n1 512110190592 model=EXAMPLE-1
+addresses='eth0 inet 192.0.2.10/26
+eth0 inet6 2001:db8:1::2/64'
+talos='.network = "keep" | .host_route = false | .address = "2001:DB8:1:0:0::0002"'

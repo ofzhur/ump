@@ -1,0 +1,7 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: the volume vg0/vm cannot be looked into without a write to its disk, so nobody can say whether it holds a Talos: erase its disks, or take them out of the server; nothing was changed
+    lvchange --devices /dev/sda,/dev/sdb -an vg1/vm
+install.sh: nothing was written to the disks
+(exit status 2)

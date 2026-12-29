@@ -1,0 +1,3 @@
+# the image leaves no room for STATE: nothing is written
+disk nvme0n1 512110190592 model=EXAMPLE-1
+: > "$M/no-room"

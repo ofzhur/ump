@@ -1,0 +1,3 @@
+# the image has other partitions than this installer knows
+disk nvme0n1 512110190592 model=EXAMPLE-1
+names='EFI:2048 BIOS:206848 BOOT:208896'

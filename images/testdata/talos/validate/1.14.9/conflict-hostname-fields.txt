@@ -1,0 +1,10 @@
+case: conflict-hostname-fields
+wrong in the file: HostnameConfig with auto and hostname
+command: talosctl validate --mode cloud --config conflict-hostname-fields.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* HostnameConfig: 'auto' and 'hostname' cannot be set at the same time
+
+

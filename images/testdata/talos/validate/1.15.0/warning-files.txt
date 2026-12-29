@@ -1,0 +1,8 @@
+case: warning-files
+wrong in the file: machine.files, deprecated
+command: talosctl validate --mode cloud --config warning-files.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+warning-files.yaml is valid for cloud mode
+--- stderr
+WARNING: .machine.files is deprecated; use dedicated configuration documents instead

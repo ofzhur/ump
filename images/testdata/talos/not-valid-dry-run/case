@@ -1,0 +1,6 @@
+# the same in a dry run
+disk nvme0n1 512110190592 model=EXAMPLE-1
+args=--dry-run; validate=1; warns='1 error occurred:
+	* static hostname is already set in v1alpha1 config
+
+'

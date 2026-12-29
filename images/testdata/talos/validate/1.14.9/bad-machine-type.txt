@@ -1,0 +1,15 @@
+case: bad-machine-type
+wrong in the file: machine.type
+command: talosctl validate --mode cloud --config bad-machine-type.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+2 errors occurred:
+	* v1alpha1.Config: 2 errors occurred:
+	* etcd config is only allowed on control plane machines
+	* unknown machine type "PLANTED-TYPE-1"
+
+
+	* the following document kinds are only allowed on control plane machines: [KubeAPIServerConfig KubeAdmissionControlConfig KubeAggregatorCAConfig KubeAuditPolicyConfig KubeAuthenticationConfig KubeAuthorizerConfig KubeControllerManagerConfig KubeCoreDNSConfig KubeEtcdEncryptionConfig KubeFlannelCNIConfig KubeProxyConfig KubeSchedulerConfig KubeServiceAccountConfig]
+
+

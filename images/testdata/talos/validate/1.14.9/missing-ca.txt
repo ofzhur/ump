@@ -1,0 +1,14 @@
+case: missing-ca
+wrong in the file: no machine.ca
+command: talosctl validate --mode cloud --config missing-ca.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* v1alpha1.Config: 2 errors occurred:
+	* issuing CA or some accepted CAs are required (.machine.ca, machine.acceptedCAs)
+	* issuing CA is required (.machine.ca)
+
+
+
+

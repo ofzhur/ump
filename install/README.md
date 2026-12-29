@@ -15,7 +15,9 @@ root and the keys of a file). With `--keep-data` it erases no disk: it
 replaces the old system and leaves its data, see [Keeping the
 data](#keeping-the-data). FreeBSD it does not install itself: it plans
 it, and puts the rescue system on the disks that does, see
-[FreeBSD](#freebsd).
+[FreeBSD](#freebsd). Talos comes as a disk image of its own, which goes
+to one disk, with the machine configuration beside it, see
+[Talos](#talos).
 
 [`survey.sh`](survey.sh) is no installer: it looks at the disks of a
 server for `ump server disks` and the Go library (`pkg/disks`), and
@@ -94,7 +96,8 @@ nothing is uploaded when it changes.
    with the userdata as NixOS modules, and runs `nixos-install` from the
    manifest's channel instead (see [NixOS](../docs/oses.md#how-the-installation-runs));
    for `freebsd` the installer builds no layout and unpacks nothing: the
-   steps from 5 on are another system's ([FreeBSD](#freebsd)).
+   steps from 5 on are another system's ([FreeBSD](#freebsd)). For
+   `talos` only the first three steps are like these ([Talos](#talos)).
 7. **Configures the machine:** hostname, `/etc/fstab` by UUID (swap
    included), a netplan file with every wired interface matched by MAC
    and, unless the profile says `network: {rename: false}`, renamed
@@ -196,7 +199,7 @@ key and yours. By hand, from the rescue system:
 ```
 
 The exit status says what became of the disks, in the same way for a
-layout, with `--keep-data` and for FreeBSD:
+layout, with `--keep-data`, for FreeBSD and for Talos:
 
 | Status | What it means |
 |---|---|
@@ -255,7 +258,7 @@ storage and says what that installer can do, for a program that has to
 know before it runs it:
 
 ```json
-{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan"]}
+{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan", "talos"]}
 ```
 
 | Feature | What it means |
@@ -264,6 +267,7 @@ know before it runs it:
 | `writing-begins` | the line `==> writing begins` comes right before the first write, and the exit status is 2 before it and 1 after it, whatever failed |
 | `checked` | it knows `--checked` with `expect`, `erase` and `table_guids` ([checked disks](#checked-disks)) |
 | `keep-plan` | it knows `--keep-data` with `--plan` and `--confirm`, and its plans are of version 1 ([keeping the data](#keeping-the-data)) |
+| `talos` | it installs Talos, and knows the part `talos` of the specification as it is described [below](#the-part-talos) |
 
 The header of `install.sh` names the same words (`# Features:`). A
 storage without the file has an older installer, which promises none of
@@ -696,6 +700,113 @@ from the boot config, its installer, and the new system; `SECOND=1` a
 second attempt after a rescue system that nobody reached, whose boot
 log the next run must show, `SPARE=10` a disk the specification leaves
 out, which must be as it was at the end.
+
+## Talos
+
+Talos has no installer that runs in a rescue system, no users, no SSH and
+no package manager. It comes as a disk image, and one file configures it,
+the machine configuration. That file holds the keys of a cluster. A Talos
+that starts without it waits on port 50000 for anybody who sends one. So
+the installer puts the file on the disk before the disk can start: into a
+partition named `STATE`, where Talos looks for it at its first start.
+
+1. **Takes the specification apart.** The machine configuration goes
+   from the file into a file in memory and never into a variable, an
+   argument or a message. Everything it makes for Talos is below
+   `/run/ump-talos`, a file system in memory for root alone. Every end
+   of the run removes that directory and the specification's file, also a
+   refusal and a dry run.
+2. **Chooses one disk**: the one of `disks`; without it the only disk
+   there is. With several disks and none named it refuses, unless
+   `erase_others` is `true`: then Talos goes to the first, and every
+   other disk is erased. All other disks stay as they are.
+3. **Looks at the machine**: a processor of the level x86-64-v2, or an
+   arm64 machine with UEFI; no Secure Boot; a disk of 10 GB or more with
+   sectors of 512 bytes; enough memory for the larger of the two files
+   and 512 MB.
+4. **Looks for an older Talos** on the disks that stay. Talos finds its
+   partitions by their names (`META`, `STATE`, `EPHEMERAL`) on every
+   device it sees, also in a logical volume that is a virtual machine's
+   disk. Beside such a disk the new Talos would take the old
+   configuration, or write to the old disk. So the installer refuses, and
+   names the device. For this look it starts arrays and logical volumes,
+   without a write to a disk, and stops them again. One that cannot be
+   started without a write is a refusal too, because nobody can say what
+   it holds: a RAID volume, a mirror, a volume with snapshots, a thin one
+   whose pool lies on such a volume or behind a cache, an array with a
+   journal or a partial parity log. User volumes of Talos (`u-…`) stay,
+   and the plan names them.
+
+   A disk that got a new partition table or a file system may still hold
+   an old one, which Linux does not use any more: a GPT without the MBR
+   in front of it, or its second copy at the end of the disk. Talos uses
+   it all the same, and would write to what lies there now. So the
+   installer looks for these too, and refuses where one names a partition
+   of Talos (there also `u-…`, `r-…` and `s-…`). Its message has the
+   command that takes that table away and nothing else.
+5. **Adds the network** to the configuration where the specification
+   says so: the uplink, matched by its MAC address, with the address that
+   the rescue system has or that `network.uplink` gives.
+6. **Fetches `talosctl`** of the version that is installed, checks its
+   sum, and lets it judge the configuration (`talosctl validate`). What
+   `talosctl` says may repeat a value of the file, so the installer passes
+   on only the names of keys, the numbers of lines and sentences it
+   knows. `--dry-run` stops here.
+7. **Fetches the image**, checks its sum, and makes the partition table
+   and the file system of `STATE` in memory. Up to here nothing was
+   written.
+8. **Writes**, after `==> writing begins`: first it takes the old system
+   away, the partition that starts it before all others. Then it writes the
+   image without its first MiB, then `STATE`, reads `STATE` back from the
+   disk and compares it. The two copies of the partition table come last.
+   Until then no firmware finds anything to start.
+
+If a step after `==> writing begins` fails, or a signal ends the run, the
+installer clears the first and the last MiB of the disk. The disk starts
+nothing then, and the exit status is 1.
+
+The new system has no `/etc/ump`. What was installed stands in the
+record alone (`--record DIR`, the file `install`), with two lines more
+than for other systems: `talos_platform` and `talos_schematic`.
+
+### The part `talos`
+
+```json
+"talos": {
+  "platform": "metal", "machine_config": "bWFjaGluZToK", "network": "add",
+  "address": "", "host_route": true, "erase_others": false, "volume_labels": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `platform` | the image of the manifest: `metal`, or `hcloud` for Hetzner Cloud, where Talos gets its network from the metadata service |
+| `machine_config` | the machine configuration in base64, on one line, at most 1 MiB of it |
+| `network` | `add`: the installer adds the uplink to the configuration. `keep`: the configuration has the network, or the platform does (`hcloud`) |
+| `address` | with `keep`: the address the configuration sets up. The installer refuses when this server does not have it. Empty: nobody looks |
+| `host_route` | with `add`: the IPv4 address gets the prefix `/32`, and the gateway a route of its own, as Hetzner Robot's network needs it |
+| `erase_others` | every other disk is erased too. Not with `--checked`, where `erase` names them |
+| `volume_labels` | more names of partitions that must not be on a disk that stays, because the configuration has volumes with these names |
+
+An unknown field is a refusal. The layout is one part, `{"type": "image",
+"target": ["first"], "size": "all"}`. `users`, `userdata`, `firewall` and
+the time zone are not looked at. The specification must be a file: with
+this part it cannot come through a pipe. `--keep-data` is refused, since
+leaving the other disks alone is how Talos keeps data.
+
+The storage has a manifest for each version and architecture, which
+[`images/talos/build.sh`](../images/talos/README.md) writes. The two files
+come from Talos's own servers.
+
+[`images/test-talos-plan.sh`](../images/test-talos-plan.sh) (`make
+talos-plan-test`, part of `make check`) runs the installer with stub
+commands on the machines of
+[`images/testdata/talos`](../images/testdata/talos): the choice of the
+disk, the refusals, the order of the writes, and what a failure or a
+signal at each step leaves. It looks for a secret of the test's
+configuration in everything the run prints and leaves.
+[`images/test-talos.sh`](../images/test-talos.sh) (`make talos-test`)
+installs the real Talos in QEMU and starts it.
 
 ## The uplink of the specification
 

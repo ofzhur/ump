@@ -1,0 +1,4 @@
+# the disk of a Talos in a partition
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata table=data
+dev sda1 part sda partn=1 partlabel=data table=EFI,META,STATE,EPHEMERAL

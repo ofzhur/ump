@@ -35,8 +35,10 @@
 #   profiles/ubuntu-26.04.yaml, ... , profiles/layouts.yaml, profiles/firewalls.yaml, profiles/networks.yaml, profiles/users.yaml, profiles/userdata.yaml
 #   profiles/index.json                    the published profiles and the named files (profiles/index.json
 #                                          of the repository; uploaded after the files it names)
-#   os/index.json                          the image names (for the profile wizard)
+#   os/index.json                          the image names (for the profile wizard; Talos's are left out,
+#                                          whose profiles take none of the wizard's layouts)
 #   os/<os>/<arch>/manifest.json, rootfs.tar.zst, ...
+#   os/talos-<minor>/<arch>/manifest.json  alone: it says where Talos's own files are, and their sums
 #   os/freebsd-<release>/<arch>/manifest.json, base.txz, kernel.txz, packages.tar, ...
 #   os/freebsd-<release>/<arch>/src.txz, packages-source.tar           their source: FreeBSD's own, and that of
 #                                          the packages whose licenses ask for it
@@ -220,12 +222,13 @@ publish_image() {
 }
 
 # publish_os_index writes os/index.json: the names of the images the
-# storage holds (the ump config os wizard offers them)
+# storage holds (the ump config os wizard offers them; not Talos, which is
+# a disk image and takes no layout)
 publish_os_index() {
 	local names f
-	names="$(list_dirs os | grep -v '^v$' | grep -v '\.json$' | sort || true)"
+	names="$(list_dirs os | grep -v '^v$' | grep -v '\.json$' | grep -v '^talos-' | sort || true)"
 	f="$(mktemp)"
-	printf '{"images": [%s]}\n' "$(printf '%s\n' $names | sed 's/.*/"&"/' | paste -sd, - | sed 's/,/, /g')" > "$f"
+	printf '{"images": [%s]}\n' "$(printf '%s\n' $names | sed '/^$/d; s/.*/"&"/' | paste -sd, - | sed 's/,/, /g')" > "$f"
 	put "$f" os/index.json
 	rm -f "$f"
 }
@@ -272,7 +275,7 @@ for w in "${what[@]}"; do
 		freebsd_rescue=1
 		;;
 	os)
-		for d in "$HERE"/base/out/*/*/ "$HERE"/nixos/out/*/*/ "$HERE"/arch/out/*/*/ "$HERE"/freebsd/out/os/*/*/; do
+		for d in "$HERE"/base/out/*/*/ "$HERE"/nixos/out/*/*/ "$HERE"/arch/out/*/*/ "$HERE"/freebsd/out/os/*/*/ "$HERE"/talos/out/*/*/; do
 			[ -f "$d/manifest.json" ] || continue
 			name="$(sed -n 's/.*"os": "\([^"]*\)".*/\1/p' "$d/manifest.json" | head -n 1)"
 			[ -n "$name" ] || { echo "upload.sh: no os name in $d/manifest.json" >&2; exit 2; }

@@ -1,0 +1,6 @@
+# a volume that does not start
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+groups='aaaa-0|vg0|/dev/sda1'
+volume vg0/good -wi------- linear sda1
+volume vg0/half -wi------- linear sda1 start=no

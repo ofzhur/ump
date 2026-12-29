@@ -1,0 +1,10 @@
+case: missing-parent
+wrong in the file: VLANConfig without parent
+command: talosctl validate --mode cloud --config missing-parent.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* VLANConfig/vlan4000: parent must be specified
+
+
