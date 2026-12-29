@@ -1,0 +1,11 @@
+case: warning-install
+wrong in the file: machine.install with extensions, deprecated
+command: talosctl validate --mode cloud --config warning-install.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+WARNING: .machine.install.extensions is deprecated, please see https://docs.siderolabs.com/talos/latest/platform-specific-installations/boot-assets
+1 error occurred:
+	* UnattendedInstallConfig config is incompatible with v1alpha1 config (.machine.install)
+
+

@@ -1,0 +1,7 @@
+case: missing-token
+wrong in the file: no machine.token
+command: talosctl validate --mode cloud --config missing-token.yaml   (talosctl 1.14.9)
+status: 0
+--- stdout
+missing-token.yaml is valid for cloud mode
+--- stderr

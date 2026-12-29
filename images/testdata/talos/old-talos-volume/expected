@@ -1,0 +1,9 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+    lvchange --devices /dev/sda3 -ay -K --config activation { read_only_volume_list = [ "pve/root" ] monitoring = 0 } pve/root pve/vm-100-disk-0
+    blockdev --setro /dev/pve/vm-100-disk-0
+install.sh: /dev/pve/vm-100-disk-0 holds the disk of a Talos machine (META, STATE, EPHEMERAL). Talos finds its partitions by these names anywhere, so the new system would use that disk or its configuration. Erase it, or take that disk out of the server; nothing was changed
+    lvchange --devices /dev/sda3 -an pve/root pve/vm-100-disk-0
+install.sh: nothing was written to the disks
+(exit status 2)

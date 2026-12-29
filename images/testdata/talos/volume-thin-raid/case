@@ -1,0 +1,8 @@
+# a thin volume of a pool that lies on RAID: that writes when it starts
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+groups='aaaa-0|vg0|/dev/sda1
+aaaa-0|vg0|/dev/sdb1'
+volume vg0/pool twi------- thin-pool sda1,sdb1 meta=raid1
+volume vg0/vm Vwi------- thin sda1,sdb1

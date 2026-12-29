@@ -1,0 +1,8 @@
+case: warning-runtime-spec
+wrong in the file: machine.baseRuntimeSpecOverrides, deprecated
+command: talosctl validate --mode cloud --config warning-runtime-spec.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+warning-runtime-spec.yaml is valid for cloud mode
+--- stderr
+WARNING: .machine.baseRuntimeSpecOverrides is deprecated; use a CRIBaseRuntimeSpecConfig document instead

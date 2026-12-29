@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: the RAID array on /dev/sda1, /dev/sdb1 and /dev/sdc1 cannot be looked into without a write to its disk, so nobody can say whether it holds a Talos: erase its disks, or take them out of the server; nothing was changed
+install.sh: nothing was written to the disks
+(exit status 2)

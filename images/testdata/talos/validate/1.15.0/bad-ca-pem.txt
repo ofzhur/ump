@@ -1,0 +1,7 @@
+case: bad-ca-pem
+wrong in the file: machine.ca.crt is base64 of PLANTED-CRT-1, no PEM
+command: talosctl validate --mode cloud --config bad-ca-pem.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+bad-ca-pem.yaml is valid for cloud mode
+--- stderr

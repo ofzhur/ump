@@ -1,0 +1,11 @@
+# the same with a pool behind a cache; the volume of the other pool, in
+# another group, is as good as any
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592
+disk sdb 512110190592
+groups='aaaa-0|vg0|/dev/sda
+aaaa-1|vg1|/dev/sdb'
+volume vg1/pool twi------- thin-pool sdb
+volume vg1/vm Vwi------- thin sdb
+volume vg0/pool twi------- thin-pool sda data=cache
+volume vg0/vm Vwi------- thin sda

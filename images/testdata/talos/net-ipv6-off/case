@@ -1,0 +1,7 @@
+# the profile has no IPv6: none is written
+disk nvme0n1 512110190592 model=EXAMPLE-1
+addresses='eth0 inet 192.0.2.10/26
+eth0 inet6 2001:db8:1::2/64'
+routes='eth0 4 192.0.2.1
+eth0 6 fe80::1'
+change='.kernel.ipv6 = false'

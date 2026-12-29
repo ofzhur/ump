@@ -1,0 +1,13 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM
+==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disk: /dev/nvme0n1 (476G SSD EXAMPLE-1), erased whole
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+==> system: Talos 1.15.0 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst
+==> fetching talosctl (159 MB) into memory
+install.sh: talosctl from https://github.com/siderolabs/talos/releases/download/v1.15.0/talosctl-linux-amd64 does not have the checksum of the manifest
+install.sh: nothing was written to the disks
+(exit status 2)

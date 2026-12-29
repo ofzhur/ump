@@ -1,0 +1,7 @@
+case: empty
+wrong in the file: an empty file
+command: talosctl validate --mode cloud --config empty.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+config not found

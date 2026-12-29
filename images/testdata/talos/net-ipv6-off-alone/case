@@ -1,0 +1,4 @@
+# the profile has no IPv6, and the server nothing else
+disk nvme0n1 512110190592 model=EXAMPLE-1
+cmdline='ump.mac=52:54:00:12:34:56 ump.ip6=2001:db8:1::2/64,fe80::1'
+change='.kernel.ipv6 = false'

@@ -1,0 +1,7 @@
+case: yaml-open-quote
+wrong in the file: a quote that is not closed
+command: talosctl validate --mode cloud --config yaml-open-quote.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in scanner (while scanning a quoted scalar) at L6.C12-L20.C1: found unexpected document indicator

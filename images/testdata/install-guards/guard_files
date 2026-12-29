@@ -47,6 +47,10 @@ asked for: https://mirror.example.net/cachyos/keyring.pkg.tar.zst
 ==> image arch (cachyos): CachyOS from https://mirror.example.net/cachyos over Arch Linux from https://mirror.example.net/arch (bootstrap 2026.12.01), installed with pacstrap
 ==> CachyOS is experimental in UMP: not for production unless you know what you are doing (docs/oses.md#cachyos)
 status 0
+=== debian-13, which the storage does not have
+==> fetching the manifest
+install.sh: cannot fetch https://ump.example.net/dl/os/debian-13/amd64/manifest.json; the storage must serve the image (see images/base/README.md)
+status 2
 === freebsd, the manifest of its rescue image
 {"system": "freebsd"}
 status 0

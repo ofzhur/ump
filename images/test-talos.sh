@@ -1,0 +1,790 @@
+#!/usr/bin/env bash
+# Install Talos with install/install.sh in QEMU and check the result: the
+# UMP rescue image starts, the installer runs there as ump runs it, with a
+# specification that holds a machine configuration made for the test, and
+# then the disk starts, and Talos is asked who it is: port 50000 has a
+# certificate of the configuration's CA, the configuration came from
+# STATE, and the host name and the address are the configuration's. Beside
+# the disk of Talos there is a second one with somebody's data on LVM,
+# which must be the same at the end, byte for byte.
+#
+# Usage: test-talos.sh OS [arm64|amd64] [CASE...]   (OS: talos-1.15, ...;
+#        the architecture defaults to this machine's)
+# The cases, all of them where none is named (on arm64 uefi alone):
+#   uefi, bios    the image metal, the network from the rescue system; two
+#                 starts; the files from where the manifest says
+#   hcloud        the image hcloud, beside a stand-in for the metadata
+#                 service
+#   documents     every form of the uplink's documents, judged by talosctl
+#                 on a dry run
+#   dhcp, ipv6    the uplink by DHCP; with a static IPv6 address
+#   nvme          the system disk is an NVMe one
+#   worker        silent alone, and answers once its control plane runs
+#   user-volume   a user volume on the other disk, found again by the Talos
+#                 that is installed anew
+#   old-table     the other disk got an MBR and a file system after an older
+#                 Talos, whose own table is still there: refused; that
+#                 table removed: installed, and the file system is as it was
+#                 when the new Talos has run
+#   old-talos     an older Talos on the other disk, and in a logical volume
+#                 there: refused; erased with it: installed
+#   look          RAID and logical volumes on the other disks: refused where
+#                 a start writes to them, looked at where it does not, and
+#                 no byte there changes
+#   refused       a misspelt key, an image and a talosctl that are not the
+#                 manifest's: nothing is written
+#   spoilt        STATE is changed on the disk before it is read back, and
+#                 once more after the partition table is there
+#   term          a signal at each command after "writing begins": neither
+#                 partition table is left, and neither firmware starts
+#                 anything
+#   kill          the installer is killed at each of them, and the disk is
+#                 started as it is then: whatever starts has its
+#                 configuration
+#
+# Needs the rescue image in images/rescue/out/<arch> and the manifest of
+# images/talos/build.sh; QEMU, jq, python3, openssl, curl, ssh, GNU's
+# timeout and the internet. Environment: MEM (MB for the rescue system, default 2048),
+# BOOT_MEM (MB for Talos, default 3072), DISK (GB, default 12), BOOTS
+# (starts of uefi, bios and hcloud, default 2; 1 where the processor is
+# emulated), TIMEOUT (s for a start, default 300; emulated 1500), PORT (the
+# first of the ports used here, default 2262; worker takes 6443 and 50001
+# too), RESCUE and TALOS (the directories, default images/rescue/out/<arch>
+# and images/talos/out), LOGS (a directory that gets the machines' output;
+# default none). The work directory is made under TMPDIR (default /tmp),
+# needs about 10 GB, and is removed at the end. The configurations hold the
+# keys of clusters that never exist.
+set -euo pipefail
+OS="${1:?usage: test-talos.sh OS [arm64|amd64] [CASE...]}"; shift
+HOST_ARCH="$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
+ARCH="$HOST_ARCH"
+case "${1:-}" in amd64|arm64) ARCH="$1"; shift ;; esac
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+RESCUE="${RESCUE:-$ROOT/images/rescue/out/$ARCH}"
+TALOS="${TALOS:-$HERE/talos/out}"
+MANIFEST="$TALOS/$OS/$ARCH/manifest.json"
+MEM="${MEM:-2048}"; BOOT_MEM="${BOOT_MEM:-3072}"; DISK="${DISK:-12}"
+PORT="${PORT:-2262}"; HTTP=$((PORT + 1)); next_port=$((PORT + 2))
+MAC=52:54:00:12:34:56
+[ -f "$RESCUE/vmlinuz" ] || { echo "no rescue image in $RESCUE" >&2; exit 2; }
+for f in "$MANIFEST" "$TALOS/$OS/$HOST_ARCH/manifest.json"; do [ -f "$f" ] || { echo "no manifest at $f; images/talos/build.sh makes it" >&2; exit 2; }; done
+VERSION="$(jq -r .version "$MANIFEST")"
+
+emulated=1
+case "$ARCH" in
+arm64)
+	qemu=qemu-system-aarch64; machine=(-M virt -cpu cortex-a72); fw=edk2-aarch64-code.fd; vars=edk2-arm-vars.fd
+	if [ "$HOST_ARCH" = arm64 ] && [ "$(uname -s)" = Darwin ]; then machine=(-M virt -accel hvf -cpu host); emulated=0
+	elif [ "$HOST_ARCH" = arm64 ] && [ -w /dev/kvm ]; then machine=(-M virt -accel kvm -cpu host); emulated=0; fi
+	;;
+amd64)
+	qemu=qemu-system-x86_64; machine=(-M q35 -cpu max); fw=edk2-x86_64-code.fd; vars=edk2-i386-vars.fd
+	if [ "$HOST_ARCH" = amd64 ] && [ -w /dev/kvm ]; then machine=(-M q35 -accel kvm -cpu host); emulated=0; fi
+	;;
+esac
+if [ "$emulated" = 1 ]; then BOOTS="${BOOTS:-1}"; TIMEOUT="${TIMEOUT:-1500}"; else BOOTS="${BOOTS:-2}"; TIMEOUT="${TIMEOUT:-300}"; fi
+. "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
+if [ $# -gt 0 ]; then cases=("$@")
+elif [ "$ARCH" = arm64 ]; then cases=(uefi)
+else cases=(uefi bios hcloud documents dhcp ipv6 nvme worker user-volume old-table old-talos look refused spoilt term kill); fi
+for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused) ;; bios|spoilt|term|kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ump-talos-test.XXXXXX")"
+http_pid=""
+cleanup() {
+	local f
+	[ -z "$http_pid" ] || kill "$http_pid" 2>/dev/null || true
+	for f in "$WORK"/run/*/pid; do [ ! -s "$f" ] || kill "$(cat "$f")" 2>/dev/null || true; done
+	if [ -n "${LOGS:-}" ]; then mkdir -p "$LOGS"; (cd "$WORK/run" && for f in */serial.log */*.txt; do [ ! -f "$f" ] || cp "$f" "$LOGS/$OS-$ARCH-$(tr '/' '-' <<< "$f")"; done); fi
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+mkdir -p "$WORK"/{run,cfg,storage/files}
+sha256() { openssl dgst -sha256 -r | cut -d' ' -f1; }
+now() { date +%s; }
+
+bad=0
+# ok WHAT COMMAND...: says so; a failure is counted, and the case goes on
+ok() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then echo "    $what"; else echo "    FAILED: $what"; bad=$((bad + 1)); return 1; fi; }
+same() { [ "$1" = "$2" ]; }
+
+# --- the storage -------------------------------------------------------------
+
+# The manifest as it was built (real), the same with this machine's copies
+# of the files (near), and two whose sums are wrong
+file_of() { basename "$(jq -r "$1.url" "$MANIFEST")"; }
+get() { # get URL SHA256: a file of the manifest, once
+	local f="$WORK/storage/files/${1##*/}"
+	[ -f "$f" ] || curl -fsSL --retry 5 -o "$f" "$1"
+	[ "$(sha256 < "$f")" = "$2" ] || { echo "$1 does not have the sum of its manifest" >&2; exit 1; }
+}
+near_storage() {
+	local k d
+	for k in .platforms.metal .platforms.hcloud .talosctl; do get "$(jq -r "$k.url" "$MANIFEST")" "$(jq -r "$k.sha256" "$MANIFEST")"; done
+	k="$TALOS/$OS/$HOST_ARCH/manifest.json"; get "$(jq -r .talosctl.url "$k")" "$(jq -r .talosctl.sha256 "$k")"
+	talosctl="$WORK/storage/files/$(basename "$(jq -r .talosctl.url "$k")")"; chmod 755 "$talosctl"
+	for d in real near wrong-image wrong-talosctl; do mkdir -p "$WORK/storage/$d/os/$OS/$ARCH"; done
+	cp "$MANIFEST" "$WORK/storage/real/os/$OS/$ARCH/"
+	jq --arg at "http://10.0.2.2:$HTTP/files/" '(.platforms[], .talosctl) |= (.url = $at + (.url | split("/") | last))' "$MANIFEST" > "$WORK/storage/near/os/$OS/$ARCH/manifest.json"
+	for k in image talosctl; do
+		jq --arg k "$k" 'def off: .sha256 |= (if startswith("0") then "1" else "0" end) + .[1:]; if $k == "image" then .platforms.metal |= off else .talosctl |= off end' \
+			"$WORK/storage/near/os/$OS/$ARCH/manifest.json" > "$WORK/storage/wrong-$k/os/$OS/$ARCH/manifest.json"
+	done
+	python3 -m http.server --bind 127.0.0.1 --directory "$WORK/storage" "$HTTP" >/dev/null 2>&1 &
+	http_pid=$!
+}
+
+# --- the machine configurations ----------------------------------------------
+
+# config NAME TYPE HOST [ENDPOINT]: a cluster of its own; what stands on
+# standard input is added to the file
+config() {
+	local d="$WORK/cfg/$1" host="$3"
+	mkdir -p "$d"
+	TALOSCONFIG="$d/none" "$talosctl" gen config "example-$1" "${4:-https://10.0.2.15:6443}" --force --with-docs=false --with-examples=false \
+		--additional-sans 127.0.0.1,10.0.2.2 --output-dir "$d" >/dev/null 2>"$d/gen.err" || { cat "$d/gen.err"; exit 1; }
+	jq -Rrs --arg host "$host" 'split("\n---\n") | map(select(contains("kind: HostnameConfig") | not)) + ["apiVersion: v1alpha1\nkind: HostnameConfig\nhostname: \($host)\n"] | map(sub("\n+$"; "")) | join("\n---\n") + "\n"' "$d/$2.yaml" > "$d/config.yaml"
+	cat >> "$d/config.yaml"
+	awk '/^machine:/ {on = 1} on && $1 == "ca:" {ca = 1} ca && $1 == "crt:" {print $2; exit}' "$d/controlplane.yaml" | openssl base64 -d -A > "$d/ca.crt"
+	# (every long word of it: none may be found anywhere)
+	grep -oE '[A-Za-z0-9+/=._-]{13,}' "$d/config.yaml" | awk 'length >= 24 || /[0-9]/' | grep -vE '^(https?:|v?[0-9.]+$)' | sort -u > "$d/words"
+}
+# spec CFG FILTER: the specification for it; the network is added, as ump
+# has it for a server whose configuration says nothing of the network
+spec() {
+	jq -n --rawfile config "$WORK/cfg/$1/config.yaml" --arg os "$OS" --arg storage "http://10.0.2.2:$HTTP/near" '{
+		os: $os, hostname: "web-01", timezone: "UTC", storage: $storage,
+		kernel: {mitigations: true, ipv6: true, extra: ""},
+		layout: {name: "inline", parts: [{type: "image", target: ["first"], size: "all"}]},
+		disks: ["/dev/vda"], users: [], userdata: [], firewall: {policy: "drop", allow: []}, network: {rename: true}, profile: {name: $os},
+		talos: {platform: "metal", machine_config: ($config | @base64), network: "add", host_route: true, volume_labels: []}}' | jq "${2:-.}"
+}
+UPLINK_BASE='.network.uplink = {mac: "'$MAC'", ipv4: {mode: "none"}, ipv6: {mode: "none"}, dns: ["10.0.2.3"]}'
+
+# --- the machines --------------------------------------------------------------
+
+# start NAME FIRMWARE MB DISKS [QEMU ARGUMENT...]: a machine; each disk is
+# FILE[:nvme][:boot][:asis], with a comma between (boot: the firmware tries
+# this one alone; asis: nothing of what the machine writes is kept, and
+# another machine may have the file open)
+start() {
+	local name="$1" firmware="$2" mb="$3" disk opts n=0 net="user,id=n0" d="$WORK/run/$1" dev
+	local -a args=()
+	mkdir -p "$d"
+	for disk in ${4//,/ }; do
+		opts=":${disk#*:}:"; [ "$disk" != "${disk%%:*}" ] || opts=""; disk="${disk%%:*}"
+		case "$opts" in *:nvme:*) dev="nvme,drive=d$n,serial=ump-test-$n" ;; *) dev="virtio-blk-pci,drive=d$n,serial=ump-test-$n" ;; esac
+		case "$opts" in *:boot:*) dev="$dev,bootindex=0" ;; esac
+		args+=(-drive "file=$disk,format=raw,if=none,id=d$n,cache=unsafe,discard=unmap,detect-zeroes=unmap$(case "$opts" in *:asis:*) echo ,snapshot=on,file.locking=off ;; esac)" -device "$dev")
+		n=$((n + 1))
+	done
+	shift 4
+	case "$firmware" in
+	uefi)
+		if [ ! -f "$d/vars.fd" ]; then cp "$vars" "$d/vars.fd"; cp "$fw" "$d/code.fd"; [ "$ARCH" = amd64 ] || truncate -s 64M "$d/vars.fd" "$d/code.fd"; fi
+		args+=(-drive "if=pflash,format=raw,readonly=on,file=$d/code.fd" -drive "if=pflash,format=raw,file=$d/vars.fd")
+		;;
+	# (what SeaBIOS says comes out here)
+	bios) args+=(-chardev "file,id=bios,path=$d/bios.log" -device isa-debugcon,iobase=0x402,chardev=bios) ;;
+	esac
+	api=$next_port; next_port=$((next_port + 1)); echo "$api" > "$d/api"
+	case " $* " in *" -netdev "*) ;; *) args+=(-netdev "$net,hostfwd=tcp:127.0.0.1:$api-:50000") ;; esac
+	: > "$d/serial.log"
+	"$qemu" "${machine[@]}" -m "$mb" -smp 2 "${args[@]}" ${1+"$@"} -device "virtio-net-pci,netdev=n0,mac=$MAC$([ "$ARCH" = arm64 ] || echo ,romfile=)" -device virtio-rng-pci \
+		-serial "file:$d/serial.log" -monitor none -display none </dev/null >/dev/null 2>"$d/qemu.err" &
+	echo $! > "$d/pid"
+}
+runs() { kill -0 "$(cat "$WORK/run/$1/pid")" 2>/dev/null; }
+stop() { local p; p="$(cat "$WORK/run/$1/pid" 2>/dev/null)" || return 0; [ -z "$p" ] || { kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; }; : > "$WORK/run/$1/pid"; }
+off() { # off NAME SECONDS: it switches itself off; after that the plug is pulled
+	local end=$(($(now) + $2))
+	while runs "$1" && [ "$(now)" -lt "$end" ]; do sleep 0.5; done
+	stop "$1"
+}
+disk() { rm -f "$WORK/$1.img"; truncate -s "${2:-$DISK}G" "$WORK/$1.img"; }
+
+# the rescue system: rescue DISKS [FIRMWARE [KERNEL ARGUMENTS]] starts it
+# as a jump from the running system does, with the address on its command
+# line; r COMMAND runs there; rescue_off
+ssh-keygen -q -t ed25519 -N '' -C ump-talos-test -f "$WORK/key"
+ssh_opts=(-i "$WORK/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+	-o ConnectTimeout=20 -o ServerAliveInterval=10 -p "$PORT")
+r() { timeout "${LIMIT:-7200}" ssh "${ssh_opts[@]}" root@127.0.0.1 "$@"; }
+rescue() {
+	local end=$(($(now) + TIMEOUT))
+	start rescue "${2:-uefi}" "$MEM" "$1" -kernel "$RESCUE/vmlinuz" -initrd "$RESCUE/initrd.zst" \
+		-append "console=ttyS0 console=ttyAMA0 ump.hostname=rescue ump.authorized_keys=$(base64 < "$WORK/key.pub" | tr -d '\n') ${3-ump.mac=$MAC ump.ip=10.0.2.15/24,10.0.2.2 ump.dns=10.0.2.3}" \
+		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22"
+	until r true 2>/dev/null </dev/null; do
+		runs rescue || { echo "qemu exited"; cat "$WORK/run/rescue/qemu.err"; exit 1; }
+		[ "$(now)" -lt "$end" ] || { echo "no rescue system within ${TIMEOUT}s"; tail -n 40 "$WORK/run/rescue/serial.log"; exit 1; }
+		sleep 1
+	done
+	r 'cat > /tmp/ump-install.sh' < "$ROOT/install/install.sh"
+}
+rescue_off() { r 'sync; systemctl poweroff' </dev/null >/dev/null 2>&1 || true; off rescue 60; }
+sum() { r "sync; blockdev --flushbufs $1; openssl dgst -sha256 -r $1 | cut -d' ' -f1" </dev/null; }
+# data DEVICE: somebody's volume group with a file system on the disk
+data() {
+	r "set -e; sgdisk -n 1:0:+1G -t 1:8e00 -c 1:data $1; partx -u $1; udevadm settle; pvcreate -q $1$2; vgcreate -q data $1$2; lvcreate -q -y -n files -L 200M data; mkfs.ext4 -q /dev/data/files; vgchange -q -an data" </dev/null >/dev/null
+}
+
+# install CFG FILTER [ARGUMENTS]: as ump does it, its output in out and its
+# exit status in rc
+install() {
+	spec "$1" "$2" | r 'umask 077; cat > /tmp/ump-install.json'
+	rc=0
+	out="$(r "install -d -m 700 /run/ump-install; bash /tmp/ump-install.sh --spec /tmp/ump-install.json --record /run/ump-install/record ${3:-}" </dev/null 2>&1)" || rc=$?
+	printf '%s\n' "$out" >> "$WORK/run/rescue/install.txt"
+}
+# clean CFG: nothing of the configuration is left, in no file of the
+# rescue system and in no line
+clean() {
+	local words found
+	words="$(cat "$WORK/cfg/$1/words")"
+	found="$(r 'ls -d /tmp/ump-install.json /run/ump-talos* 2>/dev/null; grep ump-talos /proc/mounts; losetup -a | grep ump-talos; true' </dev/null)"
+	ok "nothing is left: no specification, no /run/ump-talos, nothing mounted, no loop device${found:+: $found}" same "$found" "" || true
+	found="$(r 'cat > /dev/shm/words; { grep -ralFf /dev/shm/words /run /tmp /var /root /etc 2>/dev/null; journalctl -a --no-pager 2>/dev/null | grep -aFf /dev/shm/words | cut -c1-20; dmesg | grep -aFf /dev/shm/words | cut -c1-20; true; }; rm /dev/shm/words' <<< "$words")"
+	[ -z "$found" ] || echo "$found" | head -n 5
+	ok "none of the $(wc -l <<< "$words" | tr -d ' ') long words of the configuration is in /run, /tmp, /var, the journal, the record or the output" same "$found$(grep -Ff "$WORK/cfg/$1/words" <<< "$out" || true)" "" || true
+}
+refused() { # refused DEVICE TEXT SUM: with status 2 and these words, and the disk has the same sum
+	printf '%s\n' "$out" | grep '^install.sh' | sed 's/^/    /'
+	ok "refused with status 2 (it is $rc), and the disk is untouched" same "$rc:$(sum "$1")" "2:$3" || true
+	ok "the reason: $2" grep -qF -- "$2" <<< "$out" || true
+}
+done_well() { printf '%s\n' "$out" | grep '^==> \(system\|network\|  \|machine conf\|installed\)' | sed 's/^/    /'; ok "installed" same "$rc" 0 || { printf '%s\n' "$out" | tail -n 15; return 1; }; }
+
+# state_of DEVICE CFG: the disk after an installation, in the rescue system
+state_of() {
+	ok "the partitions: $(r "lsblk -nr -o PARTN,PARTLABEL,SIZE $1 | awk 'NR > 1' | paste -sd, -" </dev/null)" same "$(r "lsblk -nr -o PARTLABEL $1 | grep -xE 'EFI|META|STATE|EPHEMERAL' | paste -sd' ' -" </dev/null)" 'EFI META STATE' || true
+	r "curl -fsS http://10.0.2.2:$HTTP/files/$(file_of .platforms.metal) 2>/dev/null | zstd -dc 2>/dev/null | head -c 1048576 > /run/image; truncate -s 20G /run/image" </dev/null || true
+	# (the disk's and one for each partition: arm64's image has two)
+	ok "the disk's GUIDs are its own, not the image's" r "a=\$({ partx -g -o UUID /run/image; blkid -p -o value -s PTUUID /run/image; } | tr -d ' ' | sort); b=\$(lsblk -nr -o PTUUID,PARTUUID $1 | tr ' ' '\n' | sort -u); [ \$(wc -w <<< \"\$a\") -ge 3 ] && [ \$(wc -w <<< \"\$b\") -ge 4 ] && [ -z \"\$(comm -12 <(echo \"\$a\") <(echo \"\$b\"))\" ]" </dev/null || true
+	ok "the table has no problem" r "rm /run/image; sgdisk -v $1 | grep -q 'No problems found'" </dev/null || true
+	ok "STATE holds the configuration, for root alone" same "$(r "mkdir -p /run/s; mount -o ro \$(lsblk -nr -o PATH,PARTLABEL $1 | awk '\$2 == \"STATE\" {print \$1}') /run/s; stat -c '%a %u %s' /run/s/config.yaml; head -c $(wc -c < "$WORK/cfg/$2/config.yaml") /run/s/config.yaml | openssl dgst -sha256 -r | cut -d' ' -f1; umount /run/s; rmdir /run/s" </dev/null | awk 'NR == 1 {print $1, $2} NR == 2')" "600 0
+$(sha256 < "$WORK/cfg/$2/config.yaml")" || true
+}
+
+# --- Talos that runs -------------------------------------------------------------
+
+# ask NAME CFG SECONDS: who has port 50000: ours (a certificate of the
+# configuration's CA), another, open (a Talos without a configuration), or
+# nothing within the time, or before that when its firmware has given up
+ask() {
+	local end=$(($(now) + $3)) port got
+	port="$(cat "$WORK/run/$1/api")"
+	while :; do
+		got="$(timeout 10 openssl s_client -connect "127.0.0.1:$port" -CAfile "$WORK/cfg/$2/ca.crt" </dev/null 2>/dev/null)" || true
+		# (openssl finds nothing wrong either where it got no certificate)
+		if grep -q 'BEGIN CERTIFICATE' <<< "$got"; then
+			printf '%s\n' "$got" > "$WORK/run/$1/certificate"
+			if grep -q 'Verify return code: 0 (ok)' <<< "$got"; then echo ours
+			elif grep -qE '^issuer=.*[A-Za-z]' <<< "$got"; then echo another
+			else echo open; fi
+			return 0
+		fi
+		if grep -qE 'No bootable (option or )?device' "$WORK/run/$1/serial.log" "$WORK/run/$1/bios.log" 2>/dev/null; then echo nothing; return 0; fi
+		runs "$1" && [ "$(now)" -lt "$end" ] || { echo silent; return 0; }
+		sleep 0.5
+	done
+}
+# ctl NAME CFG ARGUMENT...: talosctl to it
+ctl() { local n="$1" c="$2"; shift 2; HOME="$WORK" timeout 60 "$talosctl" --talosconfig "$WORK/cfg/$c/talosconfig" -n 127.0.0.1 -e "127.0.0.1:$(cat "$WORK/run/$n/api")" "$@"; }
+# soon SECONDS COMMAND...: it holds within that time
+soon() { local end=$(($(now) + $1)); shift; until "$@"; do [ "$(now)" -lt "$end" ] || return 1; sleep 2; done; }
+# (grep reads to the end: with -q it leaves at the first match, and
+# talosctl counts as failed)
+says() { local n="$1" c="$2" what="$3"; shift 3; ctl "$n" "$c" "$@" 2>/dev/null | grep -E -- "$what" >/dev/null; }
+runs_version() { ctl "$1" "$2" version 2>/dev/null | sed -n '/^Server/,$p' | grep -E "Tag:[[:space:]]*v$VERSION\$" >/dev/null; }
+# talos NAME CFG HOST ADDRESS: it is up, and what it says of itself
+talos() {
+	local t0 got wait=60; t0="$(now)"; [ "$emulated" = 0 ] || wait=400
+	got="$(ask "$1" "$2" "$TIMEOUT")"
+	ok "port 50000 after $(($(now) - t0)) s: $got" same "$got" ours || { tail -c 3000 "$WORK/run/$1/serial.log" | tr -d '\r' | tail -n 20; return 1; }
+	ok "its configuration came from STATE" soon "$wait" says "$1" "$2" 'config loaded successfully.*"sources": \["state"\]' dmesg || true
+	ok "Talos $VERSION" soon "$wait" runs_version "$1" "$2" || true
+	ok "host name $3" soon "$wait" says "$1" "$2" " $3( |\$)" get hostname || true
+	ok "address $4" soon "$wait" says "$1" "$2" "/$4 " get addresses || true
+	ctl "$1" "$2" dmesg > "$WORK/run/$1/dmesg.txt" 2>/dev/null || true
+}
+talos_off() { ctl "$1" "$2" shutdown --wait=false >/dev/null 2>&1 || true; off "$1" 90; }
+
+# --- the cases ---------------------------------------------------------------------
+
+# whole FIRMWARE PLATFORM: the installation, the starts, the other disk
+whole() {
+	local name="$1-$2" i before filter
+	local -a net=()
+	disk system; disk other 2
+	if [ "$2" = hcloud ]; then
+		filter=".talos.platform = \"hcloud\" | .talos.network = \"keep\" | del(.talos.host_route) | .storage |= sub(\"near\"; \"real\")"
+	else
+		filter=".storage |= sub(\"near\"; \"real\")"
+	fi
+	config "$name" controlplane web-01 < /dev/null
+	rescue "$WORK/system.img,$WORK/other.img" "$1"
+	data /dev/vdb 1; before="$(sum /dev/vdb)"
+	install "$name" "$filter"
+	done_well || { rescue_off; return 0; }
+	state_of /dev/vda "$name"
+	ok "the record: $(r 'grep -E "^(image_version|boot_disk|hostname|talos_platform)=" /run/ump-install/record/install | paste -sd" " -' </dev/null)" r "[ \"\$(stat -c %a /run/ump-install/record/install)\" = 644 ] && grep -qx 'os=$OS' /run/ump-install/record/install && grep -qx 'talos_platform=$2' /run/ump-install/record/install" </dev/null || true
+	clean "$name"
+	ok "the other disk is as it was" same "$(sum /dev/vdb)" "$before" || true
+	rescue_off
+	[ "$2" != hcloud ] || { metadata; net=(-netdev "user,id=n0,net=169.254.169.0/24,dhcpstart=169.254.169.15,hostfwd=tcp:127.0.0.1:$next_port-:50000,guestfwd=tcp:169.254.169.254:80-cmd:python3 -I $WORK/metadata.py $WORK/run/$name.requests"); }
+	for ((i = 1; i <= BOOTS; i++)); do
+		[ "$2" != hcloud ] || net[1]="${net[1]/hostfwd=tcp:127.0.0.1:*-:50000/hostfwd=tcp:127.0.0.1:$next_port-:50000}"
+		start "$name" "$1" "$BOOT_MEM" "$WORK/system.img,$WORK/other.img" ${net[@]+"${net[@]}"}
+		echo "  start $i"
+		talos "$name" "$name" web-01 "$([ "$2" = hcloud ] && echo 169.254.169.15/24 || echo 10.0.2.15/32)" || { stop "$name"; break; }
+		talos_off "$name" "$name"
+	done
+	ok "the other disk is as it was after $BOOTS start(s)" same "$(sha256 < "$WORK/other.img")" "$before" || true
+	[ "$2" != hcloud ] || ok "the metadata service was asked: $(sort -u "$WORK/run/$name.requests" | paste -sd' ' -)" grep -q network-config "$WORK/run/$name.requests" || true
+}
+# metadata: a stand-in for Hetzner Cloud's metadata service: QEMU starts it
+# for each connection to 169.254.169.254
+metadata() {
+	cat > "$WORK/metadata.py" <<'PY'
+import sys
+root = '/hetzner/v1/'
+have = {
+    root + 'metadata/hostname': 'cloud-name-01', root + 'metadata/instance-id': '4711',
+    root + 'metadata/availability-zone': 'fsn1-dc14', root + 'metadata/region': 'eu-central',
+    root + 'metadata/public-ipv4': '169.254.169.15',
+    root + 'metadata/network-config': 'version: 1\nconfig:\n- type: physical\n  name: eth0\n  mac_address: 52:54:00:12:34:56\n  subnets:\n  - {type: dhcp, ipv4: true}\n  - {type: static, ipv6: true, address: "2001:db8:47::1/64", gateway: "fe80::1"}\n',
+    root + 'userdata': '#cloud-config\nusers:\n  - name: old\n',
+}
+path = sys.stdin.buffer.readline().split()[1].decode()
+while sys.stdin.buffer.readline().strip():
+    pass
+body = have.get(path)
+with open(sys.argv[1], 'a') as f:
+    print(path.replace(root, ''), 200 if body else 404, file=f)
+data = (body or '').encode()
+sys.stdout.buffer.write(b'HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' % (b'200 OK' if body else b'404 Not Found', len(data), data))
+sys.stdout.buffer.flush()
+PY
+}
+case_uefi() { whole uefi metal; }
+case_bios() { whole bios metal; }
+case_hcloud() { whole uefi hcloud; whole bios hcloud; }
+
+case_documents() {
+	local before what filter c
+	disk system
+	rescue "$WORK/system.img"
+	before="$(sum /dev/vda)"
+	config documents controlplane web-01 < /dev/null
+	config documents-worker worker web-01 < /dev/null
+	while IFS='@' read -r what filter; do
+		for c in documents documents-worker; do
+			install "$c" "$UPLINK_BASE | $filter" --dry-run
+			ok "$what, $c: $(grep -E '^==> (network|machine configuration)|^install.sh' <<< "$out" | sed 's/^==> //' | paste -sd';' -)" same "$rc:$(grep -c '^==> dry run: stopping here' <<< "$out")" 0:1 || true
+		done
+	done <<'FORMS'
+static@.network.uplink.ipv4 = {mode: "static", address: "192.0.2.10/26", gateway: "192.0.2.1"}
+static, its own prefix@.network.uplink.ipv4 = {mode: "static", address: "192.0.2.10/26", gateway: "192.0.2.1"} | .talos.host_route = false
+no gateway@.network.uplink.ipv4 = {mode: "static", address: "192.0.2.10/26"}
+both@.network.uplink.ipv4 = {mode: "static", address: "192.0.2.10/26", gateway: "192.0.2.1"} | .network.uplink.ipv6 = {mode: "static", address: "2001:db8:1::2/64", gateway: "fe80::1"}
+both, another gateway@.network.uplink.ipv4 = {mode: "static", address: "192.0.2.10/26", gateway: "192.0.2.1"} | .network.uplink.ipv6 = {mode: "static", address: "2001:db8:1:2::2/64", gateway: "2001:db8:1::"}
+DHCP@.network.uplink.ipv4 = {mode: "dhcp"}
+DHCP and IPv6@.network.uplink.ipv4 = {mode: "dhcp"} | .network.uplink.ipv6 = {mode: "static", address: "2001:db8:1::2/64", gateway: "fe80::1"}
+IPv6 alone@.network.uplink.ipv6 = {mode: "static", address: "2001:db8:1::2/64", gateway: "fe80::1"}
+IPv6 as announced@.network.uplink.ipv6 = {mode: "auto"}
+FORMS
+	clean documents
+	ok "the disk is untouched" same "$(sum /dev/vda)" "$before" || true
+	rescue_off
+}
+
+# one NAME FILTER DISKS DEVICE ADDRESS: installed and started once
+one() {
+	disk system
+	config "$1" controlplane web-01 < /dev/null
+	rescue "$3" uefi "${6-ump.mac=$MAC ump.ip=10.0.2.15/24,10.0.2.2 ump.dns=10.0.2.3}"
+	install "$1" "$2"
+	if done_well; then
+		state_of "$4" "$1"; clean "$1"; rescue_off
+		start "$1" uefi "$BOOT_MEM" "$3"
+		talos "$1" "$1" web-01 "$5" || true
+	else rescue_off; return 1; fi
+}
+case_dhcp() {
+	one dhcp "$UPLINK_BASE | .network.uplink.ipv4 = {mode: \"dhcp\"}" "$WORK/system.img" /dev/vda 10.0.2.15/24 "" || return 0
+	talos_off dhcp dhcp
+}
+case_ipv6() {
+	one ipv6 "$UPLINK_BASE | .network.uplink.ipv4 = {mode: \"static\", address: \"10.0.2.15/24\", gateway: \"10.0.2.2\"} | .network.uplink.ipv6 = {mode: \"static\", address: \"fec0::15/64\", gateway: \"fec0::2\"}" "$WORK/system.img" /dev/vda 10.0.2.15/32 || return 0
+	ok "and the address fec0::15/64" soon 30 says ipv6 ipv6 '/fec0::15/64 ' get addresses || true
+	ok "and the route over fec0::2" soon 30 says ipv6 ipv6 'fec0::2 ' get routes || true
+	talos_off ipv6 ipv6
+}
+case_nvme() {
+	one nvme '.disks = ["/dev/nvme0n1"]' "$WORK/system.img:nvme" /dev/nvme0n1 10.0.2.15/32 || return 0
+	talos_off nvme nvme
+}
+
+case_worker() {
+	local got
+	config plane controlplane cp-01 https://10.0.2.2:6443 < /dev/null
+	# (the worker of the same cluster)
+	mkdir -p "$WORK/cfg/worker"; cp "$WORK/cfg/plane/ca.crt" "$WORK/cfg/plane/talosconfig" "$WORK/cfg/plane/words" "$WORK/cfg/worker/"
+	jq -Rrs 'split("\n---\n") | map(select(contains("kind: HostnameConfig") | not)) + ["apiVersion: v1alpha1\nkind: HostnameConfig\nhostname: worker-01\n"] | join("\n---\n")' "$WORK/cfg/plane/worker.yaml" > "$WORK/cfg/worker/config.yaml"
+	disk system; disk plane
+	# (each alone with its disk: a Talos beside it would be refused)
+	rescue "$WORK/plane.img"; install plane .; done_well || { rescue_off; return 0; }; rescue_off
+	rescue "$WORK/system.img"
+	install worker '.talos.address = "" | .hostname = "worker-01"'; done_well || { rescue_off; return 0; }
+	state_of /dev/vda worker; clean worker
+	rescue_off
+	start worker uefi "$BOOT_MEM" "$WORK/system.img"
+	got="$(ask worker worker 90)"
+	ok "alone it says nothing for 90 s: $got" same "$got" silent || true
+	start plane uefi "$BOOT_MEM" "$WORK/plane.img" -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$next_port-:50000,hostfwd=tcp:127.0.0.1:50001-:50001,hostfwd=tcp:127.0.0.1:6443-:6443"
+	echo "  the control plane"; talos plane plane cp-01 10.0.2.15/32 || true
+	# (a worker answers talosctl through a control plane alone, which cannot
+	# reach it here: its certificate says that it has its configuration)
+	got="$(ask worker worker "$TIMEOUT")"
+	ok "the worker has its certificate from it: $got" same "$got" ours || true
+	ok "and its host name is worker-01" grep -q worker-01 <<< "$(openssl x509 -noout -text < "$WORK/run/worker/certificate")" || true
+	talos_off worker worker; talos_off plane plane
+}
+
+files_volume() {
+	cat <<'DOC'
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: files
+provisioning:
+  diskSelector:
+    match: "!system_disk"
+  minSize: 1GiB
+  maxSize: 2GiB
+DOC
+}
+case_user_volume() {
+	local was is
+	disk system; disk other 4
+	files_volume | config volume-1 controlplane web-01
+	files_volume | config volume-2 controlplane web-01
+	rescue "$WORK/system.img,$WORK/other.img"; install volume-1 '.talos.volume_labels = ["u-files"]'; done_well || { rescue_off; return 0; }; rescue_off
+	start volume uefi "$BOOT_MEM" "$WORK/system.img,$WORK/other.img"
+	talos volume volume-1 web-01 10.0.2.15/32 || true
+	ok "the volume u-files is made on the other disk" soon 60 says volume volume-1 'u-files.*ready.*/dev/vdb1' get volumestatus || true
+	talos_off volume volume-1
+	rescue "$WORK/system.img,$WORK/other.img"
+	r 'mount /dev/vdb1 /mnt && echo kept > /mnt/file && umount /mnt' </dev/null
+	was="$(r 'blkid -p -o export /dev/vdb1 | grep UUID | sort' </dev/null)"
+	install volume-2 '.talos.volume_labels = ["u-files"]'
+	ok "refused where the name is one that must not be there: $(grep '^install.sh' <<< "$out" | head -n 1)" grep -q '/dev/vdb holds the disk of a Talos machine (u-files)' <<< "$out" || true
+	install volume-2 .; done_well || { rescue_off; return 0; }
+	ok "the plan says so: $(grep vdb <<< "$out" | sed 's/^==> *//')" grep -q 'with the user volumes u-files, which the new Talos finds again' <<< "$out" || true
+	rescue_off
+	start volume uefi "$BOOT_MEM" "$WORK/system.img,$WORK/other.img"
+	talos volume volume-2 web-01 10.0.2.15/32 || true
+	ok "the new Talos has the volume u-files" soon 60 says volume volume-2 'u-files.*ready.*/dev/vdb1' get volumestatus || true
+	ok "with its file" soon 30 says volume volume-2 '^kept$' read /var/mnt/files/file || true
+	talos_off volume volume-2
+	rescue "$WORK/other.img"; is="$(r 'blkid -p -o export /dev/vda1 | grep UUID | sort' </dev/null)"; ok "and the file system is the same one" same "$is" "$was" || true; rescue_off
+}
+
+# old CFG: a Talos that ran once, with the partition EPHEMERAL, in old.img
+old() {
+	[ ! -f "$WORK/old.img" ] || return 0
+	disk old 8
+	# (install.sh asks for 10 GB: a copy that does not)
+	config old controlplane old-01 < /dev/null
+	rescue "$WORK/old.img"
+	r "sed -i 's/-ge 10000000000 /-ge 8000000000 /' /tmp/ump-install.sh" </dev/null
+	install old .; done_well || exit 1
+	rescue_off
+	start old uefi "$BOOT_MEM" "$WORK/old.img"
+	talos old old old-01 10.0.2.15/32 || exit 1
+	ok "the older Talos has its partition EPHEMERAL" soon 60 says old old 'EPHEMERAL.*ready' get volumestatus || exit 1
+	talos_off old old
+}
+case_old_table() {
+	local blank other
+	old
+	config new controlplane web-01 < /dev/null
+	disk system; cp "$WORK/old.img" "$WORK/table.img"
+	rescue "$WORK/system.img,$WORK/table.img"
+	blank="$(sum /dev/vda)"
+	# a partition behind an MBR, with somebody's file system
+	r 'set -e; { head -c 446 /dev/zero; printf "\200\000\002\000\203\377\377\377\000\010\000\000\000\000\040\000"; head -c 48 /dev/zero; printf "\125\252"; } | dd of=/dev/vdb conv=notrunc,fsync status=none
+		blockdev --rereadpt /dev/vdb; udevadm settle; wipefs -q -a /dev/vdb1; mkfs.ext4 -q /dev/vdb1; mount /dev/vdb1 /mnt; echo kept > /mnt/file; umount /mnt' </dev/null
+	ok "Linux sees that partition alone: $(r 'lsblk -nr -o NAME /dev/vdb | paste -sd" " -' </dev/null)" same "$(r 'lsblk -nr -o NAME /dev/vdb | paste -sd" " -' </dev/null)" "vdb vdb1" || true
+	other="$(sum /dev/vdb)"
+	install new .
+	refused /dev/vda '/dev/vdb still has an old partition table, which Linux does not use any more and Talos does (' "$blank"
+	# (a boot loader behind the MBR: Talos takes the table at the end)
+	r 'head -c 1048064 /dev/urandom | dd of=/dev/vdb bs=512 seek=1 conv=notrunc,fsync status=none' </dev/null
+	install new .
+	refused /dev/vda '/dev/vdb still has an old partition table, which Linux does not use any more and Talos does (' "$blank"
+	r 'dd if=/dev/zero of=/dev/vdb bs=512 seek=1 count=2047 conv=notrunc,fsync status=none' </dev/null
+	install new . --dry-run
+	ok "with nothing in sector 1 it is no table for Talos either" same "$rc" 0 || true
+	r 'set -e; printf x | dd of=/dev/vdb bs=512 seek=1 conv=notrunc,fsync status=none; wipefs -q -a -t gpt /dev/vdb; udevadm settle; mount -o ro,noload /dev/vdb1 /mnt; grep -qx kept /mnt/file; umount /mnt' </dev/null
+	other="$(sum /dev/vdb)"
+	install new .
+	done_well || { rescue_off; return 0; }
+	rescue_off
+	start table uefi "$BOOT_MEM" "$WORK/system.img,$WORK/table.img"
+	talos table new web-01 10.0.2.15/32 || true
+	ok "it makes its own partition EPHEMERAL" soon 60 says table new 'EPHEMERAL.*ready.*/dev/vda' get volumestatus || true
+	talos_off table new
+	ok "the other disk is as it was" same "$(sha256 < "$WORK/table.img")" "$other" || true
+	rm -f "$WORK/table.img"
+}
+
+case_old_talos() {
+	local blank other
+	old
+	config new controlplane web-01 < /dev/null
+	disk system; disk volumes 10
+	rescue "$WORK/system.img,$WORK/old.img,$WORK/volumes.img"
+	blank="$(sum /dev/vda)"; other="$(sum /dev/vdb)"
+	install new .
+	refused /dev/vda '/dev/vdb holds the disk of a Talos machine (' "$blank"
+	ok "all three names are in it" grep -q '(EPHEMERAL, META, STATE)\|(META, STATE, EPHEMERAL)' <<< "$out" || true
+	ok "and the older Talos is as it was" same "$(sum /dev/vdb)" "$other" || true
+	# the same bytes in a logical volume, as Proxmox VE keeps a machine's disk
+	r 'set -e; sgdisk -n 1:0:0 -t 1:8e00 /dev/vdc; partx -u /dev/vdc; udevadm settle; pvcreate -q /dev/vdc1; vgcreate -q pve /dev/vdc1; lvcreate -q -y -n vm-100-disk-0 -L 8G pve; dd if=/dev/vdb of=/dev/pve/vm-100-disk-0 bs=4M conv=sparse,fsync status=none; vgchange -q -an pve; sgdisk --zap-all /dev/vdb; dd if=/dev/zero of=/dev/vdb bs=1M count=1; blockdev --rereadpt /dev/vdb' </dev/null >/dev/null 2>&1
+	other="$(sum /dev/vdc)"
+	install new .
+	refused /dev/vda '/dev/pve/vm-100-disk-0 holds the disk of a Talos machine (' "$blank"
+	ok "the disk with the volume is as it was, and the volume is closed again" same "$(sum /dev/vdc) $(r 'ls /dev/mapper | grep -c pve || true' </dev/null)" "$other 0" || true
+	install new '.talos.erase_others = true'
+	done_well || { rescue_off; return 0; }
+	ok "the disks that were erased hold no signature" r '[ -z "$(wipefs /dev/vdb /dev/vdc)" ]' </dev/null || true
+	clean new
+	rescue_off
+	start new uefi "$BOOT_MEM" "$WORK/system.img,$WORK/old.img,$WORK/volumes.img"
+	talos new new web-01 10.0.2.15/32 || true
+	talos_off new new
+	rm -f "$WORK/old.img" "$WORK/volumes.img"
+}
+
+# looked WHAT REFUSAL: what the script on standard input makes on vdb to
+# vde, and stops again, is looked at with a dry run: refused with these
+# words, or all is well where there are none
+looked() {
+	r 'vgs --noheadings -o vg_name | while read -r g; do vgchange -q -an "$g"; done; mdadm --stop --scan; for d in b c d e; do dd if=/dev/zero of=/dev/vd$d bs=4M conv=fsync; done; udevadm settle; true' </dev/null >/dev/null 2>&1
+	r 'cat > /run/made.sh; { bash -ex /run/made.sh </dev/null && udevadm settle; } > /run/made.out 2>&1 || { tail -n 20 /run/made.out; exit 1; }' || { ok "$1 is made" false || true; return 0; }
+	before="$(sums)"
+	LIMIT=300 install new . --dry-run
+	# (what hangs in the kernel holds the disks: nothing can come after it)
+	[ "$rc" != 124 ] || { echo "    FAILED: $1: the look does not end"; exit 1; }
+	if [ -n "$2" ]; then ok "$1: refused with status 2 (it is $rc): $(grep '^install.sh' <<< "$out" | head -n 1 | cut -c13-100)" same "$rc:$(grep -cF -- "install.sh: $2 cannot be looked into without a write to its disk" <<< "$out")" 2:1 || true
+	else ok "$1: looked at (the status is $rc)" same "$rc:$(grep -c '^==> dry run: stopping here' <<< "$out")" 0:1 || true; fi
+	ok "and no byte on its disks is another one" same "$(sums)" "$before" || true
+}
+sums() { local d; for d in b c d e; do sum "/dev/vd$d"; done; }
+case_look() {
+	local d list="" before=""
+	config new controlplane web-01 < /dev/null
+	disk system
+	for d in b c d e; do rm -f "$WORK/look-$d.img"; truncate -s 300M "$WORK/look-$d.img"; list="$list,$WORK/look-$d.img"; done
+	rescue "$WORK/system.img$list"
+	# (nobody starts them again behind the test's back)
+	r 'printf "activation {\n auto_activation_volume_list = []\n}\n" > /etc/lvm/lvmlocal.conf; mkdir -p /run/udev/rules.d; for f in /usr/lib/udev/rules.d/*md-raid-assembly.rules; do ln -s /dev/null "/run/udev/rules.d/${f##*/}"; done; udevadm control --reload' </dev/null
+	looked "a thin pool on volumes and an array that misses a disk" "" <<'M'
+pvcreate -q /dev/vdb; vgcreate -q g /dev/vdb
+lvcreate -y -q --type thin-pool -L 100M -n pool g; lvcreate -q -V 200M -T g/pool -n t; mkfs.ext4 -q /dev/g/t; vgchange -q -an g
+mdadm --create /dev/md0 --run -l5 -n3 -e1.2 --bitmap=none --assume-clean /dev/vdc /dev/vdd /dev/vde
+mkfs.ext4 -q /dev/md0; udevadm settle; mdadm --stop /dev/md0
+mdadm --zero-superblock /dev/vde
+M
+	looked "a thin pool on a RAID1 volume" "the volume g/t" <<'M'
+pvcreate -q /dev/vdb /dev/vdc; vgcreate -q g /dev/vdb /dev/vdc
+lvcreate -y -q --type raid1 -m1 -L 100M -n pool g; lvconvert -y --type thin-pool g/pool
+lvcreate -q -V 200M -T g/pool -n t; mkfs.ext4 -q /dev/g/t; vgchange -q -an g
+M
+	looked "a thin pool behind a cache" "the volume g/t" <<'M'
+pvcreate -q /dev/vdb /dev/vdc; vgcreate -q g /dev/vdb /dev/vdc
+lvcreate -y -q -L 200M -n pool g /dev/vdb; lvcreate -y -q -L 64M -n fast g /dev/vdc
+lvconvert -y --type cache --cachemode writeback --cachevol g/fast g/pool; lvconvert -y --type thin-pool g/pool
+lvcreate -q -V 200M -T g/pool -n t; mkfs.ext4 -q /dev/g/t; vgchange -q -an g
+M
+	looked "a RAID5 with a log of its parity" "the RAID array on /dev/vdb, /dev/vdc and /dev/vdd" <<'M'
+mdadm --create /dev/md0 --run -l5 -n3 -e1.2 --consistency-policy=ppl --assume-clean /dev/vdb /dev/vdc /dev/vdd
+mkfs.ext4 -q /dev/md0; udevadm settle; mdadm --stop /dev/md0
+M
+	install new '.talos.erase_others = true' --dry-run
+	ok "no refusal where its disks are erased (the status is $rc), and it stays closed" same "$rc:$(sums)" "0:$before" || true
+	# (as udev leaves it at a start of the rescue system)
+	looked "a RAID5 with a journal, one disk missing, put together and not started" "the RAID array on /dev/vdb, /dev/vdc and /dev/vde" <<'M'
+mdadm --create /dev/md0 --run -l5 -n3 -e1.2 --write-journal /dev/vde --assume-clean /dev/vdb /dev/vdc /dev/vdd
+mkfs.ext4 -q /dev/md0; udevadm settle; mdadm --stop /dev/md0
+mdadm --zero-superblock /dev/vdd; for d in b c e; do mdadm -I /dev/vd$d; done
+[ "$(cat /sys/class/block/md*/md/array_state)" = inactive ]
+M
+	rescue_off
+}
+
+case_refused() {
+	local blank
+	disk system
+	rescue "$WORK/system.img"; blank="$(sum /dev/vda)"
+	config wrong-key controlplane web-01 <<'DOC'
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: PLANTED-NAME-1
+addres: PLANTED-ADDRESS-1
+DOC
+	config good controlplane web-01 < /dev/null
+	install wrong-key .
+	refused /dev/vda 'unknown keys: addres' "$blank"
+	ok "no value of the file is in it" same "$(grep -c PLANTED <<< "$out" || true)" 0 || true
+	clean wrong-key
+	install good '.storage |= sub("near"; "wrong-image")'
+	refused /dev/vda 'does not have the checksum of the manifest' "$blank"
+	install good '.storage |= sub("near"; "wrong-talosctl")'
+	refused /dev/vda 'talosctl from ' "$blank"
+	clean good
+	rescue_off
+}
+
+# faults: a command of the rescue system fails, changes something or never
+# ends as it should. Each command that install.sh calls after "writing
+# begins" is counted, and at the one with the number in /run/at
+#   TERM    the installer gets the signal while the command runs
+#   KILL    the installer and all it started are killed 0.3 s after the
+#           command began: in the middle of the image, and right after each
+#           of the short ones
+# and with these, whatever the number:
+#   SPOIL   a byte of the configuration changes once STATE is on the disk
+#   SPOIL2  the same once the partition table is there
+faults() {
+	r 'mkdir -p /run/wrap && cat > /run/wrap/fault && chmod 755 /run/wrap/fault && cd /run/wrap && for c in wipefs sgdisk dd blockdev partx mount umount sync cmp zstd; do ln -s fault $c; done' <<'FAULT'
+#!/bin/bash
+c="${0##*/}"; real="$(PATH="${PATH#/run/wrap:}" command -v "$c")"
+grep -q '^==> writing begins$' /run/out || exec "$real" "$@"
+exec 9>/run/steps.lock; flock 9; n=$(($(cat /run/n) + 1)); echo $n > /run/n; echo "$n $c $*" >> /run/steps; flock -u 9; exec 9>&-
+how="$(cat /run/how)"
+spoil() { local at; at="$(dd if=/dev/vda bs=1M count=100 skip="$1" iflag=skip_bytes status=none | grep -abo -m 1 'version: v1alpha1' | head -n 1 | cut -d: -f1)"; printf X | dd of=/dev/vda bs=1 seek=$(($1 + at)) conv=notrunc,fsync status=none; blockdev --flushbufs /dev/vda; }
+PATH="${PATH#/run/wrap:}"
+case "$how $c $*" in
+"SPOIL dd "*/state.img*of=/dev/vda*) "$real" "$@"; for x in "$@"; do case "$x" in seek=*) spoil "${x#seek=}" ;; esac; done; exit 0 ;;
+"SPOIL2 mount "*norecovery*) spoil $(($(cat /sys/class/block/vda/vda5/start) * 512)) ;;
+esac
+[ "$n" = "$(cat /run/at)" ] || exec "$real" "$@"
+case "$how" in
+TERM) kill -TERM "$(cat /run/pid)" ;;
+KILL) "$real" "$@" <&0 & sleep 0.3; kill -KILL -- "-$(cat /run/pid)" ;;
+esac
+exec "$real" "$@"
+FAULT
+}
+# broken CFG HOW N: an installation with that fault, in a group of its own
+broken() {
+	spec "$1" . | r 'umask 077; cat > /tmp/ump-install.json'
+	rc=0
+	out="$(r "echo $2 > /run/how; echo $3 > /run/at; echo 0 > /run/n; : > /run/steps; : > /run/out; install -d -m 700 /run/ump-install
+		PATH=/run/wrap:\$PATH setsid bash -c 'echo \$\$ > /run/pid; exec bash /tmp/ump-install.sh --spec /tmp/ump-install.json --record /run/ump-install/record' > /run/out 2>&1 < /dev/null; rc=\$?
+		sleep 0.2; cat /run/out; exit \$rc" </dev/null 2>/dev/null)" || rc=$?
+	printf '%s %s:\n%s\n' "$2" "$3" "$out" >> "$WORK/run/rescue/install.txt"
+}
+# tables: whether the first and the last MiB of the disk hold anything
+# (the last one may after a wipe: sgdisk clears the header of Talos's
+# second table, but looks for its entries where other tables have them)
+tables() { r 'blockdev --flushbufs /dev/vda; s=$(blockdev --getsize64 /dev/vda); for at in 0 $((s - 1048576)); do if dd if=/dev/vda bs=1M count=1 skip=$at iflag=skip_bytes,direct status=none | cmp -s -n 1048576 - /dev/zero; then echo no; else echo yes; fi; done | paste -sd/ -' </dev/null; }
+# started CFG SECONDS: what each firmware makes of the disk as it is now,
+# while the rescue system goes on
+started() {
+	local f
+	for f in uefi bios; do rm -rf "$WORK/run/try-$f"; start "try-$f" "$f" 2560 "$WORK/system.img:boot:asis"; done
+	for f in uefi bios; do ask "try-$f" "$1" "$2" > "$WORK/run/try-$f/what" & asks[${#asks[@]}]=$!; done
+	wait "${asks[@]}"; asks=()
+	for f in uefi bios; do stop "try-$f"; done
+	echo "$(cat "$WORK/run/try-uefi/what")/$(cat "$WORK/run/try-bios/what")"
+}
+asks=()
+
+case_spoilt() {
+	local how
+	disk system
+	config new controlplane web-01 < /dev/null
+	rescue "$WORK/system.img"; faults
+	for how in SPOIL SPOIL2; do
+		broken new "$how" 0
+		printf '%s\n' "$out" | grep '^install.sh' | sed 's/^/    /'
+		ok "status 1 (it is $rc)" same "$rc" 1 || true
+		ok "the reason: the configuration does not read back the same" grep -q '^install.sh: the machine configuration does not read back the same from /dev/vda' <<< "$out" || true
+		ok "neither partition table is there" same "$(tables)" no/no || true
+		ok "neither firmware starts anything" same "$(started new 60)" nothing/nothing || true
+		clean new
+	done
+	rescue_off
+}
+
+# each_step HOW: an older Talos on the disk again (from the storage: on a
+# disk of its own it would be a reason to refuse), the fault at one command
+# after the other, and what then starts. It has not run yet: its first
+# start takes the other firmware's boot loader away
+each_step() {
+	local how="$1" n steps wiped got t say at want
+	local -i good
+	disk system
+	config old controlplane old-01 < /dev/null
+	config new controlplane web-01 < /dev/null
+	rescue "$WORK/system.img"
+	install old .; done_well || { rescue_off; return 0; }
+	# (its STATE ends before these 4.5 GB do)
+	r 'dd if=/dev/vda bs=4M count=1100 status=none | zstd -1 -c' </dev/null > "$WORK/storage/files/old.zst"
+	r 'dd if=/dev/vda bs=1M count=1 status=none' </dev/null > "$WORK/storage/files/old.table"
+	faults
+	at="http://10.0.2.2:$HTTP/files"
+	again() { r "blkdiscard -f /dev/vda && curl -fsS $at/old.zst | zstd -dc | dd of=/dev/vda bs=4M iflag=fullblock conv=sparse,notrunc && sgdisk -e /dev/vda && sync && { blockdev --rereadpt /dev/vda || partx -u /dev/vda; } && udevadm settle" </dev/null >/dev/null 2>&1; }
+	again || { ok "the older Talos is on the disk again" false || true; rescue_off; return 0; }
+	got="$(started old 60)"; ok "before the installation the older Talos starts with either firmware: $got" same "$got" ours/ours || true
+	broken new NONE 0
+	ok "without a fault: installed" same "$rc" 0 || { printf '%s\n' "$out" | tail -n 5; rescue_off; return 0; }
+	steps="$(r 'cat /run/n' </dev/null)"; r 'cat /run/steps' </dev/null > "$WORK/run/rescue/steps-$how.txt"
+	# (from the image on, nothing of what was there before is left)
+	wiped="$(awk '$2 == "zstd" {print $1; exit}' "$WORK/run/rescue/steps-$how.txt")"
+	got="$(started new 60)"; ok "and it starts with either firmware: $got" same "$got" ours/ours || true
+	for ((n = 1; n <= steps; n++)); do
+		if [ "$n" -le "$((wiped + 1))" ]; then again || true; else r "sgdisk --zap-all /dev/vda; curl -fsS $at/old.table | dd of=/dev/vda bs=1M count=1 iflag=fullblock conv=notrunc; sgdisk -e /dev/vda; blockdev --rereadpt /dev/vda; udevadm settle; true" </dev/null >/dev/null 2>&1; fi
+		broken new "$how" "$n"
+		say="$(r "awk '\$1 == $n {\$1 = \"\"; print}' /run/steps" </dev/null | cut -c1-90)"
+		t="$(tables)"; got="$(started new 60)"
+		if [ "$how" = TERM ]; then
+			# (the last ones clear up after an installation that is done)
+			if grep -q '^==> installed: ' <<< "$out"; then want="0 yes/yes ours/ours"; else want="1 no/no nothing/nothing"; fi
+			ok "$n$say: status $rc, tables $t, starts $got" same "$rc $t $got" "$want" || printf '%s\n' "$out" | tail -n 5
+			r '[ ! -e /tmp/ump-install.json ] && [ ! -e /run/ump-talos ]' </dev/null || { echo "    FAILED: something is left of it"; bad=$((bad + 1)); }
+		else
+			# nothing, or a Talos that has its configuration: the older one
+			# (another) until it is wiped, the new one (ours) after that. An
+			# open one never. (silent: a boot loader that finds nothing more)
+			good=1
+			for want in "${got%/*}" "${got#*/}"; do case "$want:$((n < wiped))" in nothing:?|another:1|silent:1|ours:0) ;; *) good=0 ;; esac; done
+			ok "$n$say: tables $t, starts $got" [ "$good" = 1 ] || true
+		fi
+	done
+	broken new NONE 0; ok "and once more without a fault: installed" same "$rc" 0 || true
+	clean new
+	rescue_off
+}
+case_term() { each_step TERM; }
+case_kill() { each_step KILL; }
+
+near_storage
+echo "==> $OS $VERSION, $ARCH$([ "$emulated" = 0 ] || echo " (emulated)"), rescue system $(jq -r .version "$RESCUE/manifest.json" 2>/dev/null)"
+failed=""
+for c in "${cases[@]}"; do
+	bad=0; t0="$(now)"
+	echo "==> $c"
+	"case_${c//-/_}"
+	for f in "$WORK"/run/*/pid; do if [ -s "$f" ]; then stop "$(basename "$(dirname "$f")")"; fi; done
+	[ "$bad" = 0 ] || failed="$failed $c"
+	echo "==> $c: $([ "$bad" = 0 ] && echo ok || echo "$bad FAILED") ($(($(now) - t0)) s)"
+done
+[ -z "$failed" ] || { echo "==> failed:$failed"; exit 1; }
+echo "==> ok"

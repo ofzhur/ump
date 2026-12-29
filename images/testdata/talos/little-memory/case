@@ -1,0 +1,3 @@
+# too little memory for the larger of the two files and what comes with it
+disk nvme0n1 512110190592 model=EXAMPLE-1
+memory=700000

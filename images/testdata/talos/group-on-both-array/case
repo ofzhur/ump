@@ -1,0 +1,7 @@
+# the same with an array between: the group is seen when the array runs
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=2
+dev nvme0n1p1 part nvme0n1 partn=1
+array md0 sda1
+groups='aaaa-0|vg0|/dev/md0
+aaaa-0|vg0|/dev/nvme0n1p1'

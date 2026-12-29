@@ -27,7 +27,11 @@ with `make rescue-test`, over the network from `ump pxe serve` with
 `make pxe-test`, and installs a system from there by itself with `make
 pxe-install-test`. On Debian and Ubuntu these need the packages
 `qemu-system-x86`, `qemu-utils`, `ovmf`, `ipxe` and `jq`, and `/dev/kvm`
-writable (the group `kvm`) to be fast. See
+writable (the group `kvm`) to be fast. ump builds no image of Talos:
+`images/talos/build.sh VERSION` writes its manifests, and `make
+talos-test` installs it in QEMU and starts it, which every new minor
+version of Talos has to pass before its manifests are uploaded
+([Talos](images/talos/README.md)). See
 [the rescue image](images/rescue/README.md) and
 [the base images](images/base/README.md).
 

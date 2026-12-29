@@ -1,0 +1,3 @@
+# DHCP, and a static IPv6 address
+disk nvme0n1 512110190592 model=EXAMPLE-1
+change='.network.uplink = {mac: "52:54:00:12:34:56", ipv4: {mode: "dhcp"}, ipv6: {mode: "static", address: "2001:db8:1::2/64", gateway: "FE80::1"}}'

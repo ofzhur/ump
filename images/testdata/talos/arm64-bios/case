@@ -1,0 +1,3 @@
+# arm64 without UEFI
+disk nvme0n1 512110190592 model=EXAMPLE-1
+machine=aarch64; efi=0

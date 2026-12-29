@@ -1,0 +1,7 @@
+case: duplicate-named-document
+wrong in the file: LinkConfig PLANTED-NAME-1 is there twice
+command: talosctl validate --mode cloud --config duplicate-named-document.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+duplicate document v1alpha1/LinkConfig/PLANTED-NAME-1 is not allowed (line 290)

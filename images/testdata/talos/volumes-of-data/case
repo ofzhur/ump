@@ -1,0 +1,12 @@
+# somebody's data on LVM, thin and not, on an array and on a disk: looked
+# into without a write, and closed again
+disk nvme0n1 512110190592 parts=2
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+disk sdc 512110190592
+array md0 sda1,sdb1
+array md1 sdc
+groups='aaaa-0|vg0|/dev/md0'
+volume vg0/files -wi------- linear md0
+volume vg0/pool twi------- thin-pool md0
+volume vg0/thin-one Vwi------- thin md0 table=u-data

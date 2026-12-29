@@ -1,0 +1,7 @@
+case: bad-ca-key-pem
+wrong in the file: machine.ca.key is base64 of PLANTED-KEY-1, no PEM
+command: talosctl validate --mode cloud --config bad-ca-key-pem.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+bad-ca-key-pem.yaml is valid for cloud mode
+--- stderr

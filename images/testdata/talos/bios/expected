@@ -1,0 +1,64 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+==> machine: amd64, BIOS firmware, 16 CPUs, 64198 MB RAM
+==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disk: /dev/nvme0n1 (476G SSD EXAMPLE-1), erased whole
+==>   /dev/sda (3T HDD sata): stays as it is; it has a boot partition, and the firmware may start that system first
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+==> system: Talos 1.15.0 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst
+==> fetching talosctl (159 MB) into memory
+==> talosctl has the checksum of the manifest
+==> machine configuration: 1 KB, valid for Talos 1.15.0
+==> fetching Talos's image (229 MB) into memory
+==> the image has the checksum of the manifest
+    sgdisk -e (the new table, in memory)
+    sgdisk -n 0:0:+100M -t 0:8300 -c 0:STATE (the new table, in memory)
+    sgdisk -G (the new table, in memory)
+==> writing begins
+    sgdisk --zap-all /dev/nvme0n1
+    wipefs -af /dev/nvme0n1
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
+    sync
+    dd of=/dev/nvme0n1 bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none
+    dd if=/run/ump-talos/state.img of=/dev/nvme0n1 bs=1M seek=4303355904 oflag=seek_bytes conv=notrunc,fsync status=none
+==> the image and the machine configuration are written, and the configuration reads back the same; the partition table comes last
+    dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 skip=512109142016 seek=512109142016 iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
+    mount -t xfs -o ro,norecovery,nodev,nosuid,noexec /dev/nvme0n1p5 /run/ump-talos/state
+    sgdisk -v /dev/nvme0n1
+    sync
+==> record: /run/ump-install/record
+==> installed: talos-1.15 1.15.0 as web-01 on /dev/nvme0n1; reboot to start it
+(exit status 0)
+--- the record
+os=talos-1.15
+image_version=1.15.0
+installed=THEN
+profile=talos-1.15
+layout=inline
+disks=/dev/nvme0n1
+boot_disk=/dev/nvme0n1
+hostname=web-01
+talos_platform=metal
+talos_schematic=376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
+interfaces=uplink=52:54:00:12:34:56
+uplink=uplink
+--- added to the machine configuration
+---
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: uplink
+selector:
+  match: mac(link.permanent_addr) == "52:54:00:12:34:56"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: uplink
+up: true
+addresses:
+  - address: 192.0.2.10/32
+routes:
+  - destination: 192.0.2.1/32
+  - gateway: 192.0.2.1

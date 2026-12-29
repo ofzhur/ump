@@ -1,0 +1,7 @@
+case: no-apiversion
+wrong in the file: a document with kind and without apiVersion
+command: talosctl validate --mode cloud --config no-apiversion.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document /HostnameConfig/ (line 281): missing apiVersion

@@ -1,0 +1,7 @@
+case: bad-volume
+wrong in the file: VolumeConfig: name and minSize
+command: talosctl validate --mode cloud --config bad-volume.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/VolumeConfig/PLANTED-VOLUME-1 (line 285): error decoding VolumeConfig to *block.VolumeConfigV1Alpha1: yaml: construct errors: line 289: strconv.ParseFloat: parsing "": invalid syntax

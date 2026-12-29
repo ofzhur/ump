@@ -1,0 +1,4 @@
+# valid, with a warning that shows a value
+disk nvme0n1 512110190592 model=EXAMPLE-1
+warns="WARNING: \"$SECRET\" is deprecated
+"

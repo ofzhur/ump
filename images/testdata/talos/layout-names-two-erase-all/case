@@ -1,0 +1,4 @@
+# the layout's target fits two, and all are to be erased
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk nvme1n1 512110190592 model=EXAMPLE-1
+change='.disks = [] | .layout.parts[0].target = ["^/dev/nvme"]'; talos='.erase_others = true'

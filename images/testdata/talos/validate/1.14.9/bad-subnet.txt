@@ -1,0 +1,7 @@
+case: bad-subnet
+wrong in the file: KubeNetworkConfig: podSubnets
+command: talosctl validate --mode cloud --config bad-subnet.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/KubeNetworkConfig/ (line 84): error decoding KubeNetworkConfig to *k8s.KubeNetworkConfigV1Alpha1: yaml: construct errors: line 88: netip.ParsePrefix("PLANTED-SUBNET-1"): no '/'

@@ -1,0 +1,7 @@
+case: type-map-for-text
+wrong in the file: machine.token is a mapping
+command: talosctl validate --mode cloud --config type-map-for-text.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: yaml: construct errors: line 6: cannot construct !!map into string

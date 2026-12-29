@@ -1,0 +1,13 @@
+case: missing-cluster
+wrong in the file: no cluster
+command: talosctl validate --mode cloud --config missing-cluster.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* v1alpha1.Config: 1 error occurred:
+	* cluster instructions are required
+
+
+
+

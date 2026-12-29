@@ -1,0 +1,7 @@
+case: yaml-not-utf8
+wrong in the file: bytes that are not UTF-8
+command: talosctl validate --mode cloud --config yaml-not-utf8.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in reader at <unknown position>: invalid leading UTF-8 octet (value: 255)

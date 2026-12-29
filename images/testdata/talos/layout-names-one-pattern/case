@@ -1,0 +1,4 @@
+# the layout's target is a pattern that fits one of them
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 4000787030016 tran=sata rota=1
+change='.disks = [] | .layout.parts[0].target = ["^/dev/nvme"]'

@@ -1,0 +1,166 @@
+1.14.9 bad-address: line 289: a value of another form than Talos wants
+1.14.9 bad-ca-base64: line 8: a value of another form than Talos wants
+1.14.9 bad-ca-document-key: (text withheld: it may hold a secret)
+1.14.9 bad-ca-key-base64: line 8: a value of another form than Talos wants
+1.14.9 bad-cluster-secret: (text withheld: it may hold a secret)
+1.14.9 bad-endpoint-url: line 67: a value of another form than Talos wants
+1.14.9 bad-endpoint: (text withheld: it may hold a secret)
+1.14.9 bad-expression-variable: (text withheld: it may hold a secret)
+1.14.9 bad-expression: (text withheld: it may hold a secret)
+1.14.9 bad-machine-type: (text withheld: it may hold a secret)
+1.14.9 bad-registry-auth: line 288: a value of another form than Talos wants
+1.14.9 bad-service-account-key: (text withheld: it may hold a secret)
+1.14.9 bad-subnet: line 88: a value of another form than Talos wants
+1.14.9 bad-sysctl: line 288: a value of another form than Talos wants
+1.14.9 bad-volume: line 289: a value of another form than Talos wants
+1.14.9 bad-wireguard-key: (text withheld: it may hold a secret)
+1.14.9 conflict-endpoint: (text withheld: it may hold a secret)
+1.14.9 conflict-hostname-fields: 'auto' and 'hostname' cannot be set at the same time
+1.14.9 conflict-hostname: static hostname is already set in v1alpha1 config
+1.14.9 duplicate-document: line 285: a second document HostnameConfig
+1.14.9 duplicate-key: line 7: a value of another form than Talos wants
+1.14.9 duplicate-main: line 285: a second document v1alpha1
+1.14.9 duplicate-named-document: line 290: a second document LinkConfig
+1.14.9 empty: config not found
+1.14.9 kind-is-a-list: line 286: a value of another form than Talos wants
+1.14.9 made-by-1.15.0-controlplane: line 52: a kind of document that Talos 1.14.9 does not know: DiskSMARTConfig
+1.14.9 made-by-1.15.0-worker: v1alpha1, line 1: unknown keys: machine.features.trustdCheckExtKeyUsage
+1.14.9 missing-ca-key: issuing CA key is required for controlplane nodes (.machine.ca.key)
+1.14.9 missing-ca: (text withheld: it may hold a secret); issuing CA is required (.machine.ca)
+1.14.9 missing-cluster: cluster instructions are required
+1.14.9 missing-kubeclusterconfig: cluster name and endpoint are required when Kubernetes is configured
+1.14.9 missing-machine: machine instructions are required; (text withheld: it may hold a secret)
+1.14.9 missing-main: (text withheld: it may hold a secret)
+1.14.9 missing-name: (text withheld: it may hold a secret)
+1.14.9 missing-parent: (text withheld: it may hold a secret)
+1.14.9 missing-type: (text withheld: it may hold a secret)
+1.14.9 no-apiversion: line 281: missing apiVersion
+1.14.9 no-kind: v1alpha1, line 285: unknown keys: apiVersion, hostname
+1.14.9 persist-false: .persist should be enabled
+1.14.9 post-quantum: line 52: a kind of document that Talos 1.14.9 does not know: DiskSMARTConfig
+1.14.9 several-errors: (text withheld: it may hold a secret)
+1.14.9 type-list-for-text: line 6: a value of another form than Talos wants
+1.14.9 type-long-text-for-bool: line 3: a value of another form than Talos wants
+1.14.9 type-map-for-text: line 6: a value of another form than Talos wants
+1.14.9 type-null-in-interfaces: (text withheld: it may hold a secret)
+1.14.9 type-several: line 3: a value of another form than Talos wants
+1.14.9 type-text-for-bool: line 3: a value of another form than Talos wants
+1.14.9 type-text-for-duration: line 54: a value of another form than Talos wants
+1.14.9 type-text-for-list: line 10: a value of another form than Talos wants
+1.14.9 type-text-for-machine: line 4: a value of another form than Talos wants
+1.14.9 type-text-for-map: line 7: a value of another form than Talos wants
+1.14.9 type-text-for-number: line 116: a value of another form than Talos wants
+1.14.9 unknown-apiversion: line 281: a kind of document that Talos 1.14.9 does not know: HostnameConfig
+1.14.9 unknown-key-as-secret: v1alpha1, line 1: unknown keys: machine.(a name withheld)
+1.14.9 unknown-key-document: HostnameConfig, line 281: unknown keys: hostnam
+1.14.9 unknown-key-in-list: v1alpha1, line 1: unknown keys: machine.network.interfaces.adress, machine.network.interfaces.mtuu
+1.14.9 unknown-key-machine: v1alpha1, line 1: unknown keys: machine.tokn
+1.14.9 unknown-key-map: v1alpha1, line 1: unknown keys: machine.sekrets.deep.token, machine.sekrets.list.name
+1.14.9 unknown-key-multiline: v1alpha1, line 1: unknown keys: machine.nots
+1.14.9 unknown-key-named-document: LinkConfig, line 285: unknown keys: addres
+1.14.9 unknown-key-nested: v1alpha1, line 1: unknown keys: machine.ca.kye
+1.14.9 unknown-key-top: v1alpha1, line 1: unknown keys: clustr.secret
+1.14.9 unknown-keys-in-two-documents: v1alpha1, line 1: unknown keys: machine.tokn
+1.14.9 unknown-kind-as-secret: line 285: a kind of document that Talos 1.14.9 does not know: (a name withheld)
+1.14.9 unknown-kind: line 285: a kind of document that Talos 1.14.9 does not know: HostnamConfig
+1.14.9 warning-install: UnattendedInstallConfig config is incompatible with v1alpha1 config (.machine.install)
+1.14.9 warning-machine-type: (text withheld: it may hold a secret)
+1.14.9 yaml-alias: line 6: this is no YAML
+1.14.9 yaml-binary: line 6: this is no YAML
+1.14.9 yaml-colon: line 6: this is no YAML
+1.14.9 yaml-control: this is no YAML
+1.14.9 yaml-indent: line 7: this is no YAML
+1.14.9 yaml-list: line 1: expected a YAML document
+1.14.9 yaml-not-utf8: this is no YAML
+1.14.9 yaml-open-quote: line 6: this is no YAML
+1.14.9 yaml-scalar: line 1: expected a YAML document
+1.14.9 yaml-tab: line 5: this is no YAML
+1.15.0 bad-address: line 327: a value of another form than Talos wants
+1.15.0 bad-ca-base64: line 8: a value of another form than Talos wants
+1.15.0 bad-ca-document-key: (text withheld: it may hold a secret)
+1.15.0 bad-ca-key-base64: line 8: a value of another form than Talos wants
+1.15.0 bad-cluster-secret: (text withheld: it may hold a secret)
+1.15.0 bad-endpoint-url: line 72: a value of another form than Talos wants
+1.15.0 bad-endpoint: (text withheld: it may hold a secret)
+1.15.0 bad-expression-variable: (text withheld: it may hold a secret)
+1.15.0 bad-expression: (text withheld: it may hold a secret)
+1.15.0 bad-machine-type: (text withheld: it may hold a secret)
+1.15.0 bad-registry-auth: line 326: a value of another form than Talos wants
+1.15.0 bad-service-account-key: (text withheld: it may hold a secret)
+1.15.0 bad-subnet: line 93: a value of another form than Talos wants
+1.15.0 bad-sysctl: line 326: a value of another form than Talos wants
+1.15.0 bad-volume: line 327: a value of another form than Talos wants
+1.15.0 bad-wireguard-key: (text withheld: it may hold a secret)
+1.15.0 conflict-endpoint: (text withheld: it may hold a secret)
+1.15.0 conflict-hostname-fields: 'auto' and 'hostname' cannot be set at the same time
+1.15.0 conflict-hostname: static hostname is already set in v1alpha1 config
+1.15.0 duplicate-document: line 323: a second document HostnameConfig
+1.15.0 duplicate-key: line 7: a value of another form than Talos wants
+1.15.0 duplicate-main: line 323: a second document v1alpha1
+1.15.0 duplicate-named-document: line 328: a second document LinkConfig
+1.15.0 empty: config not found
+1.15.0 kind-is-a-list: line 324: a value of another form than Talos wants
+1.15.0 missing-ca-key: issuing CA key is required for controlplane nodes (.machine.ca.key)
+1.15.0 missing-ca: (text withheld: it may hold a secret); issuing CA is required (.machine.ca)
+1.15.0 missing-cluster: cluster instructions are required
+1.15.0 missing-kubeclusterconfig: cluster name and endpoint are required when Kubernetes is configured
+1.15.0 missing-machine: machine instructions are required; (text withheld: it may hold a secret)
+1.15.0 missing-main: (text withheld: it may hold a secret)
+1.15.0 missing-name: (text withheld: it may hold a secret)
+1.15.0 missing-parent: (text withheld: it may hold a secret)
+1.15.0 missing-type: (text withheld: it may hold a secret)
+1.15.0 no-apiversion: line 319: missing apiVersion
+1.15.0 no-kind: v1alpha1, line 323: unknown keys: apiVersion, hostname
+1.15.0 persist-false: .persist should be enabled
+1.15.0 several-errors: (text withheld: it may hold a secret)
+1.15.0 type-list-for-text: line 6: a value of another form than Talos wants
+1.15.0 type-long-text-for-bool: line 3: a value of another form than Talos wants
+1.15.0 type-map-for-text: line 6: a value of another form than Talos wants
+1.15.0 type-null-in-interfaces: (text withheld: it may hold a secret)
+1.15.0 type-several: line 3: a value of another form than Talos wants
+1.15.0 type-text-for-bool: line 3: a value of another form than Talos wants
+1.15.0 type-text-for-duration: line 50: a value of another form than Talos wants
+1.15.0 type-text-for-list: line 10: a value of another form than Talos wants
+1.15.0 type-text-for-machine: line 4: a value of another form than Talos wants
+1.15.0 type-text-for-map: line 7: a value of another form than Talos wants
+1.15.0 type-text-for-number: line 123: a value of another form than Talos wants
+1.15.0 unknown-apiversion: line 319: a kind of document that Talos 1.15.0 does not know: HostnameConfig
+1.15.0 unknown-key-as-secret: v1alpha1, line 1: unknown keys: machine.(a name withheld)
+1.15.0 unknown-key-document: HostnameConfig, line 319: unknown keys: hostnam
+1.15.0 unknown-key-in-list: v1alpha1, line 1: unknown keys: machine.network.interfaces.adress, machine.network.interfaces.mtuu
+1.15.0 unknown-key-machine: v1alpha1, line 1: unknown keys: machine.tokn
+1.15.0 unknown-key-map: v1alpha1, line 1: unknown keys: machine.sekrets.deep.token, machine.sekrets.list.name
+1.15.0 unknown-key-multiline: v1alpha1, line 1: unknown keys: machine.nots
+1.15.0 unknown-key-named-document: LinkConfig, line 323: unknown keys: addres
+1.15.0 unknown-key-nested: v1alpha1, line 1: unknown keys: machine.ca.kye
+1.15.0 unknown-key-top: v1alpha1, line 1: unknown keys: clustr.secret
+1.15.0 unknown-keys-in-two-documents: v1alpha1, line 1: unknown keys: machine.tokn
+1.15.0 unknown-kind-as-secret: line 323: a kind of document that Talos 1.15.0 does not know: (a name withheld)
+1.15.0 unknown-kind: line 323: a kind of document that Talos 1.15.0 does not know: HostnamConfig
+1.15.0 warning-install: UnattendedInstallConfig config is incompatible with v1alpha1 config (.machine.install)
+1.15.0 warning-machine-type: (text withheld: it may hold a secret)
+1.15.0 yaml-alias: line 6: this is no YAML
+1.15.0 yaml-binary: line 6: this is no YAML
+1.15.0 yaml-colon: line 6: this is no YAML
+1.15.0 yaml-control: this is no YAML
+1.15.0 yaml-indent: line 7: this is no YAML
+1.15.0 yaml-list: line 1: expected a YAML document
+1.15.0 yaml-not-utf8: this is no YAML
+1.15.0 yaml-open-quote: line 16: this is no YAML
+1.15.0 yaml-scalar: line 1: expected a YAML document
+1.15.0 yaml-tab: line 6: this is no YAML
+made up 1: (text withheld: it may hold a secret)
+made up 2: (text withheld: it may hold a secret)
+made up 3: LinkConfig, line 7: unknown keys: (a name withheld), mtuu
+made up 4: (text withheld: it may hold a secret)
+made up 5: v1alpha1, unknown keys: tokn
+made up 6: v1alpha1, line 1: unknown keys: machine.tokn, machine.kye, machine.lst.deeper, machine.lst.(a name withheld), machine.lst.(a name withheld)
+made up 7: v1alpha1, line 1: unknown keys: aa, bb, cc, dd, ee, ff, gg, hh, ii, jj and 2 more
+made up 8: v1alpha1, line 1: unknown keys: (a name withheld), (a name withheld), (a name withheld), (a name withheld)
+made up 9: line 3: a kind of document that Talos 1.15.0 does not know: (a name withheld)
+made up 10: line 9: a second document (a name withheld)
+made up 11: this is no YAML
+made up 12: this is no YAML
+made up 13: (text withheld: it may hold a secret)
+made up 14: (text withheld: it may hold a secret)
+made up 15: (text withheld: it may hold a secret)

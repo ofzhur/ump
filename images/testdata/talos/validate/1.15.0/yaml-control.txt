@@ -1,0 +1,7 @@
+case: yaml-control
+wrong in the file: a control character
+command: talosctl validate --mode cloud --config yaml-control.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+decode error: yaml: control characters are not allowed (value: 1)

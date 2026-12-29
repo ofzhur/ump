@@ -1,0 +1,7 @@
+case: type-text-for-machine
+wrong in the file: machine is text
+command: talosctl validate --mode cloud --config type-text-for-machine.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: yaml: construct errors: line 4: cannot construct !!str `PLANTED...` into v1alpha1.MachineConfig

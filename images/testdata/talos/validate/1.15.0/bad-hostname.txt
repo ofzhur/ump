@@ -1,0 +1,8 @@
+case: bad-hostname
+wrong in the file: HostnameConfig: hostname
+command: talosctl validate --mode cloud --config bad-hostname.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+bad-hostname.yaml is valid for cloud mode
+--- stderr
+WARNING: hostname: name "PLANTED_HOST 1!" contains invalid character ' ' at position 12, it will not be written to /etc/hosts

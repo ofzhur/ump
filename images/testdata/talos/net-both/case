@@ -1,0 +1,6 @@
+# IPv4, and IPv6 with a gateway of the link
+disk nvme0n1 512110190592 model=EXAMPLE-1
+addresses='eth0 inet 192.0.2.10/26
+eth0 inet6 2001:db8:1::2/64'
+routes='eth0 4 192.0.2.1
+eth0 6 fe80::1'

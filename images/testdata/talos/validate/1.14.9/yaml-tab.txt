@@ -1,0 +1,7 @@
+case: yaml-tab
+wrong in the file: a tab at the start of a line
+command: talosctl validate --mode cloud --config yaml-tab.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in scanner (while scanning a plain scalar) at L5.C11-L6.C1: found a tab character that violates indentation

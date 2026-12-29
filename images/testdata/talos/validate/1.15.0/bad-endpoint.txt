@@ -1,0 +1,10 @@
+case: bad-endpoint
+wrong in the file: KubeClusterConfig: endpoint without https://
+command: talosctl validate --mode cloud --config bad-endpoint.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* KubeClusterConfig: cluster endpoint is invalid: hostname must not be blank
+
+

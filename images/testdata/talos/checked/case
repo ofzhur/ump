@@ -1,0 +1,6 @@
+# --checked: the other disk is erased, a third stays, the table gets the GUID
+# that was given
+disk nvme0n1 512110190592 model=EXAMPLE-1 serial=S1 parts=2
+disk nvme1n1 512110190592 model=EXAMPLE-1 serial=S2 parts=2
+disk nvme2n1 512110190592 model=EXAMPLE-1 serial=S3 parts=1
+checked=1; change='.erase = ["/dev/nvme1n1"] | .table_guids = {"/dev/nvme0n1": "5D0C3F6A-7A1B-4E52-9B0C-2F1E6D7C8B9A"}'

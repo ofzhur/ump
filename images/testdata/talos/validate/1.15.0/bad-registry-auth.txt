@@ -1,0 +1,7 @@
+case: bad-registry-auth
+wrong in the file: RegistryAuthConfig: username is a list
+command: talosctl validate --mode cloud --config bad-registry-auth.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/RegistryAuthConfig/registry.example.net (line 323): error decoding RegistryAuthConfig to *cri.RegistryAuthConfigV1Alpha1: yaml: construct errors: line 326: cannot construct !!seq into string

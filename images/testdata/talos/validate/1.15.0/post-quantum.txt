@@ -1,0 +1,7 @@
+case: post-quantum
+wrong in the file: nothing: made by 1.15.0 with --with-pqc
+command: talosctl validate --mode cloud --config post-quantum.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+post-quantum.yaml is valid for cloud mode
+--- stderr

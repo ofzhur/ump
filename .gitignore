@@ -10,6 +10,7 @@ images/base/out/
 images/nixos/out/
 images/arch/out/
 images/freebsd/out/
+images/talos/out/
 # editors and operating systems
 .DS_Store
 Thumbs.db

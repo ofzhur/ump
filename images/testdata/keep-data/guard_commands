@@ -1,4 +1,4 @@
-the commands that erase are in 4 functions (wipe_disks, make_layout, format, swap_on_target)
+the commands that erase are in 10 functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_write, tl_wipe, tl_zero, tl_put_back)
 the commands that delete, move and overwrite, by function:
   arch_pacstrap: mv: 1
   arch_pacstrap: rm -rf: 1
@@ -27,6 +27,9 @@ the commands that delete, move and overwrite, by function:
   kd_write: btrfs subvolume set-default: 2
   kd_write: mdadm --readwrite: 2
   kd_write: mv: 3
+  tl_end: rm -rf: 1
+  tl_start_volumes: blockdev --setro, --setrw: 1
   wipe_disks: rm -rf: 1
 	wipe_disks 	make_layout
+Talos ends before them
 called where keep is 0 alone

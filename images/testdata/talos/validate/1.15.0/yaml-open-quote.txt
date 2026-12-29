@@ -1,0 +1,7 @@
+case: yaml-open-quote
+wrong in the file: a quote that is not closed
+command: talosctl validate --mode cloud --config yaml-open-quote.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+decode error: yaml: line 16: found unexpected document indicator

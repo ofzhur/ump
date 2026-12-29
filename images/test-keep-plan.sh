@@ -308,10 +308,11 @@ guard_format() {
 	try "without --keep-data, as ever" ok format /dev/mapper/vg0-data xfs data
 }
 
-# guard_whole_disks: the steps that wipe and partition end at once in keep mode
+# guard_whole_disks: the steps that release, wipe and partition end at once
+# in keep mode
 guard_whole_disks() {
 	local f rc
-	for f in wipe_disks make_layout; do
+	for f in wipe_disks release_disks stop_arrays make_layout; do
 		eval "$(fn "$f")"
 		[ "$(type -t "$f")" = function ] || { echo "no $f() in install.sh"; return 1; }
 		keep=1; wrote=0; disks=(/dev/vda /dev/vdb); P_DISK=(/dev/vda); P_INDEX=(1); P_SIZE=(rest); P_FS=(ext4); P_MOUNT=(/); P_LABEL=(""); P_VG=(""); P_MD=(""); P_DEV=(/dev/vda1)
@@ -424,9 +425,12 @@ guard_verify() {
 # guard_commands: the commands that erase, delete, move and overwrite, and
 # where the script has them: those of whole disks in the whole-disk steps
 # and format() alone (and the swap file NixOS is built with, on the new
-# root); those keep-data works with (subvolumes deleted and renamed,
-# arrays made writable, the old system moved) in kd_write alone; and a
-# count of every such command by function, so that a new one shows
+# root), and in Talos's (tl_prepare makes its table and its file system in
+# files, tl_put_back stops the arrays that the look started); those
+# keep-data works with (subvolumes deleted and renamed, arrays made
+# writable, the old system moved) in kd_write alone; arrays and volumes
+# started for a look for reading only; and a count of every such command
+# by function, so that a new one shows
 guard_commands() {
 	local rc=0
 	: > "$WORK/counts"
@@ -436,17 +440,19 @@ guard_commands() {
 		/^[a-z_]+\(\) \{/ && !/\}[ \t]*(#.*)?$/ {if (depth++ == 0) {name = $1; sub(/\(\).*/, "", name)}}
 		$0 == "}" {if (--depth == 0) name = ""}
 		/^[ \t]*#/ {next}
-		/^for t in |^	mkfs\.ext4 mkfs\.vfat mkswap/ {next}
+		/^[ \t]*for t in |^	mkfs\.ext4 mkfs\.vfat mkswap/ {next}
+		# (a message that names one)
+		/^[ \t]*\[ -z "\$old" \] \|\| die "[^"]*"$/ {next}
 		{ where = (name == "" ? "the main script" : name); line = $0; sub(/[ \t]+#.*$/, "", line) }
-		/wipefs|sgdisk|mdadm --create|mdadm --stop|zero-superblock|pvcreate|vgcreate|lvcreate|vgremove|lvremove|pvremove|mkfs\.|mkswap|of="\$x"|blkdiscard|luksFormat|zpool (create|destroy|labelclear)/ {
-			if (name != "wipe_disks" && name != "make_layout" && name != "format" && name != "swap_on_target") { print "line " NR " (" where "): " $0; bad = 1 }
+		/wipefs|sgdisk|mdadm --create|mdadm --stop|zero-superblock|pvcreate|vgcreate|lvcreate|vgremove|lvremove|pvremove|mkfs\.|mkswap|of="\$(x|1|p|disk|boot_disk)"|blkdiscard|luksFormat|zpool (create|destroy|labelclear)/ {
+			if (name !~ /^(wipe_disks|stop_arrays|make_layout|format|swap_on_target|tl_prepare|tl_write|tl_wipe|tl_zero|tl_put_back)$/) { print "line " NR " (" where "): " $0; bad = 1 }
 			else seen[name]++
 		}
 		/btrfs subvolume (delete|create|set-default|snapshot)|mdadm --readwrite/ {
 			if (name != "kd_write") { print "line " NR " (" where "): " $0; bad = 1 }
 		}
-		/blockdev --set(ro|rw)/ { if (name != "kd_look" && name != "kd_unlook" && name != "kd_cleanup") { print "line " NR " (" where "): " $0; bad = 1 } }
-		/mdadm --assemble/ { if (name != "kd_detect" || $0 !~ /--readonly/) { print "line " NR " (" where "): " $0; bad = 1 } }
+		/blockdev --set(ro|rw)/ { if (name != "kd_look" && name != "kd_unlook" && name != "kd_cleanup" && !(name == "tl_start_volumes" && $0 !~ /--setrw/)) { print "line " NR " (" where "): " $0; bad = 1 } }
+		/mdadm --assemble/ { if ((name != "kd_detect" && name != "tl_start_arrays") || $0 !~ /--readonly/) { print "line " NR " (" where "): " $0; bad = 1 } }
 		function count(what) { n[where ": " what]++ }
 		/btrfs subvolume delete/ {count("btrfs subvolume delete")}
 		/btrfs subvolume create/ {count("btrfs subvolume create")}
@@ -461,7 +467,7 @@ guard_commands() {
 		/blockdev --set(ro|rw)/ {count("blockdev --setro, --setrw")}
 		END {
 			for (f in seen) k++
-			print "the commands that erase are in " k " functions (wipe_disks, make_layout, format, swap_on_target)"
+			print "the commands that erase are in " k " functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_write, tl_wipe, tl_zero, tl_put_back)"
 			for (x in n) print "  " x ": " n[x] > counts
 			exit bad
 		}
@@ -471,6 +477,8 @@ guard_commands() {
 	[ "$rc" = 0 ] || return 1
 	# and the two steps are called in one place, the branch without --keep-data
 	grep -nE '^[[:space:]]*(wipe_disks|make_layout)$' "$INSTALL" | sed 's/^[0-9]*://' | paste -sd' ' -
+	# Talos has left the script before it
+	awk '/^if \[ "\$tl" = 1 \]; then$/ {getline a; getline b; getline c; getline d; if (a ~ /tl_run$/ && b ~ /exit 0$/ && c == "fi" && d == "if [ \"$keep\" = 1 ]; then") found = 1} END {if (found) print "Talos ends before them"; else {print "Talos does not end before the whole-disk steps"; exit 1}}' "$INSTALL"
 	awk '/^if \[ "\$keep" = 1 \]; then$/ {getline a; getline b; getline c; getline d; getline e; if (a ~ /kd_write/ && b == "else" && c ~ /wipe_disks/ && d ~ /make_layout/ && e == "fi") found = 1} END {if (found) print "called where keep is 0 alone"; else {print "the call of the whole-disk steps is not where it was"; exit 1}}' "$INSTALL"
 }
 

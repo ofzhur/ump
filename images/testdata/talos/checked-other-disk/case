@@ -1,0 +1,4 @@
+# --checked: another disk is under the name right before the first write
+disk nvme0n1 512110190592 serial=S1
+disk nvme1n1 512110190592 serial=S2
+checked=1; later='echo S9 > "$M/sys/block/nvme0n1/device/serial"'

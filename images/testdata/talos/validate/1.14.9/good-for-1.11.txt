@@ -1,0 +1,7 @@
+case: good-for-1.11
+wrong in the file: nothing: made with --talos-version v1.11
+command: talosctl validate --mode cloud --config good-for-1.11.yaml   (talosctl 1.14.9)
+status: 0
+--- stdout
+good-for-1.11.yaml is valid for cloud mode
+--- stderr

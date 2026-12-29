@@ -1,0 +1,4 @@
+# an EFI system partition of an MBR on the disk that stays
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata
+dev sda1 part sda partn=1 parttype=0xef

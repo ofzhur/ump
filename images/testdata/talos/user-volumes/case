@@ -1,0 +1,4 @@
+# Talos's user volumes and a boot partition on the disk that stays
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata model=EXAMPLE-2 table=u-data,u-logs,r-raw
+dev sda1 part sda partn=1 parttype=c12a7328-f81f-11d2-ba4b-00a0c93ec93b

@@ -1,0 +1,6 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: the uplink of the specification, 52:54:00:00:00:01, is no interface of this machine (it has 52:54:00:12:34:56)
+install.sh: nothing was written to the disks
+(exit status 2)

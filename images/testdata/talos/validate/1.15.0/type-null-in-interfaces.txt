@@ -1,0 +1,7 @@
+case: type-null-in-interfaces
+wrong in the file: machine.network.interfaces with null in it
+command: talosctl validate --mode cloud --config type-null-in-interfaces.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): null value is not allowed at "machine.network.interfaces[0]" (line 7)

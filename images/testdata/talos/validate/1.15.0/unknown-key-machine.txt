@@ -1,0 +1,10 @@
+case: unknown-key-machine
+wrong in the file: machine.tokn
+command: talosctl validate --mode cloud --config unknown-key-machine.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): unknown keys found during decoding:
+machine:
+    tokn: PLANTED-TOKEN-1
+

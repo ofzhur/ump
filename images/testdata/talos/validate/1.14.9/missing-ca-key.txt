@@ -1,0 +1,13 @@
+case: missing-ca-key
+wrong in the file: no machine.ca.key
+command: talosctl validate --mode cloud --config missing-ca-key.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* v1alpha1.Config: 1 error occurred:
+	* issuing CA key is required for controlplane nodes (.machine.ca.key)
+
+
+
+

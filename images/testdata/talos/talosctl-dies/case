@@ -1,0 +1,4 @@
+# talosctl does not come so far
+disk nvme0n1 512110190592 model=EXAMPLE-1
+validate=2; warns="panic: $SECRET
+"

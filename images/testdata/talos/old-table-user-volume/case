@@ -1,0 +1,4 @@
+# an old table with a user volume and swap: Talos would mount the one and
+# use the other, whatever lies there now; on a disk of sectors of 4096 bytes
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata parts=1 sector=4096 old=u-data,s-swap,x-files

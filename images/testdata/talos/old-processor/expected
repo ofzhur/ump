@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: this processor has no x86-64-v2, which Talos needs (missing: popcnt sse4_2)
+install.sh: nothing was written to the disks
+(exit status 2)

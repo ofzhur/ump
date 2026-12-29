@@ -1,0 +1,7 @@
+# an array with a journal that misses a disk: udev has made it, and it does
+# not run
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+array md127 sdb1,sda1 says='Feature Map : 0x200' there=inactive
+dev md127 raid5 sda1,sdb1

@@ -1,0 +1,7 @@
+# the disk of a Talos in a volume of a group that is on an array
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+array md0 sda1,sdb1
+groups='aaaa-0|vg0|/dev/md0'
+volume vg0/talos -wi------- striped md0 table=EFI,META,STATE

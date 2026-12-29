@@ -1,0 +1,8 @@
+# the same, but its disk is erased as well: LVM is not asked about it, and a
+# mirror there is no reason to stop
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata parts=3
+groups='aaaa-0|pve|/dev/sda3'
+volume pve/vm-100-disk-0 Vwi------- thin sda3 table=EFI,META,STATE,EPHEMERAL
+volume pve/mirror rwi------- raid1 sda3
+talos='.erase_others = true'

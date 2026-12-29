@@ -1,0 +1,3 @@
+# a machine configuration whose last line does not end
+disk nvme0n1 512110190592 model=EXAMPLE-1
+config="${config%?}"

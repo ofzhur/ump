@@ -1,0 +1,6 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: the server has no IPv4 address, and the profile's IPv6 is off (kernel.ipv6): the new system would be unreachable
+install.sh: nothing was written to the disks
+(exit status 2)

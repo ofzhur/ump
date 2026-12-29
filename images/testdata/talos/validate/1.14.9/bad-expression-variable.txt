@@ -1,0 +1,12 @@
+case: bad-expression-variable
+wrong in the file: LinkAliasConfig: selector.match with an unknown variable
+command: talosctl validate --mode cloud --config bad-expression-variable.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+1 error occurred:
+	* LinkAliasConfig/uplink: link selector is invalid: ERROR: <input>:1:1: undeclared reference to 'PLANTED_VARIABLE_1' (in container '')
+ | PLANTED_VARIABLE_1 == "PLANTED-MAC-1"
+ | ^
+
+

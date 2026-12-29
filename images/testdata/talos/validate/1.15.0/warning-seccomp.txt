@@ -1,0 +1,8 @@
+case: warning-seccomp
+wrong in the file: machine.seccompProfiles, deprecated in 1.15
+command: talosctl validate --mode cloud --config warning-seccomp.yaml   (talosctl 1.15.0)
+status: 0
+--- stdout
+warning-seccomp.yaml is valid for cloud mode
+--- stderr
+WARNING: .machine.seccompProfiles is deprecated; use SeccompProfileConfig documents instead

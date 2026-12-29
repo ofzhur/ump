@@ -1,0 +1,7 @@
+case: yaml-alias
+wrong in the file: an alias without an anchor
+command: talosctl validate --mode cloud --config yaml-alias.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+decode error: yaml: line 6: unknown anchor 'PLANTED-ALIAS-1' referenced

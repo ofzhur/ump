@@ -1,0 +1,3 @@
+# no IPv4, and IPv6 as the router announces it
+disk nvme0n1 512110190592 model=EXAMPLE-1
+change='.network.uplink = {mac: "52:54:00:12:34:56", ipv4: {mode: "none"}, ipv6: {mode: "auto"}}'

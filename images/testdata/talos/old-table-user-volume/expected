@@ -1,0 +1,6 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: /dev/sda still has an old partition table, which Linux does not use any more and Talos does (u-data, s-swap), so the new system may write to what lies there now. Remove that table alone (wipefs -a -t gpt /dev/sda), or take that disk out of the server; nothing was changed
+install.sh: nothing was written to the disks
+(exit status 2)

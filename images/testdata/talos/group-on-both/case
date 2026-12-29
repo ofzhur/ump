@@ -1,0 +1,6 @@
+# a volume group on the disk that is erased and on one that stays
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+dev nvme0n1p1 part nvme0n1 partn=1
+groups='aaaa-0|vg0|/dev/nvme0n1p1
+aaaa-0|vg0|/dev/sda1'

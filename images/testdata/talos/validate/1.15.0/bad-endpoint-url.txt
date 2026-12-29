@@ -1,0 +1,7 @@
+case: bad-endpoint-url
+wrong in the file: KubeClusterConfig: endpoint that is no URL
+command: talosctl validate --mode cloud --config bad-endpoint-url.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/KubeClusterConfig/ (line 69): error decoding KubeClusterConfig to *k8s.KubeClusterConfigV1Alpha1: yaml: construct errors: line 72: parse "https://user:PLANTED-PASSWORD-1@192.0.2.10:64%zz": invalid port ":64%zz" after host

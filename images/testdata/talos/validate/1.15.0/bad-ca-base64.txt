@@ -1,0 +1,7 @@
+case: bad-ca-base64
+wrong in the file: machine.ca.crt is not base64
+command: talosctl validate --mode cloud --config bad-ca-base64.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: yaml: construct errors: line 8: illegal base64 data at input byte 7

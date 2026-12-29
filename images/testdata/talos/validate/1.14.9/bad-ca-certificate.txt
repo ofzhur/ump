@@ -1,0 +1,7 @@
+case: bad-ca-certificate
+wrong in the file: machine.ca.crt is PEM that holds PLANTED-CRT-1, no certificate
+command: talosctl validate --mode cloud --config bad-ca-certificate.yaml   (talosctl 1.14.9)
+status: 0
+--- stdout
+bad-ca-certificate.yaml is valid for cloud mode
+--- stderr

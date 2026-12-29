@@ -1,0 +1,7 @@
+case: bad-address
+wrong in the file: LinkConfig: addresses
+command: talosctl validate --mode cloud --config bad-address.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/LinkConfig/eth0 (line 323): error decoding LinkConfig to *network.LinkConfigV1Alpha1: yaml: construct errors: line 327: netip.ParsePrefix("PLANTED-ADDRESS-1"): no '/'

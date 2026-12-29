@@ -123,16 +123,18 @@ image alone) and serve this below it:
 | `install/capabilities.json` | [what that installer can do](../../install/README.md#what-an-installer-can-do), for programs; uploaded after it (optional: without it the installer counts as an older one, and a program that installs with a [decision about the disks](../../docs/library.md#installing-with-a-decision) refuses the storage) |
 | `profiles/ubuntu-26.04.yaml`, `profiles/debian-13.yaml`, ... (one per published profile), `profiles/layouts.yaml`, `profiles/firewalls.yaml`, `profiles/networks.yaml`, `profiles/users.yaml`, `profiles/userdata.yaml` | the published [profiles](../../docs/profiles.md), [layouts](../../docs/disk-layouts.md), [firewalls](../../docs/firewalls.md), [private networks](../../docs/networks.md), [users](../../docs/users.md) and [userdata](../../docs/userdata.md); a copy in `~/.config/ump/profiles/` wins |
 | `profiles/index.json` | [the index](../../docs/profiles.md#the-index-on-the-storage) of the published profiles (OS, family, architectures, description) and of the named files, uploaded after them; for programs that use ump's library (optional: without it they take the list built into ump, which ump itself always takes) |
-| `os/index.json` | `{"images": ["ubuntu-22.04", ...]}`: the images the storage has, which the profile wizard offers (optional; the known names are tried without it) |
+| `os/index.json` | `{"images": ["ubuntu-22.04", ...]}`: the images the storage has, without Talos, which the profile wizard offers (optional; the known names are tried without it) |
 | `os/<os>/<arch>/manifest.json` | an [OS image](../base/README.md): version, kernel, unpacked size, and the SHA-256 and size of the archive |
 | `os/<os>/<arch>/rootfs.tar.zst` | the system, a zstd-compressed tar |
 | `os/freebsd-<release>/<arch>/manifest.json`, `base.txz`, `kernel.txz`, `packages.tar` | [FreeBSD](../freebsd/README.md#building): the release's distribution sets and FreeBSD's packages, with the manifest that pins them |
 | `os/freebsd-<release>/<arch>/src.txz`, `packages-source.tar` | their [source](../freebsd/README.md#licenses-and-sources), published with them: the release's own, and that of the packages whose licenses ask for it (GPL, LGPL); nothing fetches them |
+| `os/talos-<minor>/<arch>/manifest.json` | [Talos](../talos/README.md) (`talos-1.15`), this file alone: where Talos's own disk image and `talosctl` are, and their SHA-256 and size; a server fetches them from Talos's servers |
 | `*/SHA256SUMS`, `*/packages.txt` | for people; nothing fetches them |
 | `rescue/v/<version>/<arch>/...`, `rescue/freebsd-<release>/v/<version>/<arch>/...`, `os/<os>/v/<version>/<arch>/...` | the same per version, kept for rollbacks (optional) |
 
 `<arch>` is `amd64` or `arm64`, `<os>` an image name such as
-`ubuntu-26.04` or `debian-13` (`os/index.json` lists them). `make upload`
+`ubuntu-26.04` or `debian-13` (`os/index.json` lists them, all but
+Talos's). `make upload`
 produces exactly this layout from the built images, binaries and
 packages (`make release` builds and publishes the binaries and packages
 alone, from a tagged commit), and

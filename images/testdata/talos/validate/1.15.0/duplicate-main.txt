@@ -1,0 +1,7 @@
+case: duplicate-main
+wrong in the file: the main document is there twice
+command: talosctl validate --mode cloud --config duplicate-main.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+duplicate document /v1alpha1/ is not allowed (line 323)

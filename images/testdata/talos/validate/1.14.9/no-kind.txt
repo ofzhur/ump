@@ -1,0 +1,10 @@
+case: no-kind
+wrong in the file: a document with apiVersion and without kind
+command: talosctl validate --mode cloud --config no-kind.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/v1alpha1/ (line 285): unknown keys found during decoding:
+apiVersion: v1alpha1
+hostname: PLANTED-HOST-1
+

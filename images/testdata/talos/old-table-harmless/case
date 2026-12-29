@@ -1,0 +1,5 @@
+# an old table that Talos does not read, as there is nothing in sector 1, and
+# one of another system, on a disk of sectors of 4096 bytes
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata old=META,STATE zero=1
+disk sdb 512110190592 tran=sata parts=1 sector=4096 old=EFI,root

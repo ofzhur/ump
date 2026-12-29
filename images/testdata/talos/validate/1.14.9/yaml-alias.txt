@@ -1,0 +1,7 @@
+case: yaml-alias
+wrong in the file: an alias without an anchor
+command: talosctl validate --mode cloud --config yaml-alias.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in composer at L6.C12: unknown anchor 'PLANTED-ALIAS-1' referenced

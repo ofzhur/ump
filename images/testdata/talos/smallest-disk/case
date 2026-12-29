@@ -1,0 +1,2 @@
+# a disk of 10 GB
+disk nvme0n1 10000000000

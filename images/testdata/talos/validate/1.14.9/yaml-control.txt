@@ -1,0 +1,7 @@
+case: yaml-control
+wrong in the file: a control character
+command: talosctl validate --mode cloud --config yaml-control.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+decode error: go-yaml load error in reader at <unknown position>: control characters are not allowed (value: 1)

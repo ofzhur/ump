@@ -35,12 +35,14 @@ FREEBSD_ARCH ?= $(IMAGE_ARCHS)
 OS_LIST     ?= ubuntu-26.04
 # the FreeBSD releases to build and to test: FREEBSD_LIST=15.1 for one
 FREEBSD_LIST ?= 15.1 14.5
+# the Talos to test
+TALOS_OS    ?= talos-1.15
 TEST_ARCH   ?= $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 # the images carry the day they were built as their version
 IMAGE_VERSION ?= $(shell date -u +%Y.%m.%d)
 CONTAINER  ?= $(shell command -v docker || command -v podman)
 
-.PHONY: all build install test vet fmt fmt-check check scripts-check network-test install-guards-test disks-test keep-plan-test freebsd-plan-test freebsd-render-test freebsd-install-test keep-loop-test keep-data-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
+.PHONY: all build install test vet fmt fmt-check check scripts-check network-test install-guards-test disks-test keep-plan-test freebsd-plan-test freebsd-render-test talos-plan-test talos-test freebsd-install-test keep-loop-test keep-data-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
 
 all: build
 
@@ -64,7 +66,7 @@ fmt-check:
 	if [ -n "$$out" ]; then echo "files need gofmt:"; echo "$$out"; exit 1; fi
 
 scripts-check: ## syntax-check the shell scripts of the rescue images, the installer and the packages
-	@for f in images/*.sh images/rescue/*.sh images/base/*.sh images/freebsd/*.sh install/install.sh packaging/*.sh; do bash -n "$$f" || exit 1; done
+	@for f in images/*.sh images/rescue/*.sh images/base/*.sh images/freebsd/*.sh images/talos/*.sh install/install.sh packaging/*.sh; do bash -n "$$f" || exit 1; done
 	@bash -n images/rescue/overlay/usr/local/sbin/ump-pxe
 	@bash -n images/rescue/overlay/usr/local/sbin/ump-install-run
 	@for f in images/rescue/finish.sh images/rescue/overlay/usr/local/sbin/ump-rescue-setup images/base/finish.sh images/freebsd/overlay/etc/rc.d/* install/get.sh packaging/scripts/*.sh; do sh -n "$$f" || exit 1; done
@@ -86,7 +88,10 @@ freebsd-plan-test: ## plan FreeBSD with install.sh for every machine of images/t
 freebsd-render-test: ## render what install/freebsd/install.sh plans and writes (the disks of a plan found again, the partitions and the pool, rc.conf for every uplink, pf.conf, loader.conf, the record) and compare it with images/testdata/freebsd-render (needs sh and jq)
 	@images/test-freebsd-render.sh
 
-check: fmt-check vet test scripts-check network-test install-guards-test keep-plan-test freebsd-plan-test freebsd-render-test ## gofmt, go vet, the tests, the script syntax checks, the network test, the test of what the installer checks before it writes, the keep-data plan test, the FreeBSD plan test and the render test of the installer for FreeBSD
+talos-plan-test: ## install Talos with install.sh and stub commands on every machine of images/testdata/talos and compare: the disk, the refusals, the order of the writes, what a failure at each step leaves; no word of the machine configuration may come out (needs bash 4 or later and jq)
+	@images/test-talos-plan.sh
+
+check: fmt-check vet test scripts-check network-test install-guards-test keep-plan-test freebsd-plan-test freebsd-render-test talos-plan-test ## gofmt, go vet, the tests, the script syntax checks, the network test, the test of what the installer checks before it writes, the keep-data plan test, the FreeBSD plan test, the render test of the installer for FreeBSD and the Talos plan test
 
 FUZZTIME ?= 10s
 
@@ -167,6 +172,9 @@ pxe-install-test: ## install a machine of TEST_ARCH unattended in QEMU from ump 
 
 freebsd-install-test: ## install FreeBSD on a machine of TEST_ARCH in QEMU with install/freebsd/install.sh, from the FreeBSD rescue image on staged disks: the refusals, the installation, the new system (LAYOUT=zfs-mirror or zfs-raidz: also without its first disk; PLAN=none, SERIALS=1, LEFT=12, UPLINK=dhcp, AGAIN=1, FIRMWARE=bios on amd64: see the script)
 	images/freebsd/test-install.sh $(TEST_ARCH)
+
+talos-test: ## install the Talos of TALOS_OS (default: talos-1.15), whose manifests images/talos/build.sh has made, on machines of TEST_ARCH in QEMU and start it: both firmwares, Hetzner Cloud, an older Talos, installations that are broken off at each step (CASES="uefi bios" for some; see the script)
+	images/test-talos.sh $(TALOS_OS) $(TEST_ARCH) $(CASES)
 
 disks-test: ## run install.sh on a machine of TEST_ARCH in QEMU on disks that it has to refuse or to leave alone: a kept array named md0, one disk with two paths, LVM on RAID 1 installed again, a file system without a mount point, an image that is missing, a volume group on a chosen and on a kept disk, a copy of a chosen disk, a dead disk; and with a decision about the disks (needs go): beside a kept volume group, with swapped names, with a volume that was added after it, with the old system replaced and its data kept (OS, default debian-13; CASES="no-image two-paths" for some)
 	ARCH=$(TEST_ARCH) images/test-disks.sh $(CASES)

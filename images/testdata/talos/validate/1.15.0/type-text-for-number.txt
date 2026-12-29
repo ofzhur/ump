@@ -1,0 +1,7 @@
+case: type-text-for-number
+wrong in the file: KubePrismConfig: port is text
+command: talosctl validate --mode cloud --config type-text-for-number.yaml   (talosctl 1.15.0)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/KubePrismConfig/ (line 121): error decoding KubePrismConfig to *k8s.KubePrismConfigV1Alpha1: yaml: construct errors: line 123: cannot construct !!str `PLANTED...` into int

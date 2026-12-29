@@ -1,0 +1,7 @@
+case: type-text-for-bool
+wrong in the file: persist is text
+command: talosctl validate --mode cloud --config type-text-for-bool.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document /v1alpha1/ (line 1): error decoding  to *v1alpha1.Config: yaml: construct errors: line 3: cannot construct !!str `PLANTED...` into bool

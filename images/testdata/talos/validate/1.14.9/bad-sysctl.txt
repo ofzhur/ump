@@ -1,0 +1,7 @@
+case: bad-sysctl
+wrong in the file: SysctlConfig: params is a list
+command: talosctl validate --mode cloud --config bad-sysctl.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/SysctlConfig/ (line 285): error decoding SysctlConfig to *runtime.SysctlConfigV1Alpha1: yaml: construct errors: line 288: cannot construct !!seq into map[string]string

@@ -1,0 +1,7 @@
+case: made-by-1.15.0-controlplane
+wrong in the file: nothing: made by the other version
+command: talosctl validate --mode cloud --config made-by-1.15.0-controlplane.yaml   (talosctl 1.14.9)
+status: 1
+--- stdout
+--- stderr
+error decoding document v1alpha1/DiskSMARTConfig/ (line 52): "DiskSMARTConfig" "v1alpha1": not registered

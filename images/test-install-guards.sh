@@ -91,7 +91,7 @@ wrote=0
 warn() { echo "install.sh: warning: $*"; }
 eval "$(fn die)"; eval "$(fn writing_begins)"; eval "$(fn the_end)"; at_end=""
 eval "$FB"; eval "$FACTS"
-for f in print_layout wipe_disks format add_pv make_layout; do
+for f in print_layout release_disks stop_arrays wipe_disks format add_pv make_layout; do
 	eval "$(fn "$f")"
 	[ "$(type -t "$f")" = function ] || { echo "test-install-guards.sh: no $f() in install/install.sh" >&2; exit 2; }
 done
@@ -195,7 +195,7 @@ udevadm() { :; }; sleep() { :; }; sync() { :; }
 machine() { # machine: its defaults
 	: > "$NODES"; : > "$CALLS"
 	arrays=""; groups=""; copies=""; mounts=""; swaps=""; wanted=""; efi=1; arch=amd64; unpacked_mb=800; install=0
-	keep=0; fb=0; record=""; family=image; os=debian-13; wrote=0; TARGET=/mnt/target
+	keep=0; fb=0; tl=0; record=""; family=image; os=debian-13; wrote=0; TARGET=/mnt/target
 	checked=0; erased=""; guids='{}'; change=.; later=""; boot=3b241101-e2bb-4255-8caf-4136c566a962
 }
 # expected: the disks that are written to, as a survey finds them
@@ -404,7 +404,7 @@ guard_files() {
 		local url="${!#}"
 		case "$*" in *"--connect-timeout "*"--max-time "*) ;; *) echo "no time limit: $url" >&2; return 28 ;; esac
 		case "$url" in
-		*/manifest.json) echo "$manifest_there" ;;
+		*/manifest.json) [ -n "$manifest_there" ] || return 22; echo "$manifest_there" ;;
 		*) echo "fetched: $url" >&2; [ "$url" != "$gone" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; return 22; } ;;
 		esac
 	}
@@ -425,6 +425,9 @@ guard_files() {
 			set +e; (set -e; fetch_manifest) 2>&1; echo "status $?"; set -e
 		done
 	done
+	echo "=== debian-13, which the storage does not have"
+	manifest_there=""; os=debian-13; image_url="$storage/os/$os/amd64"
+	set +e; (set -e; fetch_manifest) 2>&1; echo "status $?"; set -e
 	echo "=== freebsd, the manifest of its rescue image"
 	manifest_there='{"system": "freebsd"}'
 	set +e; (set -e; fb_fact_fetch "$storage/rescue/freebsd-15.1/amd64/manifest.json") 2>&1; echo "status $?"; set -e

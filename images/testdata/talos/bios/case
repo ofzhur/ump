@@ -1,0 +1,5 @@
+# a server without UEFI, whose other disk has a BIOS boot partition
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 4000787030016 tran=sata rota=1
+dev sda1 part sda partn=1 parttype=21686148-6449-6e6f-744e-656564454649
+efi=0
