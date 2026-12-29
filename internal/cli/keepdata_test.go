@@ -76,7 +76,7 @@ func (e *testEnv) keepInstaller(addr, cmd string) (stdout, stderr string, code i
 	const unwritten = "install.sh: nothing was written to the disks\n"
 	out := "==> machine: arm64, UEFI firmware, 2 CPUs, 3915 MB RAM\n==> keep-data: looking for the old system (read-only: nothing is written)\n"
 	if planning {
-		if !strings.Contains(cmd, "rm -f /tmp/ump-keep-data.json; cat > /tmp/ump-install.json && ") {
+		if !strings.Contains(cmd, "rm -f /tmp/ump-keep-data.json; rm -f /tmp/ump-install.json && (umask 077; cat > /tmp/ump-install.json) && ") {
 			e.t.Errorf("the plan run leaves an older plan file: %q", cmd)
 		}
 		if e.keepFiles == nil {

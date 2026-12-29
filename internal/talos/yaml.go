@@ -6,6 +6,7 @@ package talos
 
 import (
 	"bytes"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,8 @@ type documents struct {
 	all  []*yaml.Node // the document nodes
 	main *yaml.Node   // the mapping with version and machine
 	kind map[string][]*yaml.Node
+	// authorities are the certificates that authority read, in order
+	authorities []*x509.Certificate
 }
 
 // kindName is how Talos names its kinds. Another word is not repeated in

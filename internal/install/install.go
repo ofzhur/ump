@@ -126,11 +126,11 @@ func EnsureKeysCommand(keys []provider.PublicKey) string {
 // keys go into root's authorized_keys (so that the rescue system stays
 // reachable with them while the installation runs), first runs (a shell
 // command ending in "; " or " && ", or empty), the specification is
-// written from stdin to SpecPath, and the installer is fetched from the
-// storage and run with --spec and args.
+// written from stdin to SpecPath (writeSpec), and the installer is fetched
+// from the storage and run with --spec and args.
 func InstallerCommand(storage string, keys []provider.PublicKey, first string, args []string) string {
 	installer := storage + "/install/install.sh"
-	return EnsureKeysCommand(keys) + first + "cat > " + SpecPath + " && " + FetchAndRun(installer, InstallerPath, append([]string{"--spec", SpecPath}, args...))
+	return EnsureKeysCommand(keys) + first + writeSpec + " && " + FetchAndRun(installer, InstallerPath, append([]string{"--spec", SpecPath}, args...))
 }
 
 // RescueHostname is the hostname the rescue system gets: the server's

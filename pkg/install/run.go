@@ -82,6 +82,15 @@ import (
 // host key of UMP's rescue system that was pinned without a proof, and
 // that ImageHostKey does not accept either, is refused before anything
 // is sent (ErrNoHostKey). Next: BootFromDisks.
+//
+// Talos's installer gets the machine configuration beside the specification,
+// over the same connection, and has it in the memory of UMP's rescue system.
+// Once it ended, or did not start, the step removes it there, before it
+// records the end, and also when ctx ended; where that fails, the error says
+// so, or a warning in Progress after status 0. A call that leaves a run that
+// goes on leaves it to the next one. The record has no host keys then, and its
+// facts get two of the machine configuration: talos_machine and
+// talos_ca_sha256.
 func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepRunInstaller
 	if err := in.begin(cp, step); err != nil {
@@ -103,14 +112,21 @@ func RunInstaller(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		}
 		return fmt.Errorf("%w: it is at step %s without the disks of the decision, which %s finds", ErrCheckpoint, step, StepCheckDisks)
 	}
+	var plan *iinst.TalosPlan
+	if in.isTalos() && !recordOnly {
+		if plan, err = in.planTalos(); err != nil {
+			return err
+		}
+	}
 	c, err := in.dialPinned(ctx, cp.Address, sshPort, "root", cp.HostKeys.Image)
 	if err != nil {
 		return fmt.Errorf("UMP's rescue system on %s does not let the installation in: %w", cp.Address, err)
 	}
-	r := &runner{in: in, cp: cp, c: c, spec: spec}
+	r := &runner{in: in, cp: cp, c: c, spec: spec, talos: plan}
 	defer r.drop()
 	if recordOnly {
 		in.say(step, "The installer's run %s on %s is done; its record of the new system is read again.", cp.Run.ID, cp.Address)
+		r.clean(ctx, iinst.TalosClean, nil)
 		return r.recorded(ctx)
 	}
 	st, err := r.state(ctx)
@@ -134,8 +150,12 @@ type runner struct {
 	cp   *Checkpoint
 	c    *Client
 	spec *profile.Spec
+	// talos is what Talos's installer gets beside the specification; nil
+	// for another system, and once the installer is done
+	talos *iinst.TalosPlan
 	// data is what the installer gets: the specification as JSON
-	// (specify)
+	// (specify), with the keys of a cluster in it for Talos. It goes to the
+	// standard input of a command and nowhere else
 	data []byte
 	// offset is how far the log was read, lineEnd the end of its last
 	// whole line read, and from where this call began to read it
@@ -149,8 +169,11 @@ func (r *runner) specify() error {
 	if r.cp.Disks != nil && r.cp.Disks.Plan == "" {
 		r.cp.Disks.fill(r.spec)
 	}
-	var err error
-	r.data, err = r.spec.JSON()
+	data, err := r.spec.JSON()
+	if err == nil && r.talos != nil {
+		data, err = r.talos.Input(data)
+	}
+	r.data = data
 	return err
 }
 
@@ -327,37 +350,11 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 			// run's log: the run reached the server and is gone
 			return r.gone(ctx, st)
 		}
-		if err := in.checkProved(cp, r.c); err != nil {
-			return err
+		if err := r.again(ctx, st); err != nil {
+			// (the call that did not get as far as the start may have left
+			// the file)
+			return r.clean(ctx, iinst.TalosClean, err)
 		}
-		// no call read the run's log. Where the rescue system has no run at
-		// all, the start never reached it: it keeps its last run until it
-		// starts anew, and has another host key then. An ended run of
-		// another ID may have been there before this one's start was lost, or
-		// have taken this one's place once it ended: the disks may be
-		// written, which is recorded before the start, for a program that
-		// ends before it reads the new run's end
-		if st.ID == "" {
-			if err := r.lookAgain(ctx, false); err != nil {
-				return err
-			}
-			if err := r.specify(); err != nil {
-				return err
-			}
-			in.say(step, "The start of the installer's run %s never reached %s; it is started now.", run.ID, cp.Address)
-			return r.start(ctx)
-		}
-		cp.Wrote = true
-		if err := r.lookAgain(ctx, true); err != nil {
-			return err
-		}
-		if err := r.specify(); err != nil {
-			return err
-		}
-		if err := in.record(ctx, cp); err != nil {
-			return err
-		}
-		in.say(step, "UMP's rescue system on %s has the ended run %s, and not the installer's run %s; it is started now.", cp.Address, st.ID, run.ID)
 		return r.start(ctx)
 	}
 	if st.Running {
@@ -385,55 +382,182 @@ func (r *runner) detached(ctx context.Context, st iinst.RunState) error {
 	return r.start(ctx)
 }
 
+// again prepares another start of the checkpoint's run, which no call read
+// the log of, and which UMP's rescue system does not have (st). Where that has
+// no run at all, the start never reached it: it keeps its last run until it
+// starts anew, and has another host key then. An ended run of another ID may
+// have been there before this one's start was lost, or have taken this one's
+// place once it ended: the disks may be written, which is recorded before the
+// start, for a program that ends before it reads the new run's end.
+func (r *runner) again(ctx context.Context, st iinst.RunState) error {
+	const step = StepRunInstaller
+	in, cp, run := r.in, r.cp, r.cp.Run
+	if err := in.checkProved(cp, r.c); err != nil {
+		return err
+	}
+	if st.ID == "" {
+		if err := r.lookAgain(ctx, false); err != nil {
+			return err
+		}
+		if err := r.specify(); err != nil {
+			return err
+		}
+		in.say(step, "The start of the installer's run %s never reached %s; it is started now.", run.ID, cp.Address)
+		return nil
+	}
+	cp.Wrote = true
+	if err := r.lookAgain(ctx, true); err != nil {
+		return err
+	}
+	if err := r.specify(); err != nil {
+		return err
+	}
+	if err := in.record(ctx, cp); err != nil {
+		return err
+	}
+	in.say(step, "UMP's rescue system on %s has the ended run %s, and not the installer's run %s; it is started now.", cp.Address, st.ID, run.ID)
+	return nil
+}
+
 // start sends the keys, the specification and the installer, then the
 // runner's start of the checkpoint's run, and follows it.
 func (r *runner) start(ctx context.Context) error {
 	const step = StepRunInstaller
 	in, cp, spec, run := r.in, r.cp, r.spec, r.cp.Run
 	in.say(step, "Installing %s on %s as %s.", spec.OS, in.Machine.Name, spec.Hostname)
+	if r.talos != nil {
+		for _, l := range r.talos.Says() {
+			in.say(step, "%s", l)
+		}
+	}
 	lw := in.lines(step)
-	status, err := r.c.Run(ctx, iinst.PrepareCommand(spec.Storage, in.keys()), bytes.NewReader(r.data), lw, lw)
+	status, over, err := r.send(ctx, lw)
 	lw.flush()
+	if !over {
+		// what is removed now may be written once more
+		r.remove(ctx, iinst.TalosClean)
+		return r.left(ctx.Err())
+	}
 	if err != nil {
 		if errors.Is(err, ErrConnectionLost) {
-			return fmt.Errorf("%w: the connection to %s ended before the installer was started; calling again starts it", ErrConnectionLost, cp.Address)
+			err = fmt.Errorf("%w: the connection to %s ended before the installer was started; calling again starts it", ErrConnectionLost, cp.Address)
 		}
-		return err
+		return r.clean(ctx, iinst.TalosClean, err)
 	}
 	if status != 0 {
 		// nothing started: the step may run again
+		err := r.clean(ctx, iinst.TalosClean, fmt.Errorf("%w: %s could not fetch the installer from %s/install/install.sh (exit status %d)%s; the server must reach the storage", ErrFetch, cp.Address, spec.Storage, status, lw.last()))
 		cp.Started, cp.Run = false, nil
-		return errors.Join(fmt.Errorf("%w: %s could not fetch the installer from %s/install/install.sh (exit status %d)%s; the server must reach the storage", ErrFetch, cp.Address, spec.Storage, status, lw.last()), in.record(ctx, cp))
+		return errors.Join(err, in.record(ctx, cp))
 	}
 	// a new run's log is read from its start
 	run.Offset = 0
-	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	sctx, stop := ctx, context.CancelFunc(func() {})
+	if r.talos != nil {
+		if err := ctx.Err(); err != nil {
+			return r.clean(ctx, iinst.TalosClean, err)
+		}
+		// (its answer says whose the file is now)
+		sctx, stop = outlasting(ctx)
+	}
+	pctx, cancel := context.WithTimeout(sctx, probeTimeout)
 	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, in.installerArgs(cp.Disks)))
 	cancel()
+	stop()
 	if err != nil {
 		// the start may have gone out: calling again asks the runner
-		if ctx.Err() != nil {
-			return ctx.Err()
+		switch {
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case errors.Is(err, ErrConnectionLost):
+			err = fmt.Errorf("%w: the connection to %s ended as the installer's run %s was started; calling again follows it, or starts it", ErrConnectionLost, cp.Address, run.ID)
+		default:
+			err = fmt.Errorf("the runner of UMP's rescue system on %s did not say whether it started the installer's run %s: %w", cp.Address, run.ID, err)
 		}
-		if errors.Is(err, ErrConnectionLost) {
-			return fmt.Errorf("%w: the connection to %s ended as the installer's run %s was started; calling again follows it, or starts it", ErrConnectionLost, cp.Address, run.ID)
-		}
-		return fmt.Errorf("the runner of UMP's rescue system on %s did not say whether it started the installer's run %s: %w", cp.Address, run.ID, err)
+		return r.unanswered(ctx, err)
 	}
 	if status != 0 {
 		if other, ok := strings.CutPrefix(strings.TrimSpace(out), "running "); ok && status == iinst.RunnerBusy {
 			if other == run.ID {
 				return r.follow(ctx)
 			}
+			err := r.clean(ctx, iinst.TalosCleanSent, fmt.Errorf("%w in UMP's rescue system on %s: the run %s, not this checkpoint's; resume once it ended", ErrStillRunning, cp.Address, clip(other, maxField)))
 			cp.Started, cp.Run = false, nil
-			return errors.Join(fmt.Errorf("%w in UMP's rescue system on %s: the run %s, not this checkpoint's; resume once it ended", ErrStillRunning, cp.Address, clip(other, maxField)), in.record(ctx, cp))
+			return errors.Join(err, in.record(ctx, cp))
 		}
 		// the runner refused: nothing started
+		err := r.clean(ctx, iinst.TalosClean, fmt.Errorf("the runner of UMP's rescue system on %s did not start the installer (exit status %d): %s", cp.Address, status, clip(strings.TrimSpace(out), maxShown)))
 		cp.Started, cp.Run = false, nil
-		return errors.Join(fmt.Errorf("the runner of UMP's rescue system on %s did not start the installer (exit status %d): %s", cp.Address, status, clip(strings.TrimSpace(out), maxShown)), in.record(ctx, cp))
+		return errors.Join(err, in.record(ctx, cp))
 	}
 	in.say(step, "The installer runs on %s as run %s, apart from this connection.", cp.Address, run.ID)
 	return r.follow(ctx)
+}
+
+// send sends the keys and what the installer gets, and fetches the installer:
+// PrepareCommand's status and error. A command goes on in UMP's rescue system
+// when its call is called off, and writes the file it was sent even after a
+// later command removed it. So Talos's file has a command of its own, which
+// comes to its end also where ctx ends meanwhile; over is false where it did
+// not.
+func (r *runner) send(ctx context.Context, lw *lineWriter) (status int, over bool, err error) {
+	keys, data := r.in.keys(), bytes.NewReader(r.data)
+	if r.talos == nil {
+		status, err = r.c.Run(ctx, iinst.PrepareCommand(r.spec.Storage, keys), data, lw, lw)
+		return status, true, err
+	}
+	if err := ctx.Err(); err != nil {
+		return -1, true, err
+	}
+	octx, stop := outlasting(ctx)
+	defer stop()
+	status, err = r.c.Run(octx, iinst.UploadCommand(keys), data, lw, lw)
+	switch {
+	case octx.Err() != nil:
+		return -1, false, ctx.Err()
+	case err != nil && ctx.Err() != nil:
+		return -1, true, ctx.Err()
+	case err == nil && status == 0:
+		status, err = r.c.Run(ctx, iinst.FetchCommand(r.spec.Storage), nil, lw, lw)
+	}
+	return status, true, err
+}
+
+// calledOff is how long a command goes on that has to come to its end where
+// the installation is called off (outlasting). It takes a moment.
+var calledOff = iinst.TalosCleanTime / 2
+
+// outlasting is a context that ends calledOff after ctx.
+func outlasting(ctx context.Context) (context.Context, context.CancelFunc) {
+	octx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		sleep(octx, calledOff)
+		cancel()
+	})
+	return octx, func() { stop(); cancel() }
+}
+
+// unanswered is the end of a start that gave no answer. Where the runner has
+// no such run that goes on, no installer reads the machine configuration, and
+// it is removed.
+func (r *runner) unanswered(ctx context.Context, outcome error) error {
+	if r.cp.Talos == nil {
+		return outcome
+	}
+	var st iinst.RunState
+	err := r.still(ctx, func(ctx context.Context) (err error) {
+		st, err = r.state(ctx)
+		return err
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w; unless this is called again, %s", outcome, iinst.TalosLeft(r.in.Machine.Name))
+	case st.Running && st.ID == r.cp.Run.ID:
+		return outcome
+	case st.Running:
+		return r.clean(ctx, iinst.TalosCleanSent, outcome)
+	}
+	return r.clean(ctx, iinst.TalosClean, outcome)
 }
 
 // follow follows the checkpoint's run: its log from Run.Offset and its
@@ -551,7 +675,11 @@ func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, er
 	}
 	return func() error {
 		run.Ended, run.Offset, r.cp.Wrote, r.cp.Disks = true, r.offset, true, nil
+		if r.cp.Talos != nil {
+			r.cp.Talos.fill(r.talos)
+		}
 		in.say(StepRunInstaller, "%s is installed on %s.", r.spec.OS, in.Machine.Name)
+		r.clean(ctx, iinst.TalosClean, nil)
 		return r.recorded(ctx)
 	}, nil
 }
@@ -561,8 +689,12 @@ func (r *runner) look(ctx context.Context, lw *lineWriter) (end func() error, er
 // ended. The run reached the server, so the disks may be written.
 func (r *runner) gone(ctx context.Context, st iinst.RunState) error {
 	in, cp, run := r.in, r.cp, r.cp.Run
+	err := fmt.Errorf("%w: UMP's rescue system on %s no longer has the installer's run %s (it says %s); the disks may be written", ErrFailed, cp.Address, run.ID, st)
+	if !st.Running { // (else what is there may be the other run's)
+		err = r.clean(ctx, iinst.TalosClean, err)
+	}
 	run.Ended, cp.Wrote = true, true
-	return errors.Join(fmt.Errorf("%w: UMP's rescue system on %s no longer has the installer's run %s (it says %s); the disks may be written", ErrFailed, cp.Address, run.ID, st), in.record(ctx, cp))
+	return errors.Join(err, in.record(ctx, cp))
 }
 
 // ended takes the outcome of a run that ended with a status other than
@@ -580,10 +712,10 @@ func (r *runner) ended(ctx context.Context, status int, lw *lineWriter) error {
 	}
 	if status == 2 && !cp.Wrote && !r.wroteBefore(ctx) {
 		cp.Started = false
-		return errors.Join(r.refusal(reason), in.record(ctx, cp))
+		return errors.Join(r.clean(ctx, iinst.TalosClean, r.refusal(reason)), in.record(ctx, cp))
 	}
 	cp.Wrote = true
-	return errors.Join(r.failure(status, reason), in.record(ctx, cp))
+	return errors.Join(r.clean(ctx, iinst.TalosClean, r.failure(status, reason)), in.record(ctx, cp))
 }
 
 // readBack is how much of the log before this call readBefore reads.
@@ -762,6 +894,15 @@ func (r *runner) unreadable(err error) error {
 func (r *runner) take(rec *Recorded) {
 	const step = StepRunInstaller
 	in, cp := r.in, r.cp
+	if cp.Talos != nil {
+		// no SSH, and so no host key: Verify knows Talos by its certificate
+		facts := map[string]string(nil)
+		if rec != nil {
+			facts = rec.Facts
+		}
+		cp.Recorded, cp.HostKeys.System = &Recorded{Facts: cp.Talos.facts(facts)}, ""
+		return
+	}
 	cp.Recorded, cp.HostKeys.System = rec, ""
 	if rec != nil && len(rec.HostKeys) > 0 {
 		cp.HostKeys.System = rec.HostKeys[0]
@@ -820,7 +961,10 @@ const (
 // keeps, each value cut to maxFactValue, and whole facts dropped, the
 // last key first, until they take maxFactsSize at most marshalled; nil
 // when there are none.
-func keptFacts(facts map[string]string) map[string]string {
+func keptFacts(facts map[string]string) map[string]string { return keptWithin(facts, maxFactsSize) }
+
+// keptWithin is keptFacts for a size.
+func keptWithin(facts map[string]string, size int) map[string]string {
 	kept := systemFacts(facts)
 	for k, v := range kept {
 		kept[k] = clip(v, maxFactValue-3)
@@ -828,7 +972,7 @@ func keptFacts(facts map[string]string) map[string]string {
 	keys := slices.Sorted(maps.Keys(kept))
 	for len(keys) > 0 {
 		data, _ := json.Marshal(kept)
-		if len(data) <= maxFactsSize {
+		if len(data) <= size {
 			break
 		}
 		delete(kept, keys[len(keys)-1])

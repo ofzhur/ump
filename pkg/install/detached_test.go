@@ -715,6 +715,17 @@ func TestLargestCheckpoint(t *testing.T) {
 		func(cp *Checkpoint) {
 			cp.System = &System{Name: name, Root: strings.Repeat("/dev/mapper/", 21), Admin: strings.Repeat("a", 32), Facts: keptFacts(facts)}
 		},
+		// Talos has no host key, and authorities as large as they may be
+		func(cp *Checkpoint) {
+			cp.Format, cp.Talos = CheckpointFormatTalos, largestTalos(t, name)
+			cp.Recorded, cp.HostKeys.System = &Recorded{Facts: cp.Talos.facts(facts)}, ""
+		},
+		func(cp *Checkpoint) {
+			cp.Format, cp.Talos = CheckpointFormatTalos, largestTalos(t, name)
+			cp.Recorded, cp.HostKeys.System = &Recorded{Facts: cp.Talos.facts(facts)}, ""
+			cp.Recorded.Facts["image_version"] = strings.Repeat("v", maxFactValue)
+			cp.takeTalos(cp.Talos.waitsFor())
+		},
 	} {
 		cp := Checkpoint{
 			Format: CheckpointFormat, Server: "hetzner-robot/" + strings.Repeat("a", 64) + "/" + name,

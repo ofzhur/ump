@@ -142,7 +142,7 @@ func TestParseRecord(t *testing.T) {
 func TestRunnerCommands(t *testing.T) {
 	keys := []provider.PublicKey{{Name: "ump", Data: "ssh-ed25519 AAAA ump"}}
 	prepare := PrepareCommand("https://ump.example.net/dl", keys)
-	if !strings.HasPrefix(prepare, EnsureKeysCommand(keys)+"cat > "+SpecPath+" && f="+InstallerPath+"; ") ||
+	if !strings.HasPrefix(prepare, EnsureKeysCommand(keys)+"rm -f "+SpecPath+" && (umask 077; cat > "+SpecPath+") && f="+InstallerPath+"; ") ||
 		!strings.Contains(prepare, "https://ump.example.net/dl/install/install.sh") || strings.Contains(prepare, `bash "$f"`) {
 		t.Errorf("PrepareCommand: %s", prepare)
 	}
