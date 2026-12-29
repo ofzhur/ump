@@ -12,7 +12,8 @@
 // answers a look at the disks (pkg/install's Survey), which SetDisks
 // describes and an installation changes. The installer also plans for a
 // system that replaces another one and keeps the data, and installs the
-// plan that is confirmed; LVMSurvey describes disks for that. Provider
+// plan that is confirmed; LVMSurvey describes disks for that. It installs
+// Talos as well, which then answers on port 50000 (Options.Talos). Provider
 // wraps a Machine as its provider. Neither needs a testing.T: Start,
 // then Close.
 //
@@ -199,6 +200,10 @@ type Options struct {
 	// (pkg/install's Wipe), which it knows by the script's first line;
 	// the zero value reports DefaultDisks wiped, with exit status 0.
 	Wipe WipeAnswer
+	// Talos is the cluster whose machine the server becomes when the
+	// installer puts Talos on it, and what answers there afterwards. Without
+	// it nothing does.
+	Talos *Talos
 	// Exec, when set, is asked first for every command a system runs:
 	// handled says that it answered, status is the command's exit status,
 	// and a status below 0 drops the connection. It answers what the
@@ -285,7 +290,8 @@ type record struct {
 // Machine is a fake server, Start makes one. Its methods are safe for
 // concurrent use.
 type Machine struct {
-	ln   net.Listener
+	ln   net.Listener // SSH
+	api  net.Listener // Talos's port 50000
 	done chan struct{}
 
 	mu   sync.Mutex
@@ -312,8 +318,9 @@ type Machine struct {
 	cutUntil time.Time
 	closed   bool
 	// UMP's rescue system: its installer, the run, the record, the plan for
-	// keeping the data (in RAM)
+	// keeping the data, the files (in RAM)
 	installer bool
+	files     map[string][]byte
 	planFile  []byte
 	run       *runState
 	runs      int
@@ -350,32 +357,41 @@ func Start(opts Options) (*Machine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("installtest: listening: %w", err)
 	}
+	api, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		ln.Close()
+		return nil, fmt.Errorf("installtest: listening: %w", err)
+	}
 	m := &Machine{
-		ln: ln, done: make(chan struct{}), opts: opts,
+		ln: ln, api: api, done: make(chan struct{}), opts: opts,
 		system: SystemRunning, disks: "old",
 		keys:  map[string]hostKeys{},
 		users: map[string]map[string][]string{},
 		conns: map[net.Conn]bool{},
+		files: map[string][]byte{},
 	}
 	for _, s := range []string{SystemRunning, SystemInstalled} {
 		if m.keys[s], err = newHostKeys(); err != nil {
-			ln.Close()
+			m.stopListening()
 			return nil, err
 		}
 	}
 	m.boot = newUUID()
 	if err := m.SetDisks(DefaultSurvey()); err != nil {
-		ln.Close()
+		m.stopListening()
 		return nil, err
 	}
 	if opts.Off {
 		m.system = SystemOff
 	}
 	go m.serve()
+	go m.serveTalos()
 	return m, nil
 }
 
-// Close stops the Machine: its listener, its connections and a run.
+func (m *Machine) stopListening() error { return errors.Join(m.ln.Close(), m.api.Close()) }
+
+// Close stops the Machine: its listeners, its connections and a run.
 func (m *Machine) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -385,7 +401,7 @@ func (m *Machine) Close() error {
 	m.closed = true
 	close(m.done)
 	m.dropLocked()
-	return m.ln.Close()
+	return m.stopListening()
 }
 
 // newHostKeys makes a system's host keys.
@@ -728,6 +744,7 @@ func (m *Machine) bootLocked() {
 		m.rescueKeys, m.rescueUsers = &hk, m.users[SystemRescue]
 	case m.disks == "old", m.disks == "new" && m.opts.OldSystemStarts:
 		next = SystemRunning
+	case m.disks == "new" && m.inst.spec.isTalos() && m.opts.Talos != nil && m.opts.Talos.Answer == TalosNoTable:
 	case m.disks == "new":
 		next = SystemInstalled
 	}
@@ -750,6 +767,7 @@ func (m *Machine) goDownLocked(next string) {
 // forgetLocked forgets what UMP's rescue system holds in RAM.
 func (m *Machine) forgetLocked() {
 	m.installer, m.run, m.rec, m.attached, m.planFile = false, nil, nil, false, nil
+	clear(m.files)
 	m.runs++
 }
 
@@ -780,9 +798,10 @@ func (m *Machine) dropLocked() {
 }
 
 // Dial routes the machine's address to its SSH server while a system
-// answers there: port 22, the running system's RunningPort. Other
-// addresses have no route; a machine that boots or shuts down refuses, and
-// one that is halted or off does not answer (a timeout).
+// answers there: port 22, the running system's RunningPort, and port 50000
+// alone of an installed Talos. Other addresses have no route; a machine that
+// boots or shuts down refuses, and one that is halted or off does not answer
+// (a timeout).
 func (m *Machine) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	m.mu.Lock()
@@ -815,16 +834,21 @@ func (m *Machine) Dial(ctx context.Context, network, addr string) (net.Conn, err
 		m.mu.Unlock()
 		return nil, &net.OpError{Op: "dial", Net: network, Err: errDialTimeout}
 	}
-	want := 22
+	ln, want := m.ln, 22
 	if m.system == SystemRunning && m.opts.RunningPort != 0 {
 		want = m.opts.RunningPort
+	}
+	if t := m.talosLocked(); t != nil {
+		if ln, want = m.api, iinst.TalosPort; t.Answer == TalosSilent {
+			want = 0
+		}
 	}
 	m.mu.Unlock()
 	if port != strconv.Itoa(want) {
 		return nil, refused
 	}
 	var d net.Dialer
-	return d.DialContext(ctx, "tcp", m.ln.Addr().String())
+	return d.DialContext(ctx, "tcp", ln.Addr().String())
 }
 
 // errDialTimeout is the error of a dial the network does not answer.
@@ -1056,6 +1080,8 @@ func (m *Machine) exec(c *Command) result {
 			}
 		}
 		return result{}
+	case image && (cmd == iinst.TalosClean || cmd == iinst.TalosCleanSent):
+		return m.clean(cmd == iinst.TalosClean)
 	case strings.HasPrefix(cmd, iinst.RunnerPath+" start ") && image && m.hasRunner():
 		return m.start(c)
 	case strings.HasPrefix(cmd, iinst.RunnerPath+" log ") && image && m.hasRunner():
@@ -1064,6 +1090,8 @@ func (m *Machine) exec(c *Command) result {
 		return m.installAttached(c)
 	case strings.Contains(cmd, "cat > "+iinst.SpecPath) && image:
 		return m.prepare(c)
+	case strings.HasPrefix(cmd, "f="+iinst.InstallerPath+"; ") && image:
+		return m.fetch(c)
 	case cmd == iinst.RebootCommand:
 		m.mu.Lock()
 		m.sideLocked("reboot")
@@ -1238,6 +1266,7 @@ type installSpec struct {
 	Erase      []string            `json:"erase"`
 	Expect     *profile.ExpectSpec `json:"expect"`
 	TableGUIDs map[string]string   `json:"table_guids"`
+	Talos      json.RawMessage     `json:"talos"`
 }
 
 // admin is the specification's administrator: the first user with sudo,
@@ -1282,6 +1311,12 @@ func (m *Machine) installLocked(spec installSpec, keep *keepPlan) error {
 		"os": spec.OS, "hostname": spec.Hostname, "admin": spec.admin(),
 		"image_version": "2026.11.01", "image_kernel": "6.17.0-8-generic",
 		"root": root, "interfaces": "eth0=52:54:00:12:34:56",
+	}
+	if spec.isTalos() {
+		// no users, no SSH, and nothing of it can be read afterwards
+		facts = talosFacts(spec)
+		m.inst, m.rec = &installed{spec: spec, facts: facts}, &record{facts: facts}
+		return nil
 	}
 	m.inst = &installed{spec: spec, facts: facts}
 	comment := " root@" + or(spec.Hostname, "localhost")
@@ -1329,7 +1364,7 @@ func (m *Machine) installAttached(c *Command) result {
 	json.Unmarshal(data, &spec)
 	_, line, _ := strings.Cut(c.Line, `; bash "$f" `)
 	m.mu.Lock()
-	m.spec = data
+	m.spec, m.files[iinst.SpecPath] = data, data
 	mode := m.opts.Install
 	args, why := m.opts.readArgs(words(line))
 	if strings.Contains(c.Line, "rm -f "+iinst.KeepPlanPath) {
@@ -1362,10 +1397,7 @@ func (m *Machine) installAttached(c *Command) result {
 		writeLines(c, []string{why, linesRefused[2]})
 		return result{status: 2}
 	}
-	done, failed := linesDone, linesFailed
-	if keep != nil {
-		done, failed = linesKept, linesKeepFailed
-	}
+	done, failed := linesOf(spec, keep)
 	m.sideLocked("install")
 	m.attached = true
 	m.unlock()
@@ -1410,13 +1442,23 @@ func writeLines(c *Command, lines []string) {
 	}
 }
 
-// prepare takes the specification and fetches the installer, for the
-// runner's start.
+// prepare takes the specification, and fetches the installer where the same
+// command does, for the runner's start.
 func (m *Machine) prepare(c *Command) result {
 	data, _ := io.ReadAll(c.Stdin)
 	m.mu.Lock()
+	m.spec, m.files[iinst.SpecPath] = data, data
+	m.mu.Unlock()
+	if !strings.Contains(c.Line, iinst.InstallerPath) {
+		return result{}
+	}
+	return m.fetch(c)
+}
+
+// fetch fetches the installer.
+func (m *Machine) fetch(c *Command) result {
+	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.spec = data
 	if m.opts.Install == FetchFail {
 		fmt.Fprintln(c.Stderr, "curl: (22) The requested URL returned error: 404")
 		return result{status: 22}
@@ -1454,6 +1496,9 @@ func (m *Machine) start(c *Command) result {
 		fmt.Fprintf(c.Stderr, "ump-install-run: no installer at %s\n", iinst.InstallerPath)
 		return result{status: 1}
 	}
+	if p, _ := spec.talosPart(false); p != nil {
+		m.files[configFile] = p.MachineConfig
+	}
 	lines := linesRefused
 	if why == "" && !args.keep && mode != Refuse {
 		why = m.refusedLocked(spec, args.checked)
@@ -1479,10 +1524,8 @@ func (m *Machine) start(c *Command) result {
 // are the lines of one that refuses, keep is the plan of one that keeps the
 // data.
 func (m *Machine) play(r *runState, gen int, mode Outcome, refused []string, spec installSpec, keep *keepPlan, runTime time.Duration) {
-	lines, failed, status := linesDone, linesFailed, 0
-	if keep != nil {
-		lines, failed = linesKept, linesKeepFailed
-	}
+	lines, failed := linesOf(spec, keep)
+	status := 0
 	switch mode {
 	case Refuse:
 		lines, status = refused, 2

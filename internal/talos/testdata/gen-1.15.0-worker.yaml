@@ -1,0 +1,102 @@
+version: v1alpha1
+debug: false
+persist: true
+machine:
+    type: worker
+    token: {TOKEN}
+    ca:
+        crt: {CRT}
+        key: ""
+    certSANs:
+        - 127.0.0.1
+    features:
+        trustdCheckExtKeyUsage: true
+        diskQuotaSupport: true
+cluster:
+    token: {TOKEN}
+---
+apiVersion: v1alpha1
+kind: DiscoveryServiceConfig
+name: default
+endpoint: https://discovery.talos.dev/
+---
+apiVersion: v1alpha1
+kind: DiscoveryIdentityConfig
+clusterID: {SECRET}
+clusterSecret: {SECRET}
+---
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+installer:
+    image: factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.15.0
+provisioning:
+    diskSelector:
+        match: disk.dev_path == "/dev/sda"
+    wipe: false
+---
+apiVersion: v1alpha1
+kind: ResolverConfig
+hostDNS:
+    enabled: true
+    forwardKubeDNSToHost: true
+---
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+mount:
+    secure: true
+---
+apiVersion: v1alpha1
+kind: FilesystemTrimConfig
+interval: 168h0m0s
+---
+apiVersion: v1alpha1
+kind: DiskSMARTConfig
+interval: 30m0s
+---
+apiVersion: v1alpha1
+kind: SecurityProfileConfig
+workloadIsolation: true
+---
+apiVersion: v1alpha1
+kind: WorkloadResourceConfig
+reserved:
+    memory: 384Mi
+---
+apiVersion: v1alpha1
+kind: HostnameConfig
+auto: stable
+---
+apiVersion: v1alpha1
+kind: KubeClusterConfig
+clusterName: example
+endpoint: https://192.0.2.10:6443
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+nodeIP: {}
+---
+apiVersion: v1alpha1
+kind: KubeletConfig
+image: ghcr.io/siderolabs/kubelet:v1.38.0
+config: {}
+defaultRuntimeSeccompProfileEnabled: true
+---
+apiVersion: v1alpha1
+kind: KubeNetworkConfig
+dnsDomain: cluster.local
+podSubnets:
+    - 10.244.0.0/16
+serviceSubnets:
+    - 10.96.0.0/12
+---
+apiVersion: v1alpha1
+kind: KubeAPIServerCAConfig
+acceptedCAs:
+    - |
+      {PEM}
+---
+apiVersion: v1alpha1
+kind: KubePrismConfig
+port: 7445
+readinessCheck: true

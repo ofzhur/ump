@@ -246,6 +246,36 @@ func TestDecideProblems(t *testing.T) {
 	}
 }
 
+// TestDecideTalos: Talos is the image of one whole disk. What it asks of the
+// other ways is as ever, and other systems take as many disks as before.
+func TestDecideTalos(t *testing.T) {
+	s := server(t, FromRunning, disksOf)
+	for _, n := range []Needs{{Family: "talos"}, {OS: "talos-1.15"}, {OS: "talos-1.15", Family: "talos"}} {
+		for uses, want := range map[string]string{
+			"nvme0n1=system":                       "",
+			"nvme0n1=system sda=erase sdb=erase":   "",
+			"nvme0n1=system sda=system":            "disks[1].use: Talos takes one disk: S4GENA0M100001 and V1G0AAAA are both chosen for it",
+			"sda=system sdb=system nvme0n1=erase":  "disks[2].use: Talos takes one disk: V1G0AAAA and V1G0BBBB are both chosen for it",
+			"nvme0n1=system sda=system sdb=system": "disks[1].use: Talos takes one disk: S4GENA0M100001, V1G0AAAA and V1G0BBBB are all chosen for it",
+			"nvme0n1=erase":                        "disks: choose at least one disk for the new system",
+			"":                                     "", // everything is erased, and Talos goes on the first
+		} {
+			d, p := s.DecideFor(wish(t, s, uses), n)
+			if got := problems(p); got != want || (d == nil) != (want != "") {
+				t.Errorf("%+v, %q: the problems are %q, not %q", n, uses, got, want)
+			}
+			if want != "" && len(p.Problems) == 1 && strings.HasPrefix(want, "disks[") && p.Problems[0].Key == "" {
+				t.Errorf("%+v, %q: the problem names no disk", n, uses)
+			}
+		}
+	}
+	for _, n := range []Needs{{}, {OS: "debian-13", Family: "image"}, {OS: "nixos", Family: "nixos"}} {
+		if d, p := s.DecideFor(wish(t, s, "nvme0n1=system sda=system"), n); d == nil {
+			t.Errorf("%+v on two disks: %s", n, problems(p))
+		}
+	}
+}
+
 // TestDecideKey is L7: an encrypted volume stays, and its key file does not.
 // The name of the file is in no text.
 func TestDecideKey(t *testing.T) {

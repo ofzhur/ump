@@ -109,6 +109,10 @@ const (
 	// decision refuses the checkpoint by it, since its installer would erase
 	// every disk.
 	CheckpointFormatDisks = 2
+	// CheckpointFormatTalos is the format of an installation of Talos, at
+	// every step: a version that does not know it would wait for a login
+	// that Talos does not have.
+	CheckpointFormatTalos = 3
 )
 
 // MaxCheckpointSize is the most a checkpoint takes marshalled: 12 KiB,
@@ -126,7 +130,8 @@ const MaxCheckpointSize = 12 << 10
 // password, no private key, and of what is on the disks only their own
 // serial numbers (Disks, Wipe).
 type Checkpoint struct {
-	// Format is CheckpointFormat or CheckpointFormatDisks.
+	// Format is CheckpointFormat, CheckpointFormatDisks or
+	// CheckpointFormatTalos.
 	Format int `json:"format"`
 	// Server is the server the installation is for (Machine.Ref):
 	// a step refuses a checkpoint of another.
@@ -195,6 +200,9 @@ type Checkpoint struct {
 	// RunInstaller read its record: HostKeys.System is pinned from it
 	// where it holds host keys.
 	Recorded *Recorded `json:"recorded,omitempty"`
+	// Talos is what the installation keeps of the machine configuration of
+	// Talos; nil for another system.
+	Talos *TalosCheckpoint `json:"talos,omitempty"`
 	// System is what the new system said of itself, once Verify reached
 	// it.
 	System *System `json:"system,omitempty"`
@@ -349,13 +357,19 @@ type Rescue struct {
 // System is what the new system says of itself.
 type System struct {
 	// Name is its PRETTY_NAME (os-release), Root the device of its root
-	// file system, and Admin the user Verify logged in as.
+	// file system, and Admin the user Verify logged in as. Talos lets nobody
+	// in: its Name is of the installer's record, and Root and Admin are
+	// empty.
 	Name  string `json:"name"`
 	Root  string `json:"root,omitempty"`
 	Admin string `json:"admin"`
 	// Facts are the installer's record, /etc/ump/install, by key
 	// (image_version, image_kernel, interfaces, ...).
 	Facts map[string]string `json:"facts,omitempty"`
+	// Unconfirmed says why nobody could ask the new system, where the
+	// installation ended without an answer (AcceptUnconfirmed); empty for
+	// one that answered, also to a later Verify.
+	Unconfirmed string `json:"unconfirmed,omitempty"`
 }
 
 // ErrCheckpoint is matched (errors.Is) by the error of a step given a
@@ -375,19 +389,21 @@ func ParseCheckpoint(data []byte) (Checkpoint, error) {
 
 // Validate checks a checkpoint: its format, its step, its phase, its
 // way, that its host keys are keys and its word's hash is one, its
-// checked disks, its installer's run, and its wipe
+// checked disks, its installer's run, what it keeps of Talos, and its wipe
 // (MaxWipedDisks at most, each disk once, with a path under /dev and
 // outcomes it knows).
 func (cp Checkpoint) Validate() error {
 	switch {
-	case cp.Format != CheckpointFormat && cp.Format != CheckpointFormatDisks:
-		return fmt.Errorf("%w: format %d, this version reads the formats %d and %d", ErrCheckpoint, cp.Format, CheckpointFormat, CheckpointFormatDisks)
+	case cp.Format != CheckpointFormat && cp.Format != CheckpointFormatDisks && cp.Format != CheckpointFormatTalos:
+		return fmt.Errorf("%w: format %d, this version reads the formats %d, %d and %d", ErrCheckpoint, cp.Format, CheckpointFormat, CheckpointFormatDisks, CheckpointFormatTalos)
 	case cp.Server == "":
 		return fmt.Errorf("%w: it names no server", ErrCheckpoint)
 	case !cp.Step.Valid():
 		return fmt.Errorf("%w: unknown step %q", ErrCheckpoint, cp.Step)
 	case cp.Format == CheckpointFormatDisks && !cp.Step.upToInstaller():
 		return fmt.Errorf("%w: format %d does not go with step %s", ErrCheckpoint, cp.Format, cp.Step)
+	case (cp.Format == CheckpointFormatTalos) != (cp.Talos != nil):
+		return fmt.Errorf("%w: format %d and what is kept of Talos belong together", ErrCheckpoint, CheckpointFormatTalos)
 	case !slices.Contains([]string{"", PhaseArm, PhaseShutdown, PhaseReset, PhaseWait}, cp.Phase):
 		return fmt.Errorf("%w: unknown phase %q", ErrCheckpoint, cp.Phase)
 	case cp.Phase != "" && cp.Step != StepEnterProviderRescue:
@@ -426,6 +442,12 @@ func (cp Checkpoint) Validate() error {
 			if _, err := parseHostKey(k); err != nil {
 				return fmt.Errorf("%w: recorded host key %d: %v", ErrCheckpoint, i+1, err)
 			}
+		}
+	}
+	if cp.Talos != nil {
+		// (LeaveRescue ends an installation before its installer ran)
+		if err := cp.Talos.validate(cp.installed() && cp.Step != StepDone); err != nil {
+			return fmt.Errorf("%w: talos: %v", ErrCheckpoint, err)
 		}
 	}
 	if w := cp.Wipe; w != nil {
@@ -471,7 +493,7 @@ func (cp *Checkpoint) Restart() {
 // to moves the checkpoint to a step, which did not start.
 func (cp *Checkpoint) to(step Step) {
 	cp.Step, cp.Started, cp.Phase = step, false, ""
-	if !step.upToInstaller() {
+	if !step.upToInstaller() && cp.Format == CheckpointFormatDisks {
 		cp.Format = CheckpointFormat
 	}
 }
@@ -482,7 +504,7 @@ func (cp *Checkpoint) to(step Step) {
 func (cp *Checkpoint) decided(with bool) error {
 	switch {
 	case !cp.Step.upToInstaller():
-	case with:
+	case with && cp.Format != CheckpointFormatTalos: // (Talos needs one: Check)
 		cp.Format = CheckpointFormatDisks
 	case cp.Format == CheckpointFormatDisks && !cp.recordOnly():
 		return fmt.Errorf("%w: it is of an installation with a decision about the disks, and the Installation has none (Disks)", ErrCheckpoint)

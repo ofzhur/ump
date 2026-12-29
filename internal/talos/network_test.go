@@ -41,6 +41,8 @@ func TestNetwork(t *testing.T) {
 		{"uplink with both addresses", doc("LinkAliasConfig", "uplink", "selector: {match: 'true'}\n") + doc("LinkConfig", "uplink", here4+"    - address: 2001:db8::10/64\n"), "", NetworkKeep, NetworkKeep, true},
 		{"a bond with the address", doc("BondConfig", "bond0", "links: [eth0, eth1]\n"+here4), "", NetworkKeep, NetworkRefuse, true},
 		{"a VLAN with the address", doc("VLANConfig", "eth0.100", "vlanID: 100\nparent: eth0\n"+here4), "", NetworkKeep, NetworkAdd, true},
+		{"a MACVLAN with the address", doc("MacVLANConfig", "mac0", "parent: eth0\nmode: bridge\n"+here4), "", NetworkKeep, NetworkAdd, true},
+		{"a VXLAN with the address", doc("VXLANConfig", "vx0", "vni: 100\nparent: eth0\n"+here4), "", NetworkKeep, NetworkAdd, true},
 		{"DHCP on one card, the address on another", doc("DHCPv4Config", "eth1", "") + doc("LinkConfig", "eth0", here4), "", NetworkKeep, NetworkRefuse, true},
 		{"the peer of a veth", doc("VethConfig", "veth0", "peer:\n  name: veth1\n  addresses: [{address: 192.0.2.10/31}]\n"), "", NetworkKeep, NetworkAdd, true},
 		{"interfaces with the address", "", other + "addresses: [192.0.2.10/32, \"2001:db8::10/64\"]\n", NetworkKeep, NetworkKeep, true},
@@ -67,6 +69,8 @@ func TestNetwork(t *testing.T) {
 
 		// anything else
 		{"a VLAN over uplink", doc("VLANConfig", "uplink.100", "vlanID: 100\nparent: uplink\n"+elsewhere), "", NetworkAdd, NetworkAdd, true},
+		{"a MACVLAN over uplink", doc("MacVLANConfig", "mac0", "parent: uplink\nmode: bridge\n"+elsewhere), "", NetworkAdd, NetworkAdd, true},
+		{"a VXLAN over uplink", doc("VXLANConfig", "vx0", "vni: 100\nparent: uplink\n"+elsewhere), "", NetworkAdd, NetworkAdd, true},
 		{"WireGuard", doc("WireguardConfig", "wg0", elsewhere), "", NetworkAdd, NetworkAdd, true},
 		{"a dummy link", doc("DummyLinkConfig", "dummy0", elsewhere), "", NetworkAdd, NetworkAdd, true},
 		{"another card", doc("LinkConfig", "eth1", elsewhere), "", NetworkAdd, NetworkAdd, true},
@@ -142,6 +146,8 @@ func TestNetworkOnUplink(t *testing.T) {
 	}{
 		{"uplink with another MTU", mtu + here, "", NetworkRefuse, NetworkKeep},
 		{"a VLAN", "---\nkind: VLANConfig\nname: vlan5\nvlanID: 5\nparent: uplink\n" + here, "", NetworkRefuse, NetworkKeep},
+		{"a MACVLAN", "---\nkind: MacVLANConfig\nname: mac0\nparent: uplink\n" + here, "", NetworkRefuse, NetworkKeep},
+		{"a VXLAN", "---\nkind: VXLANConfig\nname: vx0\nvni: 5\nparent: uplink\n" + here, "", NetworkRefuse, NetworkKeep},
 		{"a bridge", "---\nkind: BridgeConfig\nname: br0\nlinks: [uplink]\n" + here, "", NetworkRefuse, NetworkKeep},
 		{"a VRF", "---\nkind: VRFConfig\nname: blue\nlinks: [uplink]\ntable: 100\n" + here, "", NetworkRefuse, NetworkKeep},
 		{"a VLAN over a bridge over a bond", "---\nkind: VLANConfig\nname: vlan5\nparent: br0\n" + here + "---\nkind: BridgeConfig\nname: br0\nlinks: [bond0]\n---\nkind: BondConfig\nname: bond0\nlinks: [uplink]\n", "", NetworkRefuse, NetworkKeep},

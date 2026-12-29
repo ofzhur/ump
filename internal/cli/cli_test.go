@@ -2917,7 +2917,7 @@ func TestRescueWaysAndFailures(t *testing.T) {
 }
 
 func installerPrefix(storage string) string {
-	return `cat > /tmp/ump-install.json && f=/tmp/ump-install.sh; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 ` + storage + `/install/install.sh -o "$f"; else wget -q -T 10 -O "$f" ` + storage + `/install/install.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" --spec /tmp/ump-install.json`
+	return `rm -f /tmp/ump-install.json && (umask 077; cat > /tmp/ump-install.json) && f=/tmp/ump-install.sh; i=0; until if command -v curl >/dev/null; then curl -fsSL --connect-timeout 10 ` + storage + `/install/install.sh -o "$f"; else wget -q -T 10 -O "$f" ` + storage + `/install/install.sh; fi; do r=$?; i=$((i+1)); [ $i -lt 6 ] || exit $r; sleep 5; done; bash "$f" --spec /tmp/ump-install.json`
 }
 
 // TestReinstallPreflight: what the provider says stands in the way is a
@@ -3000,7 +3000,7 @@ func TestInstallServer(t *testing.T) {
 		t.Errorf("spec provision/userdata: %v %v", spec["provision"], spec["userdata"])
 	}
 	// root's keys of the new system are put into the rescue system first
-	if !strings.HasPrefix(e.installs[0], `mkdir -p -m 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && for k in 'ssh-ed25519 `) || !strings.Contains(e.installs[0], `; do grep -qxF "$k" /root/.ssh/authorized_keys || echo "$k" >> /root/.ssh/authorized_keys; done; cat > /tmp/ump-install.json && f=/tmp/ump-install.sh;`) {
+	if !strings.HasPrefix(e.installs[0], `mkdir -p -m 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && for k in 'ssh-ed25519 `) || !strings.Contains(e.installs[0], `; do grep -qxF "$k" /root/.ssh/authorized_keys || echo "$k" >> /root/.ssh/authorized_keys; done; rm -f /tmp/ump-install.json && (umask 077; cat > /tmp/ump-install.json) && f=/tmp/ump-install.sh;`) {
 		t.Errorf("keys not ensured before the installer: %q", e.installs[0])
 	}
 	if got := strings.Join(fakePower.actions, ","); got != "rescue,reboot:hard,unrescue" {

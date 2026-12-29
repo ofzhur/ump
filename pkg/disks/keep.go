@@ -66,7 +66,9 @@ type KeepWish struct {
 // decision does not depend on it; whether one can be made does.
 type Needs struct {
 	// OS is the image (ubuntu-24.04), Family its kind as
-	// pkg/profile's Family says it: image, nixos, freebsd or talos.
+	// pkg/profile's Family says it: image, nixos, freebsd or talos. Talos
+	// takes one disk: more with the use system is a problem of the way
+	// disks.
 	OS     string `json:"os,omitempty"`
 	Family string `json:"family,omitempty"`
 	// Unpacked is the size of the unpacked system in bytes: unpacked_mb
@@ -104,6 +106,9 @@ func (n Needs) NoKeep() string {
 	return ""
 }
 
+// talos is the name of the system that takes one whole disk (oneDisk).
+const talos = "Talos"
+
 // noKeep is the name of a system that cannot be put into existing
 // partitions; empty for one that can.
 func (n Needs) noKeep() string {
@@ -111,7 +116,7 @@ func (n Needs) noKeep() string {
 	case n.Family == "nixos" || strings.HasPrefix(n.OS, "nixos"):
 		return "NixOS"
 	case n.Family == "talos" || strings.HasPrefix(n.OS, "talos"):
-		return "Talos"
+		return talos
 	case n.Family == "freebsd" || strings.HasPrefix(n.OS, "freebsd"):
 		return "FreeBSD"
 	case n.Family == "arch" || strings.HasPrefix(n.OS, "archlinux"):

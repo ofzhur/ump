@@ -140,10 +140,12 @@ func TestCheck(t *testing.T) {
 		{"ZFS", func(in *Installation) {
 			in.Spec.Layout = &profile.Layout{Name: "zfs", Parts: []iprof.Part{{Type: "zfs"}}}
 		}, false, "installs in two steps"},
-		{"Talos", func(in *Installation) { in.Spec.OS = "talos-1.14" }, false, "Talos (talos-1.14), which ump does not install yet"},
+		{"Talos with the partitions of another system", func(in *Installation) { in.Spec.OS = "talos-1.14" }, false, "Talos (talos-1.14) with a layout that is not its own: it takes one image part"},
 		{"an image layout", func(in *Installation) {
 			in.Spec.Layout = &profile.Layout{Name: "inline", Parts: []iprof.Part{{Type: "image"}}}
-		}, false, "which ump does not install yet"},
+		}, false, "ubuntu-26.04 with a layout that takes a finished image, as Talos alone is installed"},
+		{"a machine configuration for another system", func(in *Installation) { in.MachineConfig = []byte("version: v1alpha1\n") }, true, "install: a machine configuration (MachineConfig, NetworkFromConfig) is Talos's, and the specification's OS is ubuntu-26.04"},
+		{"a network of one", func(in *Installation) { in.NetworkFromConfig = true }, true, "is Talos's, and the specification's OS is ubuntu-26.04"},
 		{"keep-data", func(in *Installation) { in.KeepData = true }, false, "keep-data"},
 		{"keep-data layout", func(in *Installation) { in.Spec.Layout = &profile.Layout{Name: "keep-data"} }, false, "keep-data"},
 		{"unattended", func(in *Installation) { in.Unattended = true }, false, "unattended installation"},
@@ -1039,7 +1041,8 @@ func TestCheckpointJSON(t *testing.T) {
 	// what does not fit
 	for _, c := range []struct{ json, want string }{
 		{`{`, "does not fit"},
-		{`{"format":3,"server":"a/1","step":"verify"}`, "format 3, this version reads the formats 1 and 2"},
+		{`{"format":4,"server":"a/1","step":"verify"}`, "format 4, this version reads the formats 1, 2 and 3"},
+		{`{"format":3,"server":"a/1","step":"verify"}`, "format 3 and what is kept of Talos belong together"},
 		{`{"format":0,"server":"a/1","step":"verify"}`, "format 0"},
 		{`{"format":2,"server":"a/1","step":"verify"}`, "format 2 does not go with step verify"},
 		{`{"format":1,"step":"verify"}`, "names no server"},
@@ -1143,7 +1146,7 @@ func TestImportBoundary(t *testing.T) {
 		"github.com/ofzhur/ump/pkg/profile", "github.com/ofzhur/ump/internal/profile",
 		"github.com/ofzhur/ump/profiles",
 		"github.com/ofzhur/ump/pkg/disks", "github.com/ofzhur/ump/install",
-		"github.com/ofzhur/ump/internal/sshconn",
+		"github.com/ofzhur/ump/internal/sshconn", "github.com/ofzhur/ump/internal/talos",
 	}
 	for _, d := range deps {
 		switch {

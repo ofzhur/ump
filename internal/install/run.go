@@ -165,11 +165,22 @@ func fetchTo(setup, url string) string {
 // PrepareCommand is what runs in the UMP rescue system before the
 // runner's start: the keys go into root's authorized_keys (as
 // InstallerCommand puts them), the specification is written from stdin
-// to SpecPath, and the installer is fetched from the storage to
+// to SpecPath (writeSpec), and the installer is fetched from the storage to
 // InstallerPath, not run. It ends with the fetch's exit status when the
 // fetch failed.
 func PrepareCommand(storage string, keys []provider.PublicKey) string {
-	return EnsureKeysCommand(keys) + "cat > " + SpecPath + " && " + fetchTo("f="+InstallerPath, storage+"/install/install.sh")
+	return UploadCommand(keys) + " && " + FetchCommand(storage)
+}
+
+// UploadCommand is the part of PrepareCommand that takes the specification
+// from stdin, and FetchCommand the rest of it. Talos's installation runs
+// them one after the other: whoever is to remove the file again has to know
+// that nothing writes it any more.
+func UploadCommand(keys []provider.PublicKey) string { return EnsureKeysCommand(keys) + writeSpec }
+
+// FetchCommand is the other part (UploadCommand).
+func FetchCommand(storage string) string {
+	return fetchTo("f="+InstallerPath, storage+"/install/install.sh")
 }
 
 // RunnerStartCommand starts the installer's run id with args (beyond

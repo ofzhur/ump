@@ -235,7 +235,9 @@ func holds(field string, set bool) string {
 // would be lost but what the decision lists, the checkpoint keeps which
 // disks the installer may write to (Checkpoint.Disks); else the step fails
 // with DisksChanged, and the server stays in UMP's rescue system.
-// Installation.Surveyed gets the look either way.
+// Installation.Surveyed gets the look either way. Talos takes one disk: with
+// the way erase that is the one that the specification's layout names, and
+// the others are erased and not used.
 //
 // With a decision of the way keep the installer is fetched then, and makes
 // its plan, which takes 3 minutes at most and writes nothing to a disk; it
@@ -284,6 +286,9 @@ func (in *Installation) checkDisks(ctx context.Context, c *Client, cp *Checkpoin
 	out := &CheckedDisks{Decision: in.Disks.Hash(), BootID: s.Boot}
 	if in.keeps() {
 		return in.checkPlan(ctx, c, cp, step, out, s, targets, half)
+	}
+	if err := in.shareOut(targets); err != nil {
+		return err
 	}
 	var system, erased []string
 	tables := earlierTables(s, half)

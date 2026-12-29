@@ -233,9 +233,9 @@ func TestSecretInNoPanic(t *testing.T) {
 
 // bytesCallers are the functions outside of this package that read the
 // text of a machine configuration, as "package.function" without the
-// module's name. There is to be one: the function that builds the
-// installer's input. Nothing does yet.
-var bytesCallers = []string{}
+// module's name. There is one: the function that builds the installer's
+// input.
+var bytesCallers = []string{"internal/install.Input"}
 
 const (
 	module      = "github.com/ofzhur/ump/"

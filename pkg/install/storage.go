@@ -27,14 +27,18 @@ var ErrStorage = errors.New("the storage does not answer")
 // do for an installation with a decision about the disks.
 var installerFeatures = []string{"exact-disks", "writing-begins", "checked"}
 
-// keepFeature is what it must be able to do besides for the way keep.
-const keepFeature = "keep-plan"
+// keepFeature is what it must be able to do besides for the way keep, and
+// talosFeature for Talos.
+const (
+	keepFeature  = "keep-plan"
+	talosFeature = "talos"
+)
 
 const (
 	// storageTimeout is how long CheckStorage waits for the storage, and
-	// maxCapabilities how much it reads of the file.
-	storageTimeout  = 10 * time.Second
-	maxCapabilities = 64 << 10
+	// maxStorageFile how much it reads of a file.
+	storageTimeout = 10 * time.Second
+	maxStorageFile = 64 << 10
 )
 
 // worded is an error with a text of its own that matches others.
@@ -80,31 +84,43 @@ func shown(c rune) rune {
 
 // CheckStorage asks the storage whether its installer can do what an
 // installation with a decision about the disks needs
-// (<Storage>/install/capabilities.json). A program calls it before it
-// restarts anything: an installer that is too old is ErrNotCovered, a
-// storage that does not answer ErrStorage. EnterProviderRescue, and
-// LoadImage on the direct way, call it by themselves before their first
-// side effect when Disks is set. It asks from this program, not from the
-// server.
+// (<Storage>/install/capabilities.json), and for Talos whether the storage
+// has the version of the specification for the machine
+// (<Storage>/os/<OS>/<arch>/manifest.json; for one arch at least where
+// Machine.Arch is empty). A program calls it before it restarts anything: an
+// installer that is too old, or a version that is not there, is
+// ErrNotCovered, a storage that does not answer ErrStorage.
+// EnterProviderRescue, and LoadImage on the direct way, call it by themselves
+// before their first side effect when Disks is set. It asks from this
+// program, not from the server.
 func (in *Installation) CheckStorage(ctx context.Context) error {
 	base, err := storageURL(in.Storage)
 	if err != nil {
 		return err
 	}
-	address := base + "/install/capabilities.json"
-	features, publish := installerFeatures, "ump v0.11.1 or newer"
-	if in.keeps() {
-		features, publish = append(slices.Clone(features), keepFeature), "the installer of this version of ump, or of a newer one"
-	}
-	old := func(why string, args ...any) error {
-		return &worded{"the installer in the storage is too old for this: publish " + publish + " (" + address + " " + fmt.Sprintf(why, args...) + ")", []error{ErrNotCovered}}
-	}
 	whole := ctx
 	ctx, cancel := context.WithTimeout(ctx, storageTimeout)
 	defer cancel()
+	ask := func(address string) ([]byte, string, error) {
+		data, lacks, err := in.fetch(ctx, address)
+		if err != nil && whole.Err() != nil {
+			err = whole.Err()
+		}
+		return data, lacks, err
+	}
+	if err := in.checkInstaller(base+"/install/capabilities.json", ask); err != nil || !in.isTalos() {
+		return err
+	}
+	return in.checkManifest(base+"/os/"+url.PathEscape(in.Spec.OS), ask)
+}
+
+// fetch reads a small file of the storage. lacks says what is wrong with one
+// that is there in no use: "is not there", or that it is too large. err is a
+// storage that does not answer.
+func (in *Installation) fetch(ctx context.Context, address string) (data []byte, lacks string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return errors.New("install: the storage URL cannot be read")
+		return nil, "", errors.New("install: the storage URL cannot be read")
 	}
 	client := in.StorageClient
 	if client == nil {
@@ -112,10 +128,7 @@ func (in *Installation) CheckStorage(ctx context.Context) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		if whole.Err() != nil {
-			return whole.Err()
-		}
-		return unanswered(address, err)
+		return nil, "", unanswered(address, err)
 	}
 	defer resp.Body.Close()
 	switch code := resp.StatusCode; {
@@ -123,18 +136,41 @@ func (in *Installation) CheckStorage(ctx context.Context) error {
 	case code == http.StatusNotFound, code == http.StatusGone, code == http.StatusForbidden:
 		// (403: what a bucket answers for a file it does not have, when it
 		// may not be listed)
-		return old("is not there")
+		return nil, "is not there", nil
 	default:
-		return fmt.Errorf("%w: %s: HTTP %d", ErrStorage, address, code)
+		return nil, "", fmt.Errorf("%w: %s: HTTP %d", ErrStorage, address, code)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCapabilities+1))
+	data, err = io.ReadAll(io.LimitReader(resp.Body, maxStorageFile+1))
 	switch {
-	case err != nil && whole.Err() != nil:
-		return whole.Err()
 	case err != nil:
-		return unanswered(address, err)
-	case len(data) > maxCapabilities:
-		return old("is larger than %d KiB", maxCapabilities>>10)
+		return nil, "", unanswered(address, err)
+	case len(data) > maxStorageFile:
+		return nil, fmt.Sprintf("is larger than %d KiB", maxStorageFile>>10), nil
+	}
+	return data, "", nil
+}
+
+// checkInstaller asks what the installer in the storage can do.
+func (in *Installation) checkInstaller(address string, ask func(string) ([]byte, string, error)) error {
+	features, publish, also := installerFeatures, "ump v0.11.1 or newer", ""
+	switch {
+	case in.keeps():
+		also = keepFeature
+	case in.isTalos():
+		also = talosFeature
+	}
+	if also != "" {
+		features, publish = append(slices.Clone(features), also), "the installer of this version of ump, or of a newer one"
+	}
+	old := func(why string) error {
+		return &worded{"the installer in the storage is too old for this: publish " + publish + " (" + address + " " + why + ")", []error{ErrNotCovered}}
+	}
+	data, lacks, err := ask(address)
+	switch {
+	case err != nil:
+		return err
+	case lacks != "":
+		return old(lacks)
 	}
 	var file struct {
 		Format   int      `json:"format"`
@@ -146,14 +182,14 @@ func (in *Installation) CheckStorage(ctx context.Context) error {
 	if file.Format != 1 {
 		return fmt.Errorf("%w: %s has format %d, and this version reads format 1", ErrNotCovered, address, file.Format)
 	}
-	var lacks []string
+	var missing []string
 	for _, f := range features {
 		if !slices.Contains(file.Features, f) {
-			lacks = append(lacks, f)
+			missing = append(missing, f)
 		}
 	}
-	if lacks != nil {
-		return old("lacks %s", strings.Join(lacks, ", "))
+	if missing != nil {
+		return old("lacks " + strings.Join(missing, ", "))
 	}
 	return nil
 }

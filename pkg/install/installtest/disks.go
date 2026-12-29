@@ -248,6 +248,9 @@ func (m *Machine) lookAt(c *Command) result {
 // its argument --checked.
 func (m *Machine) refusedLocked(spec installSpec, checked bool) string {
 	const other = "install.sh: the machine is not the one that was checked: "
+	if _, why := spec.talosPart(checked); why != "" {
+		return why
+	}
 	switch {
 	case !checked && (spec.Expect != nil || spec.Erase != nil || spec.TableGUIDs != nil):
 		return "install.sh: expect, erase and table_guids of the specification belong to --checked"
@@ -298,7 +301,8 @@ func (m *Machine) refusedLocked(spec installSpec, checked bool) string {
 // writeLocked is what the installer leaves on the disks: new partition
 // tables on those of the specification (every disk, when it names none),
 // with the new system on the first; nothing on those that are erased only.
-// One that failed (done false) leaves the tables, and no system.
+// One that failed (done false) leaves the tables, and no system. Of Talos a
+// look sees partitions that are nobody's.
 func (m *Machine) writeLocked(spec installSpec, done bool) error {
 	s := copied(m.survey)
 	gone, system := map[string]bool{}, []string{}
@@ -317,7 +321,7 @@ func (m *Machine) writeLocked(spec installSpec, done bool) error {
 		d := &s.Disks[slices.IndexFunc(s.Disks, func(d disks.Disk) bool { return d.Key == key })]
 		d.Table = or(strings.ToLower(spec.TableGUIDs["/dev/"+d.Name]), newUUID())
 		var what disks.System
-		if done && n == 0 {
+		if done && n == 0 && !spec.isTalos() {
 			what = disks.System{ID: or(id, "linux"), Version: version, HostName: spec.Hostname}
 		}
 		newSystem(s, d, fmt.Sprintf("new-%d", n+1), what)

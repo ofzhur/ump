@@ -109,6 +109,21 @@ type Installation struct {
 	// Nil: RunInstaller erases the disks that Spec names, or every disk,
 	// whatever is on them.
 	Disks *disks.Decision
+	// MachineConfig is the machine configuration of Talos, as the person
+	// gave it (`talosctl gen config` makes one), and required for Talos
+	// alone. The installation adds the host name of Spec where the file has
+	// none, the resolvers of Spec's uplink, and the server's network where
+	// the file sets none up. The file holds the keys of a cluster: it goes to
+	// UMP's rescue system over the connection whose host key is pinned, and
+	// nowhere else. A checkpoint keeps its SHA-256 (Checkpoint.Talos), and
+	// once the installer is done the steps need the file no more.
+	MachineConfig MachineConfig
+	// NetworkFromConfig says that the network that MachineConfig sets up is
+	// the server's. Without it Check refuses one that would leave the server
+	// without its address (ErrMachineConfigNetwork). A file that sets up none
+	// gets the server's either way. Only with Talos; at Hetzner Cloud it says
+	// nothing, since Talos asks the provider there.
+	NetworkFromConfig bool
 	// Half is what an earlier installation with the same decision wrote
 	// to (Checkpoint.Written), where it may have written
 	// (Checkpoint.MayHaveWritten): what it left on those disks may be
@@ -148,7 +163,7 @@ type Installation struct {
 	// Signers are the private keys the installation logs in with: to
 	// the provider's rescue system, to UMP's and to the new system, as
 	// root and then as the specification's administrator, whose keys
-	// must hold one of them. Required.
+	// must hold one of them (Talos has no users). Required.
 	Signers []ssh.Signer
 	// Keys are more public keys that open the rescue systems on the way
 	// for root: the provider's rescue system is armed with the public
@@ -271,7 +286,10 @@ type Installation struct {
 // a slow connection. So a step may return later than its wait says, by a pause
 // (Poll), that try (a second one, where the provider says only then that its
 // rescue system runs from a disk: provider.DiskRescue) and a last look at the
-// server of 5 seconds. The context ends each of these at once.
+// server of 5 seconds. For Talos a try takes no longer than the wait has
+// left, and the last look is up to three of 5 seconds. The context ends each
+// of these at once. Only RunInstaller for Talos goes on a little when it ends:
+// it takes the machine configuration out of UMP's rescue system first.
 type Waits struct {
 	// Rescue is how long the provider's rescue system has to let the
 	// installation in after the reset; 15 minutes.
@@ -306,7 +324,8 @@ type Waits struct {
 	// jump; 15 minutes.
 	Image time.Duration
 	// System is how long the new system has to let its administrator in
-	// after the reboot; 15 minutes.
+	// after the reboot, or Talos to show the certificate of its cluster;
+	// 15 minutes.
 	System time.Duration
 	// Installer is how long one call of RunInstaller follows the
 	// installer's run where it runs detached: when it runs out, the step
@@ -336,14 +355,17 @@ func (w Waits) withDefaults() Waits {
 
 var (
 	// ErrNotCovered is matched by the error of an installation this
-	// version of the library does not cover: Talos (which ump does not
-	// install yet) and any layout with an image part, FreeBSD (installed
-	// in two steps), keep-data without a decision, unattended
-	// installations, a provider whose stock installation is the only way
-	// in, a network boot (PXE), a rescue system set up with a private key
-	// file (Linode's, through the Lish console), and an image of UMP's
-	// rescue system without the installer's runner where DetachedOnly is
-	// set. With a decision about
+	// version of the library does not cover: FreeBSD (installed in two
+	// steps), a layout with an image part for another system than Talos,
+	// keep-data without a decision, unattended installations, a provider
+	// whose stock installation is the only way in, a network boot (PXE), a
+	// rescue system set up with a private key file (Linode's, through the
+	// Lish console), and an image of UMP's rescue system without the
+	// installer's runner where DetachedOnly is set. For Talos also a
+	// decision about the disks that is missing or has two disks for the
+	// system, a network in the machine configuration that leaves the server
+	// without its address, and a storage that does not have the version for
+	// the machine (CheckStorage). With a decision about
 	// the disks (Installation.Disks) also one whose way this version does
 	// not know, an installer in the storage that is too old for it
 	// (CheckStorage), and with the way keep a system that cannot be put into
@@ -443,8 +465,15 @@ var (
 // and what this version does not cover (ErrNotCovered) of the
 // specification and the machine. It does not judge the way through the
 // provider's rescue system, which FromRunningSystem does not need:
-// Start does. It asks no provider and connects to nothing.
-func (in *Installation) Check() error {
+// Start does. It asks no provider and connects to nothing. For Talos it looks
+// for the machine configuration (ErrNeedsMachineConfig) and then for a
+// decision about the disks after everything else: a program that has
+// neither yet learns so that the rest is right.
+func (in *Installation) Check() error { return in.check(false) }
+
+// check is Check. installed says that the installer is done, so that what it
+// alone needs may be missing.
+func (in *Installation) check(installed bool) error {
 	m := in.Machine
 	spec := in.Spec
 	switch {
@@ -476,10 +505,17 @@ func (in *Installation) Check() error {
 	if profile.Family(spec.OS) == "freebsd" || spec.Layout != nil && spec.Layout.IsZFS() {
 		return fmt.Errorf("%w: FreeBSD (%s) installs in two steps, through the UMP FreeBSD rescue system the first step writes to the disks; ump server reinstall does that", ErrNotCovered, spec.OS)
 	}
-	if profile.Family(spec.OS) == "talos" || spec.Layout != nil && spec.Layout.IsImage() {
-		return fmt.Errorf("%w: Talos (%s), which ump does not install yet", ErrNotCovered, spec.OS)
+	switch {
+	case in.isTalos():
+	case spec.Layout != nil && spec.Layout.IsImage():
+		return fmt.Errorf("%w: %s with a layout that takes a finished image, as Talos alone is installed", ErrNotCovered, spec.OS)
+	case len(in.MachineConfig) > 0 || in.NetworkFromConfig:
+		return fmt.Errorf("install: a machine configuration (MachineConfig, NetworkFromConfig) is Talos's, and the specification's OS is %s", spec.OS)
 	}
 	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
+		if in.isTalos() {
+			return in.checkKeep()
+		}
 		return fmt.Errorf("%w: keep-data without a decision about the disks: the way %s of one (Disks) keeps the old system's data, and so does ump server reinstall --keep-data", ErrNotCovered, disks.WayKeep)
 	}
 	if in.Unattended {
@@ -499,12 +535,14 @@ func (in *Installation) Check() error {
 	if in.RescueVersion != "" && !iinst.VersionName(in.RescueVersion) {
 		return fmt.Errorf("install: rescue image version %q: letters, digits, dots, hyphens and underscores only", in.RescueVersion)
 	}
-	admin := spec.Admin()
-	if admin == "" {
-		return errors.New("install: the specification has no administrator (a user with sudo, or root) to log in as afterwards")
-	}
-	if !in.opensAdmin(admin) {
-		return fmt.Errorf("install: the administrator %s of the specification has none of the installation's keys (Signers), so the new system could not be checked", admin)
+	if !in.isTalos() { // (which has no users)
+		admin := spec.Admin()
+		if admin == "" {
+			return errors.New("install: the specification has no administrator (a user with sudo, or root) to log in as afterwards")
+		}
+		if !in.opensAdmin(admin) {
+			return fmt.Errorf("install: the administrator %s of the specification has none of the installation's keys (Signers), so the new system could not be checked", admin)
+		}
 	}
 	if err := in.checkDecision(); err != nil {
 		return err
@@ -516,6 +554,9 @@ func (in *Installation) Check() error {
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.Data)); err != nil {
 			return fmt.Errorf("install: key %q: %v", k.Name, err)
 		}
+	}
+	if in.isTalos() {
+		return in.checkTalos(installed)
 	}
 	return nil
 }
@@ -1008,7 +1049,8 @@ func Start(in *Installation) (Checkpoint, error) {
 		return Checkpoint{}, err
 	}
 	cp := Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepEnterProviderRescue, Way: WayProvider, Address: in.address(), User: "root"}
-	return cp, cp.decided(in.Disks != nil)
+	err := in.first(&cp)
+	return cp, err
 }
 
 // FromRunningSystem checks the installation (Check) and returns the
@@ -1039,12 +1081,23 @@ func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Ch
 		user = "root"
 	}
 	cp := Checkpoint{Format: CheckpointFormat, Server: in.Machine.Ref(), Step: StepLoadImage, Way: WayDirect, Address: in.address(), User: user, HostKeys: HostKeys{Running: hostKeyLine(hostKey)}}
-	return cp, cp.decided(in.Disks != nil)
+	err := in.first(&cp)
+	return cp, err
+}
+
+// first finishes the first checkpoint of the installation.
+func (in *Installation) first(cp *Checkpoint) error {
+	if in.isTalos() {
+		cp.Format, cp.Talos = CheckpointFormatTalos, &TalosCheckpoint{Config: configSum(in.MachineConfig)}
+	}
+	return cp.decided(in.Disks != nil)
 }
 
 // Run runs the installation's steps from the checkpoint's to the end,
 // and stops at the first that fails: the checkpoint then says where it
-// stands, and Run with it resumes there.
+// stands, and Run with it resumes there. A Talos worker that nobody can ask
+// when Verify's wait is over is taken as it is (AcceptUnconfirmed), and
+// Run returns nil: System.Unconfirmed says so.
 func Run(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	for cp.Step != StepDone {
 		var run func(context.Context, *Installation, *Checkpoint) error
@@ -1068,7 +1121,11 @@ func Run(ctx context.Context, in *Installation, cp *Checkpoint) error {
 		default:
 			return fmt.Errorf("%w: unknown step %q", ErrCheckpoint, cp.Step)
 		}
-		if err := run(ctx, in, cp); err != nil {
+		err := run(ctx, in, cp)
+		if errors.Is(err, ErrUnconfirmed) {
+			err = AcceptUnconfirmed(ctx, in, cp)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -1089,7 +1146,10 @@ func (in *Installation) begin(cp *Checkpoint, step Step) error {
 	if cp.Address == "" {
 		return fmt.Errorf("%w: it has no address", ErrCheckpoint)
 	}
-	if err := in.Check(); err != nil {
+	if err := in.check(cp.installed()); err != nil {
+		return err
+	}
+	if err := in.sameTalos(cp); err != nil {
 		return err
 	}
 	return cp.decided(in.Disks != nil)

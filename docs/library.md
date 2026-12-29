@@ -83,7 +83,9 @@ import (
   the question what a system runs from (`AskRoot`: [is it the rescue
   system](#is-it-the-rescue-system));
   a wipe of every disk from there (`Wipe`: [wiping
-  disks](#wiping-disks)); and fakes of a server and its provider for a
+  disks](#wiping-disks)); a machine configuration for
+  [Talos](#talos) (`MachineConfig`, `ReadMachineConfig`,
+  `AcceptUnconfirmed`); and fakes of a server and its provider for a
   program's tests (`pkg/install/installtest`: [testing a
   program](#testing-a-program)).
 - **What is on the disks** (`pkg/disks`): the script that looks
@@ -733,8 +735,9 @@ err = install.Run(ctx, in, &cp)
   files line by line, so `Check` refuses anything else. The
   specification's administrator must take one of the `Signers`: the
   program's `KeyResolver` returns the program's key for the reference
-  `ump`. `RescueImage` is the base URL of UMP's rescue image (`Storage` +
-  `/rescue` when empty) and `RescueVersion` pins its version
+  `ump`. [Talos](#talos) has no users, and takes a machine configuration
+  (`MachineConfig`) instead. `RescueImage` is the base URL of UMP's rescue
+  image (`Storage` + `/rescue` when empty) and `RescueVersion` pins its version
   (`<RescueImage>/v/<version>`, and another version is refused). Both
   URLs are http or https without a user, a password, a query or a
   fragment (not even a bare `?` or `#`), and an error about one shows
@@ -856,8 +859,8 @@ stops at the first that fails, the checkpoint saying where.
 | `check-disks` | `CheckDisks` | only with a [decision about the disks](#installing-with-a-decision): looks at the disks in UMP's rescue system and compares them with the decision, and with the way `keep` the installer's plan too; writes nothing | looks again |
 | `run-installer` | `RunInstaller` | sends the specification and runs the installer, detached from the SSH session where UMP's rescue system has the runner (`ump-install-run`), and follows its log and its exit status; then reads the installer's record of the new system and pins its host key | a detached run is followed where it goes on, its outcome taken where it ended, and started where its start never reached the server; it is started again, with `wrote` set before, where the server has an ended run of another ID instead and no call read this one's log; a run whose log was read and that is gone fails (`ErrFailed`); another run that goes on is refused (`ErrStillRunning`). An attached run is refused while an installer still runs there (`ErrStillRunning`), else the installer runs again, from the start. A run that ended with 0 and whose record was not read yet (`record_unread`) has its record read, and runs no more |
 | `boot-from-disks` | `BootFromDisks` | disarms the provider's rescue system where it is still armed, and switches a `DiskBooter` to the disks | runs again |
-| `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute, or no answer for `Waits.Down`); a server that shows the host key of the new system or of the old one runs from its disks already, and is not rebooted, but for a `DiskBooter` | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
-| `verify` | `Verify` | waits until the new system lets the administrator in, with the host key the installer recorded pinned, and reads its name, its root device and `/etc/ump/install` | waits again; when the wait runs out and UMP's rescue system still answers, the checkpoint goes back to `reboot` |
+| `reboot` | `Reboot` | reboots over SSH, or through the provider (`DiskBooter`, or a reboot over SSH that failed or did not end within half a minute, or no answer for `Waits.Down`); a server that shows the host key of the new system or of the old one runs from its disks already, and is not rebooted, but for a `DiskBooter`; [Talos](#talos) is known by its certificate instead | the reboot is done once UMP's rescue system is gone (another host key, or no answer for `Waits.Down`); while it answers, the step reboots again |
+| `verify` | `Verify` | waits until the new system lets the administrator in, with the host key the installer recorded pinned, and reads its name, its root device and `/etc/ump/install`; [Talos](#talos) has to show a certificate of its cluster instead | waits again; when the wait runs out and UMP's rescue system still answers, the checkpoint goes back to `reboot` |
 
 `Start` checks the installation and the way through the provider's
 rescue system (a rescue system that takes the keys, a reset, and a way
@@ -918,10 +921,11 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
            "registered_keys":["c1:e4:08:..."],"was_up":true}}
 ```
 
-- `format` is `CheckpointFormat` (1), or `CheckpointFormatDisks` (2) for
+- `format` is `CheckpointFormat` (1), `CheckpointFormatDisks` (2) for
   an installation with a [decision about the
-  disks](#installing-with-a-decision) until its installer is done. The
-  JSON is the same. `server` is the machine's `Ref`: a step refuses the
+  disks](#installing-with-a-decision) until its installer is done, or
+  `CheckpointFormatTalos` (3) for one of [Talos](#talos), at every step.
+  The JSON is the same. `server` is the machine's `Ref`: a step refuses the
   checkpoint of another server or another step (`ErrCheckpoint`).
 - `step` is the step to run next (`done` at the end; `in-rescue` for an
   entry into the [provider's rescue
@@ -945,7 +949,8 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   down, so that the server runs nothing until it is reset; `disk_boot`
   says that the reboot goes through the provider; `system` is what
   `Verify` read: `name`, `root`, `admin` and the `facts` of
-  `/etc/ump/install`.
+  `/etc/ump/install`. Of [Talos](#talos) it has the `name` and the `facts`
+  of the installer's record, and `unconfirmed` where nobody could ask it.
 - `run` is the installer's run: its `id` (a new one per start),
   `detached`, `offset` (how far its log was read, always at the end of
   a line), `ended`, and `record_unread` (it ended with 0, and its
@@ -971,6 +976,12 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   but the hash of the installer's `plan`, the old `root` as the installer
   is told it, and the `places` that are formatted. It is dropped once the
   installer ended with 0.
+- `talos` is what is kept of the machine configuration of
+  [Talos](#talos), none of it a secret: `config`, the SHA-256 of
+  `MachineConfig` as the program gave it, and once the installer is done the
+  `platform` (`metal` or `hcloud`), the `machine` (`controlplane` or
+  `worker`), the `endpoint` of its cluster and the certificates of its
+  authorities (`cas`, DER in base64, 4 KiB at most).
 - `recorded` is the installer's record of the new system: its
   `host_keys` (one per type) and the `facts` of `/etc/ump/install`,
   which `Verify`'s `system.facts` replace. A key in `recorded` is one
@@ -989,15 +1000,16 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   `image_word` has no word to compare, as if the system showed none. An
   older version of the library ignores the fields it does not know. It
   does not know decisions about the disks either, and its installer would
-  erase every disk: it refuses format 2 (`ErrCheckpoint`).
+  erase every disk: it refuses format 2 (`ErrCheckpoint`). One before
+  v0.14.0 refuses format 3 in the same way.
 - A checkpoint marshals to `MaxCheckpointSize` (12 KiB) at most, so a
   program's own fields fit beside it in its record. The library keeps
-  host keys of 1 KiB at most, and the facts to 4 KiB: whole facts are
-  dropped, the last key first, and values are cut at 512 bytes. A wipe
-  of many disks keeps their models and serial numbers while they fit:
-  past that, they are dropped, the last disk's first. Of the disks of a
-  decision the WWIDs are dropped in the same way, where a disk has a
-  serial number.
+  host keys of 1 KiB at most, and the facts to 4 KiB (2 KiB for Talos):
+  whole facts are dropped, the last key first, and values are cut at 512
+  bytes. A wipe of many disks keeps their models and serial numbers while
+  they fit: past that, they are dropped, the last disk's first. Of the
+  disks of a decision the WWIDs are dropped in the same way, where a disk
+  has a serial number.
 
 A step that resumes does not repeat a side effect that must not run
 twice when it cannot tell whether it happened: a reset that may have
@@ -1049,6 +1061,7 @@ if errors.As(err, &changed) {
   too old, or a storage without the file, is `ErrNotCovered` (`the
   installer in the storage is too old for this: publish ump v0.11.1 or
   newer (...)`), a storage that does not answer `ErrStorage`: ask again.
+  For [Talos](#talos) it asks for the image as well.
   `EnterProviderRescue`, and `LoadImage` on the direct way, ask too,
   before their first side effect.
 - **`check-disks` looks again**, in UMP's rescue system, right before the
@@ -1090,7 +1103,7 @@ Until the installer is done, the checkpoint has format 2
 (`CheckpointFormatDisks`). An older version of the library refuses it at
 every step (`ErrCheckpoint`) and writes nothing, and so does this version
 where the `Installation` has no `Disks`. `Checkpoint.Validate` and
-`ParseCheckpoint` read the formats 1 and 2.
+`ParseCheckpoint` read the formats 1, 2 and 3.
 
 ### Keeping the data
 
@@ -1218,6 +1231,111 @@ err = install.Run(ctx, in, &cp)
 Files on what stays keep their numeric owners, which may be other
 accounts in the new system ([users and
 owners](keep-data.md#users-and-owners)).
+
+### Talos
+
+[Talos](talos.md) is a Linux system that runs Kubernetes and nothing else.
+It has no SSH and no users. One file, the **machine configuration**, says what
+the machine is, and it holds the keys of a cluster. `pkg/install` writes
+Talos's image and this file to one disk, and then asks Talos's own API on port
+50000 whether the server is there. The command `ump server reinstall` does not
+install Talos yet.
+
+```go
+info, err := install.ReadMachineConfig(data) // a form says at once what is wrong with the file
+// info.MachineType, info.Cluster, info.Hostname: what it is for
+in.Spec = spec          // of the profile talos-1.14, with Hostname
+in.MachineConfig = data // []byte, as `talosctl gen config` wrote it
+in.Disks = d            // *disks.Decision, with one disk for the system
+err = in.CheckStorage(ctx)
+cp, err := install.Start(in)
+err = install.Run(ctx, in, &cp)
+if err == nil && cp.System.Unconfirmed != "" {
+	// installed, and nobody could ask it yet: only with a worker
+}
+```
+
+- **The storage needs an installer and an image.** Its `install.sh` has to
+  have the feature `talos`, and `os/<OS>/<arch>/manifest.json` has to be
+  there for the machine. `CheckStorage` asks for both, for one architecture
+  at least where `Machine.Arch` is empty. What is missing is `ErrNotCovered`,
+  and beside it `ErrNotInStorage` where it is the image: another installer is
+  no help then.
+- **`Check` reads the file**, and refuses what would leave a server that
+  nobody can reach. `ReadMachineConfig` refuses the same of the file alone.
+  Their errors name keys, kinds and lines, and no value ([what is
+  checked](talos.md#what-ump-checks)). A file with the keys of `gen config
+  --with-pqc` is refused as well: this version could not check the certificate
+  of its server.
+- **[It finishes the file](talos.md#what-ump-changes):** the host name of
+  `Spec` where the file has none, the resolvers of the specification's
+  uplink, and the server's network where the file sets none up. A name in the
+  file that is not the one of `Spec` is refused. So is a network without the
+  server's address (`ErrMachineConfigNetwork`, beside `ErrNotCovered`), unless
+  `NetworkFromConfig` says that it is right. A file that sets up no network
+  gets the server's with that as well.
+- **It needs a decision about the disks** that gives the system one disk. A
+  decision of the way `disks` with two of them is `ErrNotCovered`. With the way
+  `erase`, or `disks.Blind`, the layout of the profile says which disk
+  Talos gets, and the others are erased and not used. The way `keep` is
+  refused: Talos cannot be put into existing partitions.
+- **A check with stand-ins.** `Check` looks for the machine configuration
+  last, but for the decision: `ErrNeedsMachineConfig` says that everything
+  else is right.
+- **The file stays out of everything the library writes.** No secret of it is
+  in a line of `Progress`, an error, a checkpoint or an argument of a command.
+  What is said of it is what `MachineConfigInfo` has: the type of the machine,
+  names, the address of the cluster and fingerprints. `MachineConfig` prints
+  and marshals as its size (`(machine configuration, 13 KB)`).
+- **The file is in the memory of UMP's rescue system** while the installer
+  runs. It goes there over SSH, once that system proved its host key. The step
+  removes it when the installer ended or did not start, also after a failure
+  and when the context ended. That takes a moment, and a minute or so where the
+  server stopped answering. Where the step cannot remove it, its error or a
+  warning says so, and a restart of the server does it. A call that ends while
+  the installer runs leaves the file there: call again. The disk of the server
+  holds it afterwards, for Talos.
+- **No plain `http`.** The installer comes from the storage and reads the file.
+  A `Storage` or a `RescueImage` with `http` is refused, unless its host is
+  `localhost` or a loopback, private or link-local address.
+- **The checkpoint belongs to the file.** Until the installer is done, a step
+  refuses another machine configuration than the one that the installation
+  began with (`ErrCheckpoint`). After that it needs none: a program can forget
+  the file.
+- **`Verify` believes a certificate**, not an open port. One of the authorities
+  in the file (`machine.ca`, `machine.acceptedCAs`) signed it, and the server
+  proved that it has the key. `Dial` of the `Installation` makes the
+  connection. The program must reach port 50000 of the server.
+
+| What answers on port 50000 | How `Verify` ends |
+|---|---|
+| Talos with a certificate of its cluster | done: `System.Name` is `Talos (v1.14.9)`, `Root` and `Admin` are empty |
+| Talos without a machine configuration | `ErrTalosOpen`, at once: anyone who reaches the port can take the server over. Switch it off, or install it again |
+| the Talos of another cluster | `ErrWaited` when the wait is over |
+| nothing, or something else, on a control plane | `ErrWaited`. A firewall in front of the port and the network in the file are the usual causes |
+| the same on a worker | `ErrUnconfirmed`, beside `ErrWaited` |
+
+In place of the last two, the checkpoint goes back to `reboot` where the server
+still runs UMP's rescue system, and a server that started its old system is
+`ErrOldSystem`, as with every system. Talos has no SSH. So a server that shows
+any other SSH host key is `ErrWaited` alone, also for a worker: it runs the
+provider's rescue system, or a system that nobody knew of.
+
+**A worker shows its certificate only after it reached its control plane.** Until
+then nobody can ask it, and its silence is neither a failure nor a proof. A
+program with short waits calls `Verify` again on `ErrWaited`, as always. When
+its own time is over and the error matches `ErrUnconfirmed`, it calls
+`AcceptUnconfirmed`: the installation is done, and `System.Unconfirmed` says
+why nobody confirmed it. `Run` does that by itself after `Waits.System`.
+`AcceptUnconfirmed` asks nobody, so it is for that error alone. To know more
+later, a program gives the finished checkpoint to `Verify` again: once the
+worker answers, `System.Unconfirmed` is empty, and until then the checkpoint
+stays as it is.
+
+The facts of Talos have two that the library adds: `talos_machine`, the type of
+the machine, and `talos_ca_sha256`, the SHA-256 of its first authority. Where
+the machine is one of Hetzner Cloud, it gets Talos's image for that cloud,
+which asks the provider for its network.
 
 ### Host keys on the way
 
@@ -1493,8 +1611,8 @@ status, err := c.Run(ctx, "uname -a", nil, os.Stdout, os.Stderr)
 
 This version refuses, with an error that matches `ErrNotCovered`:
 
-- Talos, which ump does not install yet, and any layout with an image
-  part;
+- a layout with an image part for another system than [Talos](#talos), and
+  Talos with a layout that partitions, or without a decision about the disks;
 - FreeBSD, which installs in two steps through the UMP FreeBSD rescue
   system the first step writes to the disks;
 - keeping the data without a decision (`KeepData`, or a layout named
@@ -1510,8 +1628,8 @@ This version refuses, with an error that matches `ErrNotCovered`:
 - a network boot of UMP's rescue system (PXE);
 - a machine behind a jump host, unless `Dial` reaches it.
 
-`ump server reinstall` does all of these but Talos, and it puts NixOS,
-Arch Linux and CachyOS into no existing partitions either. `Start` refuses
+`ump server reinstall` does all of these but the first, and it puts NixOS, Arch
+Linux and CachyOS into no existing partitions either. `Start` refuses
 them before anything is done, as it refuses a provider with no rescue system
 or no reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
 neither, and goes from a running system that lets the installation in.
@@ -1856,7 +1974,7 @@ differences := d.Check(later, nil) // none: nothing is lost but what d lists
   volumes of its fstab to format.
 - **`DecideFor`** takes besides what system is to be installed (`Needs`):
   one that cannot be put into existing partitions is a problem then
-  (`Needs.NoKeep`). Where `Needs.Unpacked` says how large the system is
+  (`Needs.NoKeep`), and so is a second disk for [Talos](#talos). Where `Needs.Unpacked` says how large the system is
   unpacked (`unpacked_mb` of the image's manifest), a root with little
   room for it is a warning.
 - **`Plan`** says it in words: the disks, what is `Gone`, what `Stays`,
@@ -2026,6 +2144,19 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   reboots as it is armed (`Provider.ArmReboots`). The rescue system is on
   there until `DisableRescue`, which resets the machine too. Subvolumes and
   locked containers are not played.
+- **Talos:** `NewTalos` makes a cluster with an authority of its own, and
+  `Options.Talos` takes it. Its `MachineConfig` is a file for the
+  installation, with `PlantedToken` in it, so that a test checks that this
+  appears nowhere the program writes. `Answer` says what answers on port 50000
+  after the installation: Talos with its certificate (the zero value,
+  `TalosConfirmed`), nothing (`TalosSilent`), a Talos without a configuration
+  (`TalosOpen`) or of another cluster (`TalosOtherCluster`), a server that
+  shows the right certificate without its key (`TalosReplay`), one that
+  speaks no TLS or says nothing (`TalosNoTLS`, `TalosHangs`), or a disk that
+  does not start (`TalosNoTable`). SSH does not answer then. `Files` is what
+  UMP's rescue system has in memory of what the program sent: the installer of
+  the fake leaves it, as one does that was killed, so that a test sees who
+  removes it.
 - **What a test reads:** the side effects in order (`Effects`: arm,
   disarm, shutdown, reset, power-on, power-off, entry, install, reboot,
   wipe), the specification the installer got (`Spec`), and each system's
@@ -2105,6 +2236,13 @@ use it as well.
   storage did not say whether its installer is new enough) and
   **`ErrOldSystem`** (beside `ErrWaited`: the server started the system
   that it ran before).
+  With [Talos](#talos) there are five more: **`ErrNeedsMachineConfig`** (the
+  installation has no `MachineConfig`), **`ErrMachineConfigNetwork`** (beside
+  `ErrNotCovered`: its network leaves the server without its address),
+  **`ErrNotInStorage`** (beside `ErrNotCovered`: the storage does not have this
+  version of Talos for the machine), **`ErrTalosOpen`** (Talos runs without
+  a configuration, and takes one from anyone) and **`ErrUnconfirmed`** (beside
+  `ErrWaited`: a worker is installed, and nobody can ask it yet).
   They are wrapped; test with `errors.Is`. See [the
   installation](#the-installation) and [wiping disks](#wiping-disks).
 - **`ErrNotInMemory`**, **`ErrInstallerRunning`** and
@@ -2129,6 +2267,27 @@ changes it says so in its release notes, and reads the formats before it
 or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
+
+New in v0.14.0. Nothing that was there changed its name.
+
+In `pkg/install`, [Talos](#talos): `Installation.MachineConfig` with the type
+`MachineConfig`, `Installation.NetworkFromConfig`, `ReadMachineConfig` with
+`MachineConfigInfo`, `AcceptUnconfirmed`, `ErrNeedsMachineConfig`,
+`ErrMachineConfigNetwork`, `ErrNotInStorage`, `ErrTalosOpen` and
+`ErrUnconfirmed`, `CheckpointFormatTalos`,
+`Checkpoint.Talos` (`TalosCheckpoint`) and `System.Unconfirmed`. In
+`pkg/install/installtest`: `Options.Talos` with `Talos`, `NewTalos` and
+`TalosAnswer`, `PlantedToken` and `Machine.Files`.
+
+A program that sets none of these installs every other system as before, and its
+checkpoints are the same. The installer's specification is for root alone in
+UMP's rescue system now, whatever is installed. For Talos without a machine
+configuration `Check` and `Start` end with `ErrNeedsMachineConfig` where v0.13.1
+had `ErrNotCovered`. Talos needs a storage whose `install.sh` has the feature
+`talos`, and that has the version for the machine. A checkpoint of Talos has
+format 3 from its first step to its last: v0.13.1 refuses it (`ErrCheckpoint`)
+and changes nothing. In `pkg/disks`, `Survey.DecideFor` for Talos refuses more
+than one disk for the system.
 
 New in v0.13.1. Nothing that was there changed its name, and there are no
 new names.

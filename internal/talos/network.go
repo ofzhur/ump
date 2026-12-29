@@ -59,7 +59,7 @@ type network struct {
 
 // links are the kinds of documents that set up a link and give it
 // addresses.
-var links = []string{"LinkConfig", "VLANConfig", "BondConfig", "BridgeConfig", "DummyLinkConfig", "WireguardConfig", "VRFConfig", "VethConfig"}
+var links = []string{"LinkConfig", "VLANConfig", "MacVLANConfig", "VXLANConfig", "BondConfig", "BridgeConfig", "DummyLinkConfig", "WireguardConfig", "VRFConfig", "VethConfig"}
 
 // linkAddress is an address that the file gives, and the link it gives
 // it to; that has no name where the older form selects a card.
@@ -68,8 +68,9 @@ type linkAddress struct {
 	address netip.Addr
 }
 
-// stack is which links of a file stand on which others, by name: a VLAN
-// on its parent, a bond, a bridge and a VRF on their links.
+// stack is which links of a file stand on which others, by name: a VLAN, a
+// MACVLAN and a VXLAN on their parent, a bond, a bridge and a VRF on their
+// links.
 type stack struct {
 	above map[string][]string // the links that stand on one
 	below map[string]int      // on how many one stands
@@ -140,7 +141,7 @@ func (d *documents) network() (network, error) {
 			addresses(name, doc, kind+": addresses")
 			named = named || name == Uplink && kind != "LinkConfig"
 			switch kind {
-			case "VLANConfig":
+			case "VLANConfig", "MacVLANConfig", "VXLANConfig":
 				on.put(name, r.text(doc, "parent", kind+": parent"))
 			case "BondConfig", "BridgeConfig", "VRFConfig":
 				onList(name, doc, "links", kind+": links")

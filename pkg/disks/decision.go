@@ -278,6 +278,9 @@ func (m *maker) make() {
 			m.problem("disks", "", "choose at least one disk for the new system")
 		}
 	}
+	if m.w.Way == WayDisks && m.target.noKeep() == talos {
+		m.oneDisk()
+	}
 	m.refuseDisks()
 	if s.TooMany > 0 && m.w.Way == WayDisks {
 		m.problem("way", "", "%s. Erase everything, or leave the server alone", s.Sentence())
@@ -389,6 +392,25 @@ func (m *maker) eachDisk() {
 			m.problem("disks", d.Key, "say what happens to %s: system, erase or leave", d.called())
 		}
 	}
+}
+
+// oneDisk refuses a second disk for a system that is the image of one whole
+// disk. Of the way erase the installation takes one, and erases the others.
+func (m *maker) oneDisk() {
+	var on []string
+	for i := range m.s.Disks {
+		if k := m.s.Disks[i].Key; m.use[k] == UseSystem {
+			on = append(on, k)
+		}
+	}
+	if len(on) < 2 {
+		return
+	}
+	what := "both"
+	if len(on) > 2 {
+		what = "all"
+	}
+	m.problem(m.field[on[1]], on[1], "Talos takes one disk: %s are %s chosen for it", list(m.x.diskNames(on)), what)
 }
 
 // sayDisks says of each disk what happens to it.

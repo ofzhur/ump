@@ -593,8 +593,16 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 // dedicated servers). It shows the key that it had, one that the provider
 // reported, or one that nobody knows. Where the key of the new system or of
 // the old one is not known either, a key that nobody knows is taken for theirs
-// only if the disks keep their data.
+// only if the disks keep their data. Talos has no SSH: it is known by the
+// certificate of its cluster.
 func (in *Installation) startedFromDisks(ctx context.Context, cp *Checkpoint, err error) bool {
+	if cp.Talos != nil {
+		if cas, err := cp.Talos.certificates(); err == nil {
+			if a, _ := in.askTalos(ctx, cp.Address, cas, time.Now().Add(iinst.TalosTry)); a == iinst.TalosConfirmed {
+				return true
+			}
+		}
+	}
 	system, running := cp.HostKeys.System, cp.HostKeys.Running
 	if !errors.Is(err, errOtherHostKey) && !errors.As(err, new(*ssh.AlgorithmNegotiationError)) {
 		// nothing answers there: the old system may on its own port
@@ -638,10 +646,28 @@ func (in *Installation) startedFromDisks(ctx context.Context, cp *Checkpoint, er
 // to StepReboot, so that a resume reboots again. Where the system that the
 // server ran before answers then, the error matches ErrOldSystem. Next:
 // done.
+//
+// Talos has no SSH and no users. It is asked on port 50000 for its
+// certificate, over a connection of Dial, and is there once one of the
+// authorities of its machine configuration signed that and the server
+// proved that it has the key. A Talos without a configuration is
+// ErrTalosOpen at once. A worker shows no certificate before it reached its
+// control plane: when the wait runs out, the error matches ErrUnconfirmed
+// beside ErrWaited, and the checkpoint stays at StepVerify. A server on
+// which SSH answers then runs another system, and is ErrWaited alone, or
+// ErrOldSystem. A worker that AcceptUnconfirmed took is done, and Verify takes
+// its checkpoint once more: when it answers, System.Unconfirmed is empty, and
+// until then nothing changes.
 func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 	const step = StepVerify
+	if cp.Step == StepDone && cp.System != nil && cp.System.Unconfirmed != "" {
+		return in.confirmAgain(ctx, cp)
+	}
 	if err := in.begin(cp, step); err != nil {
 		return err
+	}
+	if cp.Talos != nil {
+		return in.verifyTalos(ctx, cp)
 	}
 	m := in.Machine
 	w := in.Waits.withDefaults()
@@ -690,7 +716,7 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 				return errors.Join(fmt.Errorf("%w: %s did not let %s in with the installation's keys within %s, and UMP's rescue system still answers there: the reboot did not take; the checkpoint is back at %s, which reboots it again: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), StepReboot, err), in.record(ctx, cp))
 			}
 			if errors.As(err, &gs) && gs.system == sysRunning || in.stillShows(ctx, cp.Address, in.runningPort(), cp.HostKeys.Running) {
-				return &worded{"the new system is installed, but " + m.Name + " started the system it ran before: an old system on a disk that stays may start first", []error{ErrOldSystem, ErrWaited}}
+				return in.oldSystem()
 			}
 			if errors.Is(err, errOtherHostKey) && cp.Recorded != nil && slices.Contains(cp.Recorded.HostKeys, cp.HostKeys.System) {
 				return fmt.Errorf("%w: %s did not let %s in within %s: the server shows a host key the installer did not record: %w", ErrWaited, cp.Address, admin, fmtWait(w.System), err)
@@ -701,6 +727,11 @@ func Verify(ctx context.Context, in *Installation, cp *Checkpoint) error {
 			return err
 		}
 	}
+}
+
+// oldSystem is the error of a server that started the system it ran before.
+func (in *Installation) oldSystem() error {
+	return &worded{"the new system is installed, but " + in.Machine.Name + " started the system it ran before: an old system on a disk that stays may start first", []error{ErrOldSystem, ErrWaited}}
 }
 
 // systemFacts are the facts of /etc/ump/install as a checkpoint keeps

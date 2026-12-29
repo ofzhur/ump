@@ -6,8 +6,8 @@
 // hold before a server is touched, and finishes it: the host name, the
 // resolvers, and whether the server's network must be added. It makes
 // none, and it knows no more of Talos than that. Talos's own check of the
-// file is talosctl validate, which nothing in ump runs yet; Parse does not
-// stand in for it.
+// file is talosctl validate, which the installer runs in the rescue
+// system; Parse does not stand in for it.
 //
 // A machine configuration holds the keys of a cluster. So no error of
 // this package holds a value of the file, only names of keys and kinds
@@ -63,9 +63,10 @@ type MachineConfig struct {
 }
 
 type content struct {
-	data    []byte
-	info    Info
-	network network
+	data        []byte
+	info        Info
+	authorities []*x509.Certificate
+	network     network
 }
 
 // Info is what may be said of a machine configuration in a plan, a
@@ -100,14 +101,22 @@ type Info struct {
 }
 
 func (c MachineConfig) String() string {
-	size := 0
-	if c.c != nil {
-		size = len(c.c.data)
+	if c.c == nil {
+		return Instead(0)
 	}
+	return Instead(len(c.c.data))
+}
+
+// Instead is what stands for the text of a machine configuration of a
+// size wherever one is printed.
+func Instead(size int) string { return "(machine configuration, " + SizeText(size) + ")" }
+
+// SizeText is a file's size for people: 850 bytes, 13 KB.
+func SizeText(size int) string {
 	if size < 1000 {
-		return fmt.Sprintf("(machine configuration, %d bytes)", size)
+		return fmt.Sprintf("%d bytes", size)
 	}
-	return fmt.Sprintf("(machine configuration, %d KB)", (size+500)/1000)
+	return fmt.Sprintf("%d KB", (size+500)/1000)
 }
 
 // GoString is String, for %#v.
@@ -131,6 +140,11 @@ func (c *MachineConfig) Info() Info {
 	return i
 }
 
+// Authorities are the certificates of the authorities whose certificates
+// the machine's API takes, and one of which signed its own: that of
+// machine.ca, then those of machine.acceptedCAs. They are public.
+func (c *MachineConfig) Authorities() []*x509.Certificate { return slices.Clone(c.c.authorities) }
+
 // Bytes is the text of the configuration, with every key of it. It is
 // for the function that builds the installer's input and for no other;
 // TestBytesCallers has the list.
@@ -153,6 +167,7 @@ func parse(data []byte, now time.Time) (*MachineConfig, error) {
 	if c.info, err = docs.info(now); err != nil {
 		return nil, err
 	}
+	c.authorities = docs.authorities
 	if c.network, err = docs.network(); err != nil {
 		return nil, err
 	}
@@ -279,6 +294,7 @@ func (d *documents) authority(i *Info, machine *yaml.Node, now time.Time) error 
 			problem = failKey("machine.ca.crt%s %v", at(get(ca, "crt")), err)
 		}
 		i.CAFingerprint, chain = fingerprint(cert), pemData
+		d.authorities = append(d.authorities, cert)
 	} else {
 		problem = failKey("machine.ca.crt is missing or empty: the machine's API would trust nobody")
 	}
@@ -298,6 +314,7 @@ func (d *documents) authority(i *Info, machine *yaml.Node, now time.Time) error 
 				return failKey("%s.crt%s %v", name, at(entry), err)
 			}
 			i.AcceptedCAs = append(i.AcceptedCAs, fingerprint(cert))
+			d.authorities = append(d.authorities, cert)
 			inDateAccepted = inDateAccepted || inDate(cert, now) == nil
 		}
 	}
@@ -346,6 +363,11 @@ func certificate(text string) (*x509.Certificate, []byte, error) {
 	}
 	if !cert.BasicConstraintsValid || !cert.IsCA {
 		return nil, nil, errors.New("is a certificate, but not of a certificate authority")
+	}
+	// Whoever cannot read the key can check nothing that it signed: ump
+	// would not know the machine again once it runs
+	if cert.PublicKeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
+		return nil, nil, errors.New("has a key of a kind that this version of ump cannot check, as gen config --with-pqc makes them: make the configuration without it")
 	}
 	return cert, pem.EncodeToMemory(block), nil
 }

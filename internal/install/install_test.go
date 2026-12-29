@@ -178,10 +178,10 @@ func TestCommands(t *testing.T) {
 		t.Errorf("EntryScriptCommand: %s", versioned)
 	}
 	installer := InstallerCommand("https://ump.example.net/dl", keys[:1], "", []string{"--dry-run"})
-	if !strings.HasPrefix(installer, "mkdir -p -m 700 /root/.ssh && ") || !strings.Contains(installer, "for k in 'ssh-ed25519 AAAA ump'; do") || !strings.Contains(installer, "cat > /tmp/ump-install.json && f=/tmp/ump-install.sh; ") || !strings.Contains(installer, "https://ump.example.net/dl/install/install.sh -o") || !strings.HasSuffix(installer, `bash "$f" --spec /tmp/ump-install.json --dry-run`) {
+	if !strings.HasPrefix(installer, "mkdir -p -m 700 /root/.ssh && ") || !strings.Contains(installer, "for k in 'ssh-ed25519 AAAA ump'; do") || !strings.Contains(installer, "; rm -f /tmp/ump-install.json && (umask 077; cat > /tmp/ump-install.json) && f=/tmp/ump-install.sh; ") || !strings.Contains(installer, "https://ump.example.net/dl/install/install.sh -o") || !strings.HasSuffix(installer, `bash "$f" --spec /tmp/ump-install.json --dry-run`) {
 		t.Errorf("InstallerCommand: %s", installer)
 	}
-	if got := InstallerCommand("https://s", nil, "true && ", nil); !strings.HasPrefix(got, "true && cat > /tmp/ump-install.json && ") {
+	if got := InstallerCommand("https://s", nil, "true && ", nil); !strings.HasPrefix(got, "true && rm -f /tmp/ump-install.json && (umask 077; cat > /tmp/ump-install.json) && ") {
 		t.Errorf("InstallerCommand without keys: %s", got)
 	}
 	if EnsureKeysCommand(nil) != "" {
