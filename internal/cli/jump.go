@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ofzhur/ump/internal/config"
@@ -37,6 +38,11 @@ type sshRoute struct {
 	// key the system shows and writes it there (loginFirst); no route of
 	// the run has it
 	first bool
+	// checked: without knownHosts ssh checks the host key by the user's own
+	// known hosts, and refuses one that is not there. So it is with a
+	// running system that the way into the rescue system for Talos leads
+	// through
+	checked bool
 	// algorithms are the host key types ssh asks for with knownHosts;
 	// none: those of its configuration
 	algorithms []string
@@ -145,10 +151,11 @@ func reachedHow(jump string) string {
 	return "through " + jump
 }
 
-// unpin drops the host keys pinned for an address: the system they were
-// pinned for is gone (a rescue system rebooted into the new system).
+// unpin drops the host keys pinned for an address, and the check by the
+// user's own known hosts: the system they were for is gone (a rescue system
+// rebooted into the new system).
 func (a *app) unpin(addr string) {
-	if r := a.route(addr); r.knownHosts != "" {
+	if r := a.route(addr); r.knownHosts != "" || r.checked {
 		a.setRoute(addr, r.unpinned())
 	}
 }
@@ -177,7 +184,7 @@ func (a *app) answers(ctx context.Context, addr string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	code, err := a.sshExec(ctx, jumpProbe(jump, addr), nil, &out, io.Discard)
+	code, err := a.sshExec(ctx, jumpProbe(jump, addr, sshPort), nil, &out, io.Discard)
 	return err == nil && code == 0 && strings.HasPrefix(out.String(), "SSH-")
 }
 
@@ -192,24 +199,75 @@ func (a *app) refused(ctx context.Context, addr string) bool {
 	return a.refuses(ctx, addr)
 }
 
-// jumpProbe is the ssh command line that connects to the SSH port of
-// addr through the jump host and prints what answers there.
-func jumpProbe(jump, addr string) []string {
+// jumpProbe is the ssh command line that connects to a port of addr through
+// the jump host and prints what answers there.
+func jumpProbe(jump, addr string, port int) []string {
 	hops := strings.Split(jump, ",")
 	argv := []string{"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"}
 	if len(hops) > 1 {
 		argv = append(argv, "-o", "ProxyJump="+strings.Join(hops[:len(hops)-1], ","))
 	}
-	user, host, port := splitHop(hops[len(hops)-1])
-	if port != "" {
-		argv = append(argv, "-p", port)
+	user, host, hostPort := splitHop(hops[len(hops)-1])
+	if hostPort != "" {
+		argv = append(argv, "-p", hostPort)
 	}
-	argv = append(argv, "-W", net.JoinHostPort(addr, strconv.Itoa(sshPort)))
+	argv = append(argv, "-W", net.JoinHostPort(addr, strconv.Itoa(port)))
 	if user != "" {
 		host = user + "@" + host
 	}
 	return append(argv, host)
 }
+
+// jumpConn is a connection to a port behind a jump host, through an ssh of its
+// own, which ends with it. It takes no deadline. came says that something was
+// read: ssh does not say otherwise whether the port took the connection.
+type jumpConn struct {
+	*io.PipeReader
+	in   *io.PipeWriter
+	stop context.CancelFunc
+	done chan struct{}
+	came atomic.Bool
+}
+
+// dialJump connects to a port of addr through the jump host.
+func (a *app) dialJump(ctx context.Context, jump, addr string, port int) *jumpConn {
+	ctx, stop := context.WithCancel(ctx)
+	stdin, in := io.Pipe()
+	out, stdout := io.Pipe()
+	c := &jumpConn{PipeReader: out, in: in, stop: stop, done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		a.sshExec(ctx, jumpProbe(jump, addr, port), stdin, stdout, io.Discard)
+		stdin.Close()
+		stdout.Close()
+	}()
+	return c
+}
+
+func (c *jumpConn) Read(b []byte) (int, error) {
+	n, err := c.PipeReader.Read(b)
+	if n > 0 {
+		c.came.Store(true)
+	}
+	return n, err
+}
+
+func (c *jumpConn) Write(b []byte) (int, error) { return c.in.Write(b) }
+
+// Close ends the ssh and waits for its end.
+func (c *jumpConn) Close() error {
+	c.stop()
+	c.in.Close()
+	c.PipeReader.Close()
+	<-c.done
+	return nil
+}
+
+func (c *jumpConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (c *jumpConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (c *jumpConn) SetDeadline(time.Time) error      { return os.ErrNoDeadline }
+func (c *jumpConn) SetReadDeadline(time.Time) error  { return os.ErrNoDeadline }
+func (c *jumpConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
 
 // splitHop splits a hop of a jump, [user@]host[:port], with an IPv6
 // host in brackets when it has a port.

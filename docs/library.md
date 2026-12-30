@@ -605,7 +605,7 @@ machine's part is the caller's, as `ump server reinstall` fills it in:
   state. `Resolve` does not read the profile's private networks: a
   program that gives out no addresses leaves both fields empty, and the
   server gets no private network. `ResolvePrivate` says which networks
-  the profile names (every published profile but Talos's names
+  the profile names (every published profile but those of Talos names
   `default`).
 - `Network.Uplink`, where the program knows the uplink: an
   `UplinkSpec` with the interface's MAC, its IPv4 and IPv6 as an
@@ -644,7 +644,7 @@ spec, err := sets.Resolve(p, keys)
   bring beside the profile, empty for most: `NeedsMachineConfig`
   (`machine-config`) is the machine configuration of
   [Talos](talos.md). Show a need you do not know as one you cannot meet,
-  not as none. No profile listed today needs anything. A storage without an index (HTTP 404, or 403
+  not as none. A storage without an index (HTTP 404, or 403
   as an S3 bucket answers for a file it does not have when it may not
   be listed) gives `Builtin()` instead, with `Builtin` set: the
   catalogue this ump was built with, the published profiles the CLI
@@ -1238,13 +1238,13 @@ owners](keep-data.md#users-and-owners)).
 It has no SSH and no users. One file, the **machine configuration**, says what
 the machine is, and it holds the keys of a cluster. `pkg/install` writes
 Talos's image and this file to one disk, and then asks Talos's own API on port
-50000 whether the server is there. The command `ump server reinstall` does not
-install Talos yet.
+50000 whether the server is there. The command does the same with `ump server
+reinstall --machine-config`.
 
 ```go
 info, err := install.ReadMachineConfig(data) // a form says at once what is wrong with the file
 // info.MachineType, info.Cluster, info.Hostname: what it is for
-in.Spec = spec          // of the profile talos-1.14, with Hostname
+in.Spec = spec          // of the profile talos-1.15, with Hostname
 in.MachineConfig = data // []byte, as `talosctl gen config` wrote it
 in.Disks = d            // *disks.Decision, with one disk for the system
 err = in.CheckStorage(ctx)
@@ -1309,7 +1309,7 @@ if err == nil && cp.System.Unconfirmed != "" {
 
 | What answers on port 50000 | How `Verify` ends |
 |---|---|
-| Talos with a certificate of its cluster | done: `System.Name` is `Talos (v1.14.9)`, `Root` and `Admin` are empty |
+| Talos with a certificate of its cluster | done: `System.Name` is `Talos (v1.15.0)`, `Root` and `Admin` are empty |
 | Talos without a machine configuration | `ErrTalosOpen`, at once: anyone who reaches the port can take the server over. Switch it off, or install it again |
 | the Talos of another cluster | `ErrWaited` when the wait is over |
 | nothing, or something else, on a control plane | `ErrWaited`. A firewall in front of the port and the network in the file are the usual causes |
@@ -1629,7 +1629,9 @@ This version refuses, with an error that matches `ErrNotCovered`:
 - a machine behind a jump host, unless `Dial` reaches it.
 
 `ump server reinstall` does all of these but the first, and it puts NixOS, Arch
-Linux and CachyOS into no existing partitions either. `Start` refuses
+Linux and CachyOS into no existing partitions either. [Talos](talos.md) it
+installs without a decision, on the one disk that a person names, and neither
+unattended nor with the data kept. `Start` refuses
 them before anything is done, as it refuses a provider with no rescue system
 or no reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
 neither, and goes from a running system that lets the installation in.
@@ -2290,7 +2292,9 @@ had `ErrNotCovered`. Talos needs a storage whose `install.sh` has the feature
 `talos`, and that has the version for the machine. A checkpoint of Talos has
 format 3 from its first step to its last: v0.13.1 refuses it (`ErrCheckpoint`)
 and changes nothing. In `pkg/disks`, `Survey.DecideFor` for Talos refuses more
-than one disk for the system.
+than one disk for the system. `Builtin()` and the storage's index have two
+profiles more, `talos-1.15` and `talos-1.14`, the first ones with something in
+`Needs`.
 
 New in v0.13.1. Nothing that was there changed its name, and there are no
 new names.

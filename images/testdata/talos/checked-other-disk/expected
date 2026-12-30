@@ -3,8 +3,8 @@
     mdadm --assemble --scan --readonly --run
 ==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM
 ==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
-==> system disk: /dev/nvme0n1 (476G SSD), erased whole
-==>   /dev/nvme1n1 (476G SSD): stays as it is
+==> system disk: /dev/nvme0n1 (476G SSD, serial number S1), erased whole
+==>   /dev/nvme1n1 (476G SSD, serial number S2): stays as it is
 ==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
 ==> fetching the manifest
 ==> system: Talos 1.15.0 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst

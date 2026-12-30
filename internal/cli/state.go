@@ -124,7 +124,8 @@ func (a *app) pushHome(ctx context.Context) {
 // keys, agent and configuration), for the ssh:// backend.
 func (a *app) sshRunner() backend.Runner {
 	return func(ctx context.Context, host, command string, stdin []byte) ([]byte, int, error) {
-		argv := withSSHOptions([]string{"ssh", host, "--", command}, batchOptions(15*time.Second)...)
+		// (a checked connection, which later ones may share)
+		argv := withSSHOptions([]string{"ssh", host, "--", command}, "BatchMode=yes", "ConnectTimeout=15")
 		var out, errb bytes.Buffer
 		code, err := a.sshExec(ctx, argv, bytes.NewReader(stdin), &out, &errb)
 		if err != nil {

@@ -106,7 +106,8 @@ func withSSHOptions(argv []string, opts ...string) []string {
 // cannot exhaust the server's authentication attempts first. Rescue and
 // staging systems have a fresh host key every boot, so insecureHostKey
 // skips host key checks for them, unless the route pins the keys of the
-// system (or takes them, for its first login): then nothing but the
+// system, or says that ssh checks them as in a login of the user's own
+// (checked), or takes them, for its first login: then nothing but the
 // route's file says which keys those are, and no connection an ssh
 // configuration shares (ControlPath) stands in for a check. A first
 // login forwards nothing: with the agent of whoever runs ump, a system
@@ -138,6 +139,8 @@ func sshArgs(r sshRoute, user, addr string, identities []string, identitiesOnly,
 			argv = append(argv, "-o", "HostKeyAlgorithms="+strings.Join(r.algorithms, ","))
 		}
 		argv = append(argv, "-o", "LogLevel=ERROR")
+	case insecureHostKey && r.checked:
+		argv = append(argv, "-o", "StrictHostKeyChecking=yes", "-o", "ControlPath=none", "-o", "LogLevel=ERROR")
 	case insecureHostKey:
 		argv = append(argv, "-o", "UserKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "LogLevel=ERROR")
 	}

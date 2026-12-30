@@ -1,0 +1,5 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+==> the rescue system has just started, and may find more disks: waiting 28 s
+install.sh: this machine has 2 disks, and Talos takes one: name it (--disks PATH), or erase them all (--erase-all): /dev/disk/by-id/virtio-EXAMPLE-0001 (now /dev/vda, 20G SSD virtio, serial number EXAMPLE-0001), /dev/disk/by-id/virtio-EXAMPLE-0002 (now /dev/vdb, 20G SSD virtio, serial number EXAMPLE-0002)
+install.sh: nothing was written to the disks
+(exit status 2)

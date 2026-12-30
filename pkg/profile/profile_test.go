@@ -254,6 +254,13 @@ func TestParseAndResolveThroughFacade(t *testing.T) {
 			continue
 		}
 		private, err := p.ResolvePrivate(networks)
+		if e.Family == "talos" {
+			// its machine configuration has the networks, and the users
+			if err != nil || len(private) != 0 || spec.Admin() != "" || len(spec.Users) != 0 || !slices.Equal(e.Needs, []string{"machine-config"}) {
+				t.Errorf("%s: private networks %v, %v, administrator %q, needs %v", e.Name, private, err, spec.Admin(), e.Needs)
+			}
+			continue
+		}
 		if err != nil || len(private) != 1 {
 			t.Errorf("%s: private networks %v, %v", e.Name, private, err)
 			continue

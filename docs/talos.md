@@ -1,31 +1,37 @@
 # Talos
 
-[Talos](https://docs.siderolabs.com/talos/v1.14/overview/what-is-talos.md)
+[Talos](https://docs.siderolabs.com/talos/v1.15/overview/what-is-talos.md)
 is a Linux system that runs Kubernetes and nothing else. One file, the
-**machine configuration**, says all that a machine is. This page is for
-a person with one server: what Talos is, where that file comes from,
-the way to a cluster of one machine, and what can go wrong on it.
+**machine configuration**, says all that a machine is. `ump server
+reinstall` installs Talos 1.15 or 1.14 on a server and puts your file
+there. This page leads from an empty folder to a node that is Ready.
 
-**This version of ump does not install Talos yet.** It has the
-[profile](profiles.md#talos) with its [disk layout](#which-disk), and
-the code that reads, checks and finishes a machine configuration, which
-no command uses yet. `ump server reinstall` refuses the profile before
-it touches the server. The flags `--machine-config` and
-`--network-from-config` below come with the installation.
+It was tried in virtual machines, [not yet on a real
+server](#what-was-tried).
+
+- [What Talos is, and what it is not](#what-talos-is-and-what-it-is-not)
+- [What you need](#what-you-need)
+- [Which disk](#which-disk): read this first, a disk is erased
+- [Who can read the machine configuration](#who-can-read-the-machine-configuration)
+- [From an empty folder to a Ready node](#from-an-empty-folder-to-a-ready-node)
+- [What the last line means](#what-the-last-line-means)
+- [A second control plane, and workers](#a-second-control-plane-and-workers)
+- [The machine configuration](#the-machine-configuration): what ump checks and changes
+- [The network](#the-network), [the open ports](#the-open-ports), [a second disk](#a-second-disk)
+- [Changing the configuration later](#changing-the-configuration-later), [versions and upgrades](#versions-and-upgrades), [leaving Talos](#leaving-talos)
+- [When it goes wrong](#when-it-goes-wrong)
 
 ## What Talos is, and what it is not
 
 - **No SSH, no shell, no users.** A Talos machine is asked and changed
   over its API on port 50000, with the program `talosctl` and a
-  certificate. `ump ssh` has nothing to log in to, and there are no
-  [users](users.md), no [keys](keys.md) and no
+  certificate. There are no [users](users.md), no [keys](keys.md) and no
   [userdata](userdata.md).
 - **The machine configuration says everything else**: the role in the
   cluster, the network, the firewall, the volumes. The profile holds
   the version and the disk, and [refuses the rest](profiles.md#talos).
 - **One whole disk.** Talos's disk image goes on one disk, which is
-  erased. Talos makes its own partitions there. The other disks stay as
-  they are. The profile says [which disk](#which-disk).
+  erased. Talos makes its own partitions there.
 - **No RAID for the system disk.** When that disk fails, the machine is
   gone, with its part of the cluster's database. A cluster of several
   machines replaces a machine, not a disk. With one machine, keep
@@ -33,15 +39,163 @@ it touches the server. The flags `--machine-config` and
 - **The clock is UTC.** There is no time zone to set.
 - **It registers nowhere by itself**, but for the discovery service that
   a generated configuration names: [see
-  below](#from-one-server-to-a-cluster-of-one).
+  below](#from-an-empty-folder-to-a-ready-node).
+- **ump leaves it alone afterwards.** `ump ssh`, `ump provision` and the
+  inventory have nothing to do there: [see
+  below](#what-ump-does-with-a-talos-server).
 
 Take Talos for a machine that shall be a Kubernetes node. For anything
 else take one of the [other systems](oses.md).
 
+## What you need
+
+**On your computer:** `talosctl` of the same minor release as the
+profile, 1.15 for `talos-1.15` ([its
+releases](https://github.com/siderolabs/talos/releases)), and `kubectl`.
+
+**The server:**
+
+| | |
+|---|---|
+| Processor | amd64 with x86-64-v2, or arm64 with UEFI. Servers of the last ten years have it; a virtual machine may hide it |
+| Memory | 2 GB for a control plane, 1 GB for a worker, says Talos. The installation needs about 730 MB of it free in the rescue system |
+| Disk | one of 10 GB or more, with sectors of 512 bytes |
+| Firmware | BIOS or UEFI, with Secure Boot off |
+| Network | IPv4: the disk image comes from github.com, which has no IPv6 address. A [storage of your own](#versions-and-upgrades) does without |
+
+**Ports.** ump asks the new system on port 50000, and `kubectl` needs
+port 6443. Open both from your computer in a firewall in front of the
+server, such as that of Hetzner Cloud or Hetzner Robot. Without port
+50000 Talos is installed all the same, but ump cannot see it. For a
+machine behind a jump host ([PXE](pxe.md)) ump asks through that host;
+`talosctl` needs a way of its own.
+
+**A provider's rescue system** that lets ump in is the way back when an
+installation broke off while it wrote, and the way out of Talos later. Some
+[providers](isps.md) have none:
+
+- **DigitalOcean and servers added by hand:** then only the provider's
+  console or its own reinstallation helps.
+- **Vultr and a VPS at OVHcloud:** only [the provider's own
+  installation](#what-else-can-touch-a-disk), which erases **every** disk.
+
+**The storage** that ump installs from has to be reached over `https`,
+since the [machine configuration](#who-can-read-the-machine-configuration)
+is given to an installer that comes from there. The default one is.
+
 ## Which disk
 
-The [published profile](../profiles/talos-1.14.yaml) has its disk layout
-in it, one [image part](disk-layouts.md#image-taloss-layout):
+**One disk is erased, whole, and Talos goes on it. The other disks stay
+as they are.** ump never picks one of several by itself:
+
+| The server has | You give | What happens |
+|---|---|---|
+| one disk | nothing | that disk is erased. ump says which one it is before the installer starts |
+| several disks | nothing, on a terminal | ump shows the disks once the rescue system runs and asks which one. There is no default |
+| several disks | nothing, with `--yes` or `multiinstall` | the installation stops, nothing is written, and the server stays in the rescue system. The refusal has a path for each disk, for `--disks` |
+| several disks | `--disks /dev/disk/by-id/NAME` | that disk is erased, the others stay |
+| several disks | `--erase-all` | **every** disk is erased, and Talos goes on the first (NVMe before others) |
+
+**A volume of the provider counts as a disk**, at Hetzner Cloud for
+example. So name the system disk there: `--erase-all` erases the volume
+too. USB disks and read-only ones do not count.
+
+Look at the disks first. Nothing is written:
+
+```console
+$ ump server disks web-01
+$ ump server disks web-01 --rescue   # where ump cannot log in: restarts the server into the rescue system
+```
+
+**`--disks` takes one disk for Talos, by a path that does not change:**
+
+```console
+$ ump ssh web-01 -- ls -l /dev/disk/by-id
+```
+
+This lists each disk with its model and serial number, and the name that
+the kernel gives it now. Lines that end in `-part1` and the like are
+partitions. At Hetzner Cloud a volume has `HC_Volume` in its name. On a
+server that ump has not installed, name the login: `ump ssh web-01 --user
+root -- ...`.
+
+`/dev/sda` or `/dev/nvme0n1` is refused. The kernel gives such a name anew
+at every start, and the installation begins with one: in the rescue system
+the same name may be the other disk, with your data on it. A disk without a
+serial number has no path there. Take the one under `/dev/disk/by-path`, or
+leave `--disks` out and answer ump's question: the names in it are those of
+the rescue system that is about to install.
+
+**A disk that the rescue system does not show is not counted**, for
+example one on a controller that it has no driver for. Then a server with
+two disks looks like one with one disk.
+
+- Some controllers show their disks late. So the installer counts them half
+  a minute after the start of the rescue system at the earliest. Where ump
+  sees one disk alone, and does not know that this is all, it looks again
+  then.
+- When ump has looked at the running system for the first question, it knows
+  how many disks there were. Where one is missing, ump names it and asks,
+  even when only one is left.
+- With `--yes`, with `multiinstall`, and where the running system does not
+  let ump in, nobody has looked before. The same holds for a server that is
+  in the UMP rescue system already, as a dry run leaves it. Name the disk
+  with `--disks` when the server has more than one.
+
+**Stop what writes to a disk that stays**, before you install, and before
+a `--dry-run` or `disks --rescue` as well. The provider's rescue system is
+entered with a reset. That is no shutdown: to the running system it is
+like a power cut.
+
+### What else can touch a disk
+
+- **The machine configuration itself.** A `UserVolumeConfig` or a
+  `VolumeConfig` in it can name any disk. Talos then takes the free space
+  there, or a whole empty disk, when it starts. The rows above are about
+  the installation, and say nothing of that. Read [a second
+  disk](#a-second-disk) before you name one.
+- **The provider's own installation.** A VPS at OVHcloud and a server at
+  Vultr have no rescue system that lets ump in. When the running system
+  does not let ump in either, the only way is that the provider installs
+  its own Linux first, which erases every disk. ump does that for Talos
+  only with `--erase-all`, and ends without it before anything changes.
+
+The section `install` of the file does **not** touch a disk. Every
+generated file has one, as `UnattendedInstallConfig` or
+`machine.install`, and it names `/dev/sda`. Talos is installed already
+when it reads the file. A disk that is named there stays as it is, even
+with `wipe: true`.
+
+### What must not be on a disk that stays
+
+- **An older Talos**, on a disk or in a logical volume. Talos finds its
+  partitions by their names (`META`, `STATE`, `EPHEMERAL`), wherever they
+  are. The new system would take the old one's configuration, or write to
+  its disk. The installer refuses. Erase that disk as well
+  (`--erase-all`), or take it out of the server.
+- **An old partition table** that names such partitions and that Linux
+  does not use any more, because something else lies there now. Talos
+  would still use it. The installer refuses, and says how to remove that
+  table alone.
+- **A volume or an array that cannot be looked into** without a write to
+  its disk, such as a volume with snapshots, RAID made by LVM, or an array
+  with a journal. The installer refuses, since nobody can say whether a
+  Talos is in it.
+
+Another system that can start may stay. The plan says so with `it has a
+boot partition, and the firmware may start that system first`. Choose
+Talos's disk in the firmware's boot order then.
+
+**Later:** never put a disk with an older Talos into a machine that
+runs Talos. The same happens at the next start, and there the installer
+does not look. A Talos host must not keep the disks of Talos virtual
+machines in logical volumes either, for the same reason.
+
+### The disk in the profile
+
+The [published](../profiles/talos-1.15.yaml)
+[profiles](../profiles/talos-1.14.yaml) have their disk layout in them,
+one [image part](disk-layouts.md#image-taloss-layout):
 
 ```yaml
 disks:
@@ -49,17 +203,23 @@ disks:
     - {type: image, target: [first], size: all}
 ```
 
-**The disk it names is erased, whole.** `first` is the first disk, NVMe
-before others ([the order](disk-layouts.md#the-disks)). For another disk
-copy the profile to `~/.config/ump/profiles/NAME.yaml`, write NAME into
-it, and give a regular expression on the device path that finds one
-disk:
+`first` is every server's first disk, so it does not count as an answer
+where there are several. For servers that are all built alike, copy the
+profile to `~/.config/ump/profiles/NAME.yaml`, write NAME into it, and
+give a regular expression on the device path that finds one disk. Then
+nothing is asked. This one is for servers with one NVMe disk beside SATA
+disks:
 
 ```yaml
 disks:
   parts:
-    - {type: image, target: ["nvme1n1$"], size: all}
+    - {type: image, target: ["^/dev/nvme"], size: all}
 ```
+
+The expression is held against the names that the kernel gives the disks in
+the rescue system. So it can tell kinds of disks apart, and not two of the
+same kind: `nvme1n1$` may find the other disk at the next start. An
+expression that finds several is refused, with nothing written.
 
 `layouts.yaml`, the file of the named layouts, has no layout for Talos,
 because versions of ump up to 0.11 cannot save layouts beside one with
@@ -67,16 +227,279 @@ an image part. Your own `layouts.yaml` may have one, under a name you
 choose, unless an ump of such a version uses the same file. A layout
 that partitions, such as `lvm-linear`, is refused.
 
+## Who can read the machine configuration
+
+The machine configuration of a control plane holds the keys of the
+cluster: whoever reads it controls the cluster. That of a worker holds
+what a machine needs to join it. ump writes it into no log, no error and
+no record, and not into its [state](state.md), nor where the file lies.
+This is its way:
+
+| Where | Who can read it there |
+|---|---|
+| The file on your computer | you, and who may read the file. ump warns when others may |
+| On the way to the server | nobody: it goes over SSH |
+| The memory of the UMP rescue system | root there. ump removes it when the installer is done, also after a failure, after Ctrl-C and when your terminal is closed. When ump could not, it says so: restart the server then. An ump that is killed (`kill -9`), or whose computer goes down, may leave the file there |
+| The partition STATE of Talos's disk | root, and whoever has the disk later: Talos does not encrypt it. Wipe the disk before you give the server back |
+| A `talosctl` with the certificate of an administrator | everything, as `talosctl get machineconfig` shows it |
+
+Two others are trusted with it:
+
+- **Whoever controls the [storage](concepts.md#the-storage)** that ump
+  installs from: the installer comes from there and runs as root. So ump
+  refuses a storage over plain `http` for Talos, unless it is at a private
+  address ([storage](configuration.md#storage)).
+- **Whoever answers in place of the server.** ump sends the file only to
+  a UMP rescue system that has shown that it is the one this run loaded,
+  and stops otherwise ([host keys](keys.md#host-keys-of-rescue-systems)).
+  It can be loaded in several ways, and ump names the way before it asks:
+  - **From the provider's rescue system**, wherever there is one. Hetzner
+    Robot reports the host key of its rescue system, and ump compares it.
+    If Robot ever reports none, ump ends, and the file goes nowhere.
+    **Hetzner Cloud, OVHcloud and Linode report none**: the first key is
+    believed, and ump says so.
+  - **From the running system over SSH**, where the provider has no rescue
+    system for ump (DigitalOcean, Vultr, a VPS at OVHcloud, servers added
+    by hand) or with `--via direct`. Your `ssh` has to know that system's
+    host key: log in once (`ump ssh web-01`) and compare the key. Where the
+    provider has installed it in the place of a Talos, it is `ump ssh web-01
+    --user root`.
+  - **Over the network that the machine boots from**, for a machine of
+    [`pxe.yaml`](pxe.md). The rescue system reports its own host key there,
+    and nothing else says whose it is: **whoever is on that network can
+    answer in the machine's place**, and gets the file. ump says so. Boot
+    only in a network [that you trust](pxe.md#security).
+
+  Where the provider has to install its own Linux first (only with
+  `--erase-all`), nothing reports the key of that: the first one is
+  believed, and ump says so.
+
+## From an empty folder to a Ready node
+
+The server is `web-01` with the address 192.0.2.10. `talos-1.15` is
+installed; for 1.14 read [versions](#versions-and-upgrades) first.
+
+**1. Make a folder that only you can read.**
+
+```console
+$ umask 077
+$ mkdir example && cd example
+```
+
+**2. Make the machine configuration.**
+
+```console
+$ talosctl gen config example https://192.0.2.10:6443
+```
+
+This writes three files: `controlplane.yaml`, `worker.yaml` and
+`talosconfig`. **Keep all three.** `talosconfig` is the only key to the
+machines: without it nobody gets in, and there is no password to reset.
+They hold the cluster's secrets, so they do not belong in a repository
+as they stand.
+
+The address in the URL stays in the cluster for its life. For more than
+one control plane choose it [with care](#a-second-control-plane-and-workers).
+
+**3. Change two things in `controlplane.yaml`**, for a cluster of one:
+
+- Remove the `taints` of `KubeNodeConfig`. They keep normal pods off a
+  control plane, and this one is the only node.
+- Decide about `DiscoveryServiceConfig`. It registers the machine with
+  `discovery.talos.dev`, a service of Sidero Labs, the makers of Talos,
+  through which the machines of a cluster find each other. One node does
+  not need it: take the document out. With several machines leave it in.
+
+Then have Talos check the file:
+
+```console
+$ talosctl validate --mode cloud --config controlplane.yaml
+```
+
+**4. Look at the disks**, and decide [which one](#which-disk) is erased.
+
+```console
+$ ump server disks web-01
+```
+
+**5. Look at the plan, if you like.** This erases nothing, but the
+server **leaves its running system** for the rescue system, with a reset
+like the installation. When the server has several disks, ump asks which
+one, as in step 6. When the rescue system does not show a disk that the
+running system had, ump says so here, and not again in step 6: name the
+disk with `--disks` there.
+
+```console
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --dry-run
+...
+==> machine: amd64, UEFI firmware, 8 CPUs, 64221 MB RAM
+==> image: talos-1.15 for amd64 from https://ump.zhurko.de/dl/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disk: /dev/nvme0n1 (476.9G SSD nvme EXAMPLE SSD 512, serial number EXAMPLE-0001), erased whole
+==>   /dev/nvme1n1 (476.9G SSD nvme EXAMPLE SSD 512, serial number EXAMPLE-0002): stays as it is
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+==> system: Talos 1.15.0 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst
+==> fetching talosctl (159 MB) into memory
+==> talosctl has the checksum of the manifest
+==> machine configuration: 21 KB, valid for Talos 1.15.0
+==> dry run: stopping here, no disk was touched
+```
+
+`ump server unrescue web-01 --reboot` starts the old system again. Where
+the provider has no rescue system it is `ump server reboot web-01 --hard`,
+and for a server added by hand `ump ssh web-01 --staging -- systemctl
+reboot`. There, do that before you install as well: ump gives the file to
+no rescue system that an earlier run loaded.
+
+**6. Install.** A server with one disk loses that disk with the first
+answer. When it has several, the second question asks which one. What is on
+the disk is gone then.
+
+```console
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml
+machine configuration: control plane of the cluster "example", https://192.0.2.10:6443, CA 2884e4c04ba73eb7, 21 KB
+host name: web-01, added
+way in: the rescue system of Hetzner Robot
+Install talos-1.15 (profile talos-1.15 from ~/.config/ump/profiles/talos-1.15.yaml, layout inline) on hetzner-robot/2345 (web-01, 192.0.2.10) as web-01? One disk is erased: the only one, or the one you name once the rescue system runs; the others stay as they are. Control plane of the cluster "example", https://192.0.2.10:6443. [y/N]: y
+...
+Which disk is Talos installed on? It is erased, and the others stay as they are.
+  1) /dev/nvme0n1  512.11 GB NVMe   EXAMPLE SSD 512, serial number EXAMPLE-0001: holds Debian 13, 1.4 GB used
+  2) /dev/nvme1n1  512.11 GB NVMe   EXAMPLE SSD 512, serial number EXAMPLE-0002: looks empty
+  q) quit
+Choice: 1
+...
+==> writing begins
+==> installed: talos-1.15 1.15.0 as web-01 on /dev/nvme0n1; reboot to start it
+...
+web-01 runs Talos 1.15.0: its certificate is the cluster's.
+The first control plane of a new cluster needs, once and on no other: talosctl --talosconfig talosconfig -e 192.0.2.10 -n 192.0.2.10 bootstrap (docs/talos.md).
+```
+
+Until the line `==> writing begins` nothing is written to a disk. `q` at
+the second question ends it there, and step 5 says how the old system
+starts again. With `--disks` the first question names the disk, and there
+is no second one.
+
+**7. Start the cluster.** `bootstrap` makes the cluster's database. It
+is run **once in the life of the cluster, on one control plane**, and
+never again. On a second control plane it makes a second database.
+
+```console
+$ export TALOSCONFIG=$PWD/talosconfig
+$ talosctl config endpoint 192.0.2.10
+$ talosctl config node 192.0.2.10
+$ talosctl bootstrap
+$ talosctl health --control-plane-nodes 192.0.2.10
+```
+
+Right after the start `bootstrap` may be too early: run it again until
+it ends without an error. `health` waits until everything runs, one to
+two minutes. Without the discovery service (step 3) it cannot find the
+nodes, so it is told the control plane. Else it ends with an error at once,
+or after 20 minutes, although all is well.
+
+**8. Use it.**
+
+```console
+$ talosctl kubeconfig kubeconfig
+$ kubectl --kubeconfig kubeconfig get nodes
+NAME     STATUS   ROLES           AGE   VERSION
+web-01   Ready    control-plane   74s   v1.38.0
+```
+
+**9. Fetch the configuration back**, and keep that one for this machine:
+your file does not have [what ump wrote into it](#what-ump-changes).
+
+```console
+$ talosctl get machineconfig v1alpha1 -o jsonpath='{.spec}' > web-01.yaml
+```
+
+## What the last line means
+
+ump asks port 50000 for a certificate. The machine configuration names
+the authority that signs it, so nobody else can answer for the machine.
+
+| The last line | What it says | Exit status |
+|---|---|---|
+| `web-01 runs Talos 1.15.0: its certificate is the cluster's.` | the machine runs with your configuration. Kubernetes runs after `bootstrap` | 0 |
+| `web-01 is installed and not confirmed: a worker answers once it reaches its control plane at https://192.0.2.10:6443.` | the disk holds Talos and your configuration, and nobody has seen it run. A worker gets its certificate from a control plane | 0 |
+| `Talos does not answer on port 50000 of 192.0.2.10 within 15m: ...` | installed, and [nobody can say more](#talos-does-not-answer) | 5 |
+| `the new system is installed, but web-01 runs another one: SSH answers on port 22, and Talos has none; ...` | the firmware started an old system from a disk that stays. Choose Talos's disk in its boot order | 5 |
+| `web-01 is installed, but a rescue system still answers at 192.0.2.10 after 15m: ...` | the reboot did not take: `ump server reboot web-01 --hard` | 5 |
+| `another cluster's Talos answers at 192.0.2.10` | another machine has the address, or [an older Talos](#what-must-not-be-on-a-disk-that-stays) was started | 1 |
+| `web-01 runs Talos without a configuration and can be taken over by anyone who reaches port 50000: ...` | it did not find your file: switch it off, or install it again | 1 |
+
+In all of these the disk holds Talos. The installation is recorded in the
+[state](state.md), but not where the old system answers: there the state
+stays as it was. `multiinstall` says `no` under `INSTALLED` for each of
+them, and `REASON` says that Talos is on the disk. Ctrl-C while ump waits
+ends the waiting only (exit status 3), and the installation is recorded.
+With `--no-reboot` ump does not wait: the server stays in the rescue
+system, and its next start is Talos.
+
+## A second control plane, and workers
+
+[Tried with ump](#what-was-tried): a second control plane and a worker that
+join the first one. Not tried: three control planes, and an address in
+front of them.
+
+**The address of the cluster comes first.** The URL that you give to
+`gen config` is in every file. With the address of `web-01` in it the
+cluster depends on `web-01`, however many control planes there are.
+Before `gen config`, choose one of these:
+
+- a load balancer for TCP port 6443 in front of all control planes;
+- a DNS name with one address for each control plane;
+- an address that the control planes share
+  ([`Layer2VIPConfig`](https://docs.siderolabs.com/talos/v1.15/networking/advanced/vip.md)),
+  where they are in one network without a router between them.
+
+Take three control planes or one. Two are worse than one: the database
+stops when either is gone.
+
+**The same file serves every machine of its kind.** ump writes the name
+of each server into its copy.
+
+**Each of these commands erases a disk of its server**, as [above](#which-disk).
+`multiinstall` asks nobody which one: it is for servers with one disk, or
+give `--disks` or `--erase-all`.
+
+```console
+$ ump server reinstall web-02 --profile talos-1.15 --machine-config controlplane.yaml
+$ ump server reinstall web-03 --profile talos-1.15 --machine-config controlplane.yaml
+$ ump server multiinstall web-04 web-05 --profile talos-1.15 --machine-config worker.yaml
+```
+
+- **No second `bootstrap`.** The line about it stands behind the
+  installation of every control plane, since ump cannot see whether the
+  cluster runs already. The others join by themselves.
+- **Start with a control plane.** A worker shows a certificate only once
+  it reaches one. ump waits for that, for up to 15 minutes (`wait` in the
+  [configuration](configuration.md)), and says why. The worker is
+  installed by then, and Ctrl-C ends the waiting only.
+- **Ask a worker through a control plane.** It refuses to be asked
+  directly: `talosctl -e 192.0.2.10 -n 192.0.2.14 version`.
+
+Then tell `talosctl` of all control planes:
+
+```console
+$ talosctl config endpoint 192.0.2.10 192.0.2.11 192.0.2.12
+```
+
 ## The machine configuration
 
 ump makes none. Whoever makes one holds the secrets of the whole
-cluster, and ump keeps no secrets of a cluster. It comes from one of
-these:
+cluster, and ump keeps no secrets of a cluster. It comes from `talosctl
+gen config`, or from the Talos provider of Cluster API, which makes one
+for each machine.
 
-- `talosctl gen config NAME https://ADDRESS:6443` writes three files:
-  `controlplane.yaml`, `worker.yaml` and `talosconfig`. Take `talosctl`
-  of the same minor release as the profile, 1.14.
-- The Talos provider of Cluster API makes one for each machine.
+`--machine-config -` reads it from standard input. That needs `--yes`:
+**nobody is asked, and the disk is erased**. [Name it](#which-disk), unless
+the server has one only:
+
+```console
+$ sops decrypt controlplane.yaml | ump server reinstall web-01 --profile talos-1.15 --machine-config - --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001 --yes
+```
 
 ### What ump checks
 
@@ -92,19 +515,22 @@ Before anything is touched, ump reads the file. It wants:
 - `machine.ca.crt` is the certificate of a certificate authority, in
   date. On a worker `machine.acceptedCAs` may hold it instead. A control
   plane has the authority's key as well;
-- STATE is not encrypted, since ump writes that partition. EPHEMERAL may
-  be;
+- no post-quantum keys. `gen config --with-pqc` (1.15) makes them, and
+  this version of ump cannot check them: make the configuration without
+  `--with-pqc`;
+- STATE is not encrypted. Talos takes such a file and leaves STATE plain
+  without a word. EPHEMERAL may be encrypted;
 - no `persist: false`, which Talos does not take.
 
-A file that lacks one of these would leave a machine that waits for a
-configuration, or one that nobody can reach. What is wrong is said with
-the name of the key and the line. The value is never shown, as it may
-be a secret.
+What is wrong is said with the name of the key and the line. The value
+is never shown, as it may be a secret.
 
-Talos has more rules than these. `talosctl validate --mode cloud
---config FILE` checks them all. Run it after you changed the file by
-hand. It prints the values of keys it does not know, so mind who sees
-its output.
+Talos has more rules than these. In the rescue system, before a disk is
+touched, `talosctl` of the version that is installed checks the file
+against all of them. A key that it does not know stops the installation,
+with the key's name. `talosctl validate --mode cloud --config FILE` does
+the same on your computer. It prints the values of keys it does not
+know, so mind who sees its output.
 
 ### What ump changes
 
@@ -124,78 +550,132 @@ in the form the file has:
 So one `worker.yaml` serves many servers. Only a name you give yourself
 (`--hostname`) that differs from the one in the file is refused.
 
-**The network**, where it is needed: the server's address and the
-resolvers of its uplink. See [below](#the-network).
+**The network**, where it is needed, as the next section says.
 
-### Who can read it
+## The network
 
-The machine configuration of a control plane holds the keys of the
-cluster. ump keeps it nowhere: not in its state, not in a log. It can
-be read by:
+Talos configures its network from the machine configuration. ump adds to
+it what the server needs to have its address again:
 
-- whoever has the file on your computer;
-- whoever controls the [storage](concepts.md#the-storage) that ump
-  installs from: the installer comes from there and runs as root;
-- whoever has the disk later. Talos keeps the configuration in the
-  partition STATE, readable by root only and not encrypted. Wipe the
-  disk before you give the server back.
+| The server | ump adds |
+|---|---|
+| at Hetzner Cloud | nothing. Talos asks Hetzner's metadata service at each start. What the file itself says about the network comes on top, and ump does not check it |
+| a machine of [`pxe.yaml`](pxe.md) | what its entry says under `network`: DHCP, or its fixed address and the resolvers |
+| anywhere else | the address that the server has in the rescue system, on the card that has it |
 
-## From one server to a cluster of one
+Without that Talos would ask for an address over DHCP, which may be
+missing, or which the provider may end. For a server with the address
+192.0.2.10 this is added to the file:
 
-The server is `web-01` with the address 192.0.2.10. The steps from
-`talosctl bootstrap` on were tried with Talos in a container, not yet
-on a server that ump installed.
-
-**1. Make the configuration.**
-
-```console
-$ talosctl gen config example https://192.0.2.10:6443 --output-dir example
+```yaml
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: uplink
+selector:
+  match: mac(link.permanent_addr) == "52:54:00:12:34:56"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: uplink
+up: true
+addresses:
+  - address: 192.0.2.10/32
+routes:
+  - destination: 192.0.2.1/32
+  - gateway: 192.0.2.1
 ```
 
-Keep the directory `example`. It holds the only key to the machine:
-without it nobody gets in, and there is no password to reset. It holds
-the cluster's secrets too, so it does not belong in a repository as it
-stands.
+At Hetzner Robot the address is a `/32` with a route to the gateway, as
+above. Elsewhere it has the size that the rescue system has.
 
-**2. Change two things in `example/controlplane.yaml`.**
+**IPv6** is added too, when the rescue system has a fixed address of that
+kind. What a router announces needs nothing. Talos has IPv6 on, and the
+profile has no switch for it.
 
-- Remove the `taints` of `KubeNodeConfig`. They keep normal pods off a
-  control plane, and this one is the only node.
-- Decide about `DiscoveryServiceConfig`. It registers the machine with
-  `discovery.talos.dev`, a service of Sidero Labs, the makers of Talos,
-  through which the machines of a cluster find each other. One node does
-  not need it: take the document out.
+**Resolvers** (`dns` of `network` in `pxe.yaml`) go into the file's
+`ResolverConfig`, into `machine.network.nameservers` of an older file,
+else into a `ResolverConfig` of their own. Resolvers that the file names
+itself stay, and then ump adds none.
 
-**3. Install.** The server's system disk is erased.
+The name **`uplink`** is the card with the server's address, whatever
+the kernel calls it. Use it in your own documents, where ump adds it.
+Names such as `eth0` may differ between the rescue system and Talos, and
+`uplink` does not.
 
-```console
-$ ump server reinstall web-01 --profile talos-1.14 --machine-config example/controlplane.yaml
+### A private network
+
+A VLAN on the server's card, such as a vSwitch of Hetzner Robot:
+
+```yaml
+apiVersion: v1alpha1
+kind: VLANConfig
+name: vlan4000
+vlanID: 4000
+parent: uplink
+mtu: 1400
+addresses:
+  - address: 10.0.1.2/24
 ```
 
-**4. Start the cluster.** `talosctl bootstrap` makes the cluster's
-database. It is run **once in the life of the cluster**, on one control
-plane, and never again.
+The address is the machine's own, so each machine has a file of its own
+then. For a cluster whose machines talk to each other there, Talos wants
+to know which of its addresses to use:
 
-```console
-$ export TALOSCONFIG=example/talosconfig
-$ talosctl config endpoint 192.0.2.10 && talosctl config node 192.0.2.10
-$ talosctl bootstrap
-$ talosctl health
+```yaml
+apiVersion: v1alpha1
+kind: KubeNodeConfig       # change the one that the file has
+nodeIP:
+  validSubnets: [10.0.1.0/24]
+---
+apiVersion: v1alpha1
+kind: EtcdMemberConfig     # control planes; for Talos 1.14 cluster.etcd.advertisedSubnets
+advertisedSubnets: [10.0.1.0/24]
 ```
 
-**5. Use it.**
+See [Talos's page on several
+networks](https://docs.siderolabs.com/talos/v1.15/networking/multihoming.md).
+The [private networks](networks.md) of ump have no part in this: a
+profile for Talos names none.
 
-```console
-$ talosctl kubeconfig example/kubeconfig
-$ kubectl --kubeconfig example/kubeconfig get nodes
-```
+### A configuration with a network of its own
+
+When the file sets up links itself, the question is whether the server
+will have its address again. The first line that fits counts:
+
+| In the file | ump |
+|---|---|
+| The server's present address, on any link | adds nothing |
+| A link or an alias named `uplink`, a bond, a bridge, a VRF, or DHCP, and the present address nowhere | adds nothing and **refuses**, unless `--network-from-config` is given |
+| Anything else: VLANs, WireGuard, other cards | adds `uplink` |
+| Nothing | adds `uplink` |
+
+ump looks for the address only, not whether Talos will have a link of
+that name. A card that the rescue system calls `eth0` may have another
+name in Talos, and then the address is lost. Give the card a name with a
+`LinkAliasConfig`, and the address to that name.
+
+The one exception is `uplink`. ump makes this name only together with the
+network it adds. A file that gives the server's address to `uplink`
+itself, for another MTU for example, or to a VLAN or a bridge over it,
+must have the `LinkAliasConfig` too. Without it no card has that name,
+Talos passes over the address, and the server does not come back. So ump
+**refuses** such a file as well.
+
+`--network-from-config` says that the network of the file is right as it
+is, although ump cannot see that. If it is wrong, the server does not
+come back, and only the provider's rescue system helps.
+
+Talos gives a card **one name only**. When the file has a
+`LinkAliasConfig` of its own for the card with the server's address,
+`uplink` never appears, and the address with it. Put the address on that
+card in the file then, so that the first line of the table holds.
 
 ### The open ports
 
 Talos's API (port 50000) and that of Kubernetes (port 6443) answer on
 the public address. Both let in only who has a certificate of the
 cluster. [Talos's
-firewall](https://docs.siderolabs.com/talos/v1.14/networking/ingress-firewall.md)
+firewall](https://docs.siderolabs.com/talos/v1.15/networking/ingress-firewall.md)
 narrows them to the addresses you come from. It is part of the machine
 configuration: one document that blocks, and one for each thing that is
 let in:
@@ -231,17 +711,28 @@ reach the Kubernetes API at the server's address, and without them the
 cluster's DNS and every controller in it stop, though perhaps only when
 they are started again.
 
-These rules are for a cluster of one. Several nodes need more ports
-between them; Talos's page lists them. A program that listens on the
-server's own address needs a rule as well. **A mistake here locks you
-out**, and there is no SSH to repair it with. On a running machine try
-the change first: `talosctl edit machineconfig --mode=try` takes it back
-by itself after a minute.
+These rules are for a cluster of one. Several machines need more ports
+between them:
 
-### A second disk
+| Port | From | To |
+|---|---|---|
+| 6443 tcp | every machine | control planes |
+| 50000 tcp | control planes | every machine |
+| 50001 tcp | every machine | control planes |
+| 2379-2380 tcp | control planes | control planes |
+| 10250 tcp | every machine | every machine |
+| 4789 udp | every machine | every machine |
+
+The last one is the network of the pods, as `gen config` sets it up
+(flannel). A program that listens on the server's own address needs a
+rule as well. **A mistake here locks you out**, and there is no SSH to
+repair it with. On a running machine try the change first: `talosctl edit
+machineconfig --mode=try` takes it back by itself after a minute.
+
+## A second disk
 
 Talos leaves the other disks alone until the configuration gives it one.
-A [`UserVolumeConfig`](https://docs.siderolabs.com/talos/v1.14/configure-your-talos-cluster/storage-and-disk-management/disk-management/user.md)
+A [`UserVolumeConfig`](https://docs.siderolabs.com/talos/v1.15/configure-your-talos-cluster/storage-and-disk-management/disk-management/user.md)
 does that. The volume is mounted at `/var/mnt/NAME`:
 
 ```yaml
@@ -259,136 +750,203 @@ One that fits too much, such as `!system_disk` alone, takes a disk with
 data on it. `talosctl get disks` shows the disks with their serial
 numbers.
 
-### Disks of virtual machines
+When you install Talos again on the system disk, such a disk stays as it
+is, and the plan names its volume. With the same `UserVolumeConfig` in the
+new file the new system has the volume and its files again.
 
-A Talos host must not keep the disks of Talos virtual machines in
-logical volumes. Talos finds its partitions by their names (`META`,
-`STATE`, `EPHEMERAL`), on any disk and in any logical volume it sees. At
-its next start the host may take the partitions of a virtual machine for
-its own.
+## What ump does with a Talos server
 
-## The network
-
-Talos configures its network from the machine configuration. Without one
-it asks for an address over DHCP. At Hetzner Cloud that works, and ump
-adds nothing there. On other servers DHCP may be missing, or the
-provider may end it, so ump adds the server's address, as the rescue
-system has it, to the file:
-
-```yaml
-apiVersion: v1alpha1
-kind: LinkAliasConfig
-name: uplink
-selector:
-  match: mac(link.permanent_addr) == "52:54:00:12:34:56"
----
-apiVersion: v1alpha1
-kind: LinkConfig
-name: uplink
-up: true
-addresses:
-  - address: 192.0.2.10/32
-routes:
-  - destination: 192.0.2.1/32
-  - gateway: 192.0.2.1
-```
-
-Where the server's uplink names resolvers (`dns` of `network` in
-[`pxe.yaml`](pxe.md)), ump adds them too. They go where the host name's
-rule puts them: into the file's `ResolverConfig`, into
-`machine.network.nameservers` of an older file, else into a
-`ResolverConfig` of their own. Resolvers that the file names itself stay,
-and then ump adds none.
-
-The name **`uplink`** is the card with the server's address, whatever
-the kernel calls it. Use it in your own documents. Names such as `eth0`
-may differ between the rescue system and Talos, and `uplink` does not. A
-VLAN on the server's card:
-
-```yaml
-apiVersion: v1alpha1
-kind: VLANConfig
-name: vlan4000
-vlanID: 4000
-parent: uplink
-addresses:
-  - address: 10.0.1.2/24
-```
-
-### A configuration with a network of its own
-
-When the file sets up links itself, the question is whether the server
-will have its address again. The first line that fits counts:
-
-| In the file | ump |
-|---|---|
-| The server's present address, on any link | adds nothing |
-| A link or an alias named `uplink`, a bond, a bridge, a VRF, or DHCP, and the present address nowhere | adds nothing and **refuses**, unless `--network-from-config` is given |
-| Anything else: VLANs, WireGuard, other cards | adds `uplink` |
-| Nothing | adds `uplink` |
-
-ump looks for the address only, not whether Talos will have a link of
-that name. A card that the rescue system calls `eth0` may have another
-name in Talos, and then the address is lost. Give the card a name with a
-`LinkAliasConfig`, and the address to that name.
-
-The one exception is `uplink`. ump makes this name only together with the
-network it adds. A file that gives the server's address to `uplink`
-itself, for another MTU for example, or to a VLAN or a bridge over it,
-must have the `LinkAliasConfig` too. Without it no card has that name,
-Talos passes over the address, and the server does not come back. So ump
-**refuses** such a file as well.
-
-`--network-from-config` says that the network of the file is right as it
-is, although ump cannot see that. If it is wrong, the server does not
-come back, and only the provider's rescue system helps.
-
-Talos gives a card **one name only**. When the file has a
-`LinkAliasConfig` of its own for the card with the server's address,
-`uplink` never appears, and the address with it. Put the address on that
-card in the file then, so that the first line of the table holds.
+- `ump ssh web-01` ends with the `talosctl` command to use instead. With
+  `--user` it logs in all the same, for a server where the provider has put
+  another system in the place of Talos.
+- `ump provision` and the [inventory](inventory.md) leave it out: Ansible
+  has nothing to log in to. `ump server reinstall` does not provision
+  either, as with `--no-provision`.
+- The [state](state.md) records the installation as for every system,
+  with the version, the host name and the date. Nothing of the machine
+  configuration is in it.
+- `ump server show`, `list`, `rename`, `reboot`, `rescue` and `rdns` go
+  through the provider, as always.
 
 ## Changing the configuration later
 
 The file you started from does not have what ump wrote. A later
 `talosctl apply-config` with that file **removes the host name and the
 network**, and the server may be gone. So fetch the configuration back
-once after the installation, and keep that one:
-
-```console
-$ talosctl get machineconfig v1alpha1 -o jsonpath='{.spec}' > example/web-01.yaml
-```
+once after the installation (step 9 above), and keep that one.
 
 `talosctl edit machineconfig` and `talosctl patch machineconfig` change
 the configuration that the machine has, so they keep what ump wrote.
 
-## Upgrades
+## Versions and upgrades
 
-Upgrades are `talosctl`'s, not ump's. `ump server reinstall` erases the
-system disk and the cluster's database with it.
+`talos-1.15` installs Talos 1.15.0, `talos-1.14` installs 1.14.9.
 
-The image's name begins with the **platform** that the server was
-installed for: `metal-installer` for dedicated servers and other
-machines, `hcloud-installer` for a server at Hetzner Cloud.
+| The file was made | With `talos-1.15` | With `talos-1.14` |
+|---|---|---|
+| by `talosctl` 1.15 | fits | refused: it has keys that 1.14 does not know |
+| by `talosctl` 1.15 with `--talos-version v1.14 --kubernetes-version 1.37.1` | fits | fits |
+| by `talosctl` 1.14, or for a version before it | fits | fits |
+
+A file with keys that the version does not know is refused in the rescue
+system, with nothing written.
+
+**Give both options for 1.14.** Without the second one `talosctl` 1.15 writes
+Kubernetes 1.38.0 into the file, which is too new for Talos 1.14. Nobody
+sees that before the disk is erased, neither ump nor `talosctl validate`:
+Talos refuses the file when it starts, and [does not
+answer](#talos-does-not-answer).
+
+**Upgrades are `talosctl`'s, not ump's.** `ump server reinstall` erases
+the system disk and the cluster's database with it. The image's name
+begins with the **platform** that the server was installed for:
+`metal-installer`, or `hcloud-installer` for a server at Hetzner Cloud.
 
 ```console
-$ talosctl upgrade --image factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.8
-$ talosctl upgrade --image factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.8
+$ talosctl upgrade --image factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.15.0
+$ talosctl upgrade --image factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.15.0
 ```
 
 Run the one that fits. With the image for `metal` a server at Hetzner
-Cloud no longer asks Hetzner's metadata service, which gave it its IPv6
-address. The long number is the image without extensions. Go from one minor
-release to the next and leave none out. A system that does not start
-goes back to the one before. Kubernetes is upgraded on its own, with
-`talosctl upgrade-k8s`. See [Talos's page on
-upgrades](https://docs.siderolabs.com/talos/v1.14/configure-your-talos-cluster/lifecycle-management/upgrading-talos.md).
+Cloud no longer asks Hetzner's metadata service, which gives it its
+network. The long number is the image without extensions.
+
+- With `talosctl` 1.15 `talosctl upgrade --talos-version 1.15.0` is enough
+  at Hetzner Cloud. Elsewhere that alone is refused: the image for `metal`
+  does not say which extensions it has. Name them: `--schematic-id
+  376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
+  --image-factory-host factory.talos.dev --talos-version 1.15.0`.
+- Go from one minor release to the next and leave none out.
+- A system that does not start goes back to the one before.
+- Kubernetes is upgraded on its own, with `talosctl upgrade-k8s`.
+- Back up the database first: `talosctl etcd snapshot FILE`.
+
+See [Talos's page on
+upgrades](https://docs.siderolabs.com/talos/v1.15/configure-your-talos-cluster/lifecycle-management/upgrading-talos.md).
+
+**Another version.** A profile of your own takes any version whose
+manifest is on the storage, with `os: talos-VERSION`. Those that are
+there and how to add one to a storage of your own: [Talos in
+images/](../images/talos/README.md).
+
+## Leaving Talos
+
+**This erases the machine, and its part of the cluster's database.** Every
+system but Talos takes **all disks**, a second one with your data too,
+unless `--disks` names some. In a cluster of several, take the machine out
+first: `kubectl drain web-01 --ignore-daemonsets`, on a control plane
+`talosctl -n 192.0.2.10 etcd leave`, then `kubectl delete node web-01`.
+
+```console
+$ ump server reinstall web-01 --profile debian-13
+```
+
+Talos lets nobody in over SSH, so ump goes through the provider's rescue
+system. Where the provider has none, it is as described
+[above](#what-you-need).
+
+## When it goes wrong
+
+**Before the line `==> writing begins`** nothing was written, and the old
+system is still there, unless the provider installed its own Linux first.
+ump says why it stopped, and also which command starts the old system
+again, unless it lost the connection to the installer. The usual reasons:
+
+| ump or the installer says | What to do |
+|---|---|
+| `Talos needs a machine configuration: --machine-config FILE` | [step 2](#from-an-empty-folder-to-a-ready-node) |
+| `the host key of web-01 at 192.0.2.10 is not known on this computer ...` | log in once with the command that ump names, compare the key, run it again. Or leave `--via direct` out, where the provider has a rescue system |
+| `--disks /dev/sda: name the disk by its path under /dev/disk/by-id ...` | [which disk](#which-disk) |
+| `web-01 is in a UMP rescue system that this run did not load ...` | an earlier run or a dry run left it there. Restart it into its own system ([step 5](#from-an-empty-folder-to-a-ready-node)), then again |
+| `... nothing proves that the rescue system at 192.0.2.10 is that of web-01 ...` | another machine may answer there, or the storage is one of your own with an entry script that passes no word on: [host keys](keys.md#host-keys-of-rescue-systems) |
+| `Hetzner Robot reported no host key for its rescue system this time ...` | run it again. Or start the old system with the command that ump names, and take `--via direct` |
+| `the only way in is the provider's own installation, which erases every disk ...` | `--erase-all`, if every disk may go. Else let ump into the running system |
+| `this machine has 2 disks, and Talos takes one ...` | `--disks` with the path that stands there for the disk: [which disk](#which-disk) |
+| `... holds the disk of a Talos machine ...`, `... still has an old partition table ...`, `... cannot be looked into ...` | [what must not be on a disk that stays](#what-must-not-be-on-a-disk-that-stays) |
+| `the machine configuration sets up the network for ..., and this server has ...` | the file is another server's, or its address is wrong. `--network-from-config` takes it as it is |
+| `the machine configuration is not valid for Talos 1.14.9: ...` | the file is for [another version](#versions-and-upgrades), or a key is misspelt |
+| `the storage ... is plain http ...` | a storage over `https` |
+| `Talos's files need ... MB of free memory ...`, `this processor has no x86-64-v2 ...`, `Secure Boot is on ...` | [what the server needs](#what-you-need) |
+
+**After that line**, when writing failed or Ctrl-C stopped it, the disk is
+not usable: the installer cleared its beginning, and it starts nothing. The
+other disks are as they were. The server is in the rescue system. Run the
+same command again. Without a provider's rescue system [another
+way](#what-you-need) is needed, or none is left.
+
+Ctrl-C after `==> the image and the machine configuration are written` may
+come too late: Talos is on the disk, and ump did not record it. Run the same
+command again there too.
+
+### Talos does not answer
+
+`Talos does not answer on port 50000 of 192.0.2.10 within 15m`: the disk
+holds Talos and your configuration. Nobody can say from outside which of
+these it is, so look in this order:
+
+1. **A firewall in front of port 50000**, at the provider or on the way
+   from you: `nc -vz 192.0.2.10 50000`. Talos runs then, and this is
+   enough to be sure: `talosctl --talosconfig talosconfig -e 192.0.2.10
+   -n 192.0.2.10 version`. Nothing has to be installed again.
+2. **The server's screen**, in the provider's console. Talos shows its
+   state there, with the address and the host name. At Hetzner Cloud it
+   writes to the screen (`tty1`) and to the serial line (`ttyS0`),
+   elsewhere on amd64 to the screen only (`tty0`): a serial console stays
+   empty after the boot menu.
+3. **The network in the machine configuration**: another address, a card
+   by a name that Talos does not have, a firewall rule that leaves you
+   out. Correct the file and install again.
+4. **A file that Talos refuses when it starts**, such as one with a version
+   of Kubernetes that is [too new](#versions-and-upgrades) for it. The screen
+   says why, again and again. Correct the file and install again.
+5. **The firmware starts nothing, or another disk.** Set the boot order.
+   Talos's disk also starts only with the firmware setting that it was
+   first started with, BIOS or UEFI, since Talos removes the boot loader
+   for the other at its first start.
+
+`ump server rescue web-01` brings the server back into the rescue
+system, whatever is on its disks, where the provider has one.
+
+### A worker stays "not confirmed"
+
+It gets its certificate from a control plane. Look whether one runs, at
+the address of the cluster's URL, and whether the worker reaches its
+ports 6443 and 50001. The worker's screen says `service "apid" to be
+"up"` meanwhile. Nothing has to be installed again then.
+
+A worker that has no network is "not confirmed" as well, since ump cannot
+tell the two apart. Its screen shows whether it has its address. When it
+has not, go on as under [Talos does not answer](#talos-does-not-answer).
 
 ## What is not possible
 
 - RAID for the system disk.
 - An encrypted STATE partition.
 - `--keep-data`: Talos keeps data by leaving the other disks alone.
-  Without the flag only its own disk is erased.
 - `--unattended`: the PXE server would have to keep the machine
   configuration, with its secrets, until the machine fetches it.
+- Secure Boot, disks with sectors of 4096 bytes, and keys of `gen config
+  --with-pqc`.
+
+## What was tried
+
+In virtual machines, with Talos 1.14.9 and 1.15.0:
+
+- the installation on amd64 with BIOS and UEFI and on arm64 with UEFI,
+  on a dedicated server's network and with a stand-in for Hetzner Cloud's
+  metadata service;
+- the command from the question to the last line, on amd64: through a
+  stand-in for Hetzner Robot's rescue system, from a running Debian, and
+  over the network with `pxe.yaml`. With it the question about the disk, a
+  dry run, Ctrl-C at every stage, and back to Debian;
+- a cluster of one node with both versions, from `bootstrap` to Ready and
+  through another start, on amd64;
+- a second control plane and a worker that joined the first control plane,
+  with 1.15.0 on amd64: three nodes Ready;
+- the upgrade from 1.14.9 to 1.15.0 on amd64, with `metal-installer`, and
+  with `hcloud-installer` beside the stand-in;
+- a user volume that is kept over a new installation;
+- the refusals above, with the disks compared afterwards.
+
+Not tried yet: a real server of any provider, three control planes and an
+address in front of them, an upgrade on arm64, a server with IPv6 only.

@@ -28,6 +28,13 @@ Where it says that the provider reinstalls or rebuilds the machine
 (Vultr, an OVHcloud VPS), `reinstall` does that and `rescue` stops. No
 real server of any provider has been installed with FreeBSD yet.
 
+[Talos](talos.md#leaving-talos) lets nobody in over SSH, so the last column
+is its case as well, for a `rescue` and for every later `reinstall`. It
+goes on one disk and leaves the others alone. So where the provider would
+have to install its own Linux first, which erases them all, `reinstall`
+with Talos stops, unless `--erase-all` is given. No real server has been
+installed with Talos yet either.
+
 ## Hetzner Robot (`hetzner-robot`)
 
 - Dedicated servers. The server name is a free label at Hetzner, not

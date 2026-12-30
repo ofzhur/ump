@@ -402,6 +402,16 @@ tl_fact_addresses() {
 # tl_fact_host HOST: the addresses of a host, one per line; an IPv4
 # address that stands in for an IPv6 one begins with ::ffff:
 tl_fact_host() { { tl_lim 20 getent ahostsv6 "$1" 2>/dev/null || true; } | awk '!seen[$1]++ {print $1}'; }
+# tl_fact_uptime: how long this system runs, in seconds
+tl_fact_uptime() { local up _; read -r up _ < /proc/uptime; echo "${up%%.*}"; }
+# tl_fact_links: the links that udev gives the disks, one per line: the
+# disk and the link. (Of a link that two disks have /dev shows one alone)
+tl_fact_links() {
+	local d
+	for d in $(lsblk -dnr -o PATH); do
+		{ udevadm info -q symlink -n "$d" 2>/dev/null || true; } | tr ' ' '\n' | sed -n "s|^disk/|$d /dev/disk/|p"
+	done
+}
 # tl_fact_blocks: every block device, one per line: its path and type
 tl_fact_blocks() { lsblk -nr -o PATH,TYPE 2>/dev/null | sort -u; }
 # tl_fact_names DEVICE [ARGUMENT...]: the names of the partitions in the
@@ -510,10 +520,63 @@ tl_fact_volumes() {
 		}'
 }
 
+# tl_rest: right before the disks are listed, waits until all of them are
+# there. SSH answers seconds before some controllers show their disks: the
+# one that is there by then would count as the only one, and what a later
+# one holds would not be looked at. (30 s after the start, as ump itself
+# waits before it asks: disksRest in internal/cli/talos.go)
+tl_rest() {
+	local left
+	left=$((30 - $(tl_fact_uptime)))
+	if [ "$left" -gt 0 ]; then
+		log "the rescue system has just started, and may find more disks: waiting $left s"
+		# (one at a time: a signal is heard when the command that runs has ended)
+		while [ "$(tl_fact_uptime)" -lt 30 ]; do sleep 1; done
+	fi
+	tl_settled
+}
+
+# tl_serial DISK: its serial number, or its WWID where it has none, as ump
+# server disks shows them
+tl_serial() {
+	local x
+	x="$(fb_field SERIAL "$1")"
+	! says_nothing "$x" || { x="$(disk_fact_wwid "$1")"; x="${x#*.}"; }
+	says_nothing "$x" || printf '%s' "$x"
+}
+# tl_describe DISK: what tells it from the others, also from an equal one
+tl_describe() {
+	local x
+	x="$(tl_serial "$1")"
+	echo "$(describe_disk "$1")${x:+, serial number $x}"
+}
+# tl_path DISK LINKS: the path by which a person names it. The kernel gives
+# /dev/sda anew at every start, and another run begins with one. Below
+# /dev/disk/by-id that is the link with the serial number, which a person
+# can compare, and of several the first in the alphabet; the one below
+# by-path where there is none. A link that a second disk has too (two disks
+# with one serial number) points to whichever came last, and
+# lvm-pv-uuid-... names what lies on the disk: neither is taken. Where
+# nothing is left it is the kernel's name
+tl_path() {
+	awk -v disk="$1" -v serial="$(tl_serial "$1" | sed 's/[^A-Za-z0-9#+.:=@_-]/_/g')" '
+		{has[$2]++}
+		$1 == disk && $2 ~ /^\/dev\/disk\/by-(id|path)\// && $2 !~ /\/lvm-pv-uuid-/ {link[$2]}
+		END {
+			best = disk; rank = 4
+			for (x in link) {
+				if (has[x] > 1) continue
+				r = x ~ /^\/dev\/disk\/by-path/ ? 3 : serial == "" || !index(x, serial) ? 2 : 1
+				if (r < rank || (r == rank && x < best)) {best = x; rank = r}
+			}
+			print best
+		}' <<< "$2"
+}
+
 # tl_disks: the one disk that Talos takes, and what must not be on the
 # others
 tl_disks() {
-	local target d x others
+	local target d x p links others
 	local -a list=()
 	# (the table's GUID goes by the disk's name in the specification)
 	tl_guid=""
@@ -535,8 +598,12 @@ tl_disks() {
 			list=()
 		fi
 		if [ ${#list[@]} != 1 ]; then
-			x=""; for d in "${disks[@]}"; do x="${x:+$x, }$d ($(describe_disk "$d"))"; done
-			die "this machine has ${#disks[@]} disks, and Talos takes one: name it (--disks ${disks[0]})$([ "$others" = true ] || echo ", or erase them all (--erase-all)"): $x"
+			x=""; links="$(tl_fact_links)"
+			for d in "${disks[@]}"; do
+				p="$(tl_path "$d" "$links")"
+				x="${x:+$x, }$p ($([ "$p" = "$d" ] || echo "now $d, ")$(tl_describe "$d"))"
+			done
+			die "this machine has ${#disks[@]} disks, and Talos takes one: name it (--disks PATH)$([ "$others" = true ] || echo ", or erase them all (--erase-all)"): $x"
 		fi
 		disks=("${list[0]}")
 	fi
@@ -819,14 +886,14 @@ tl_network() {
 # tl_plan: what happens to every disk, and the network
 tl_plan() {
 	local x say
-	log "system disk: $boot_disk ($(describe_disk "$boot_disk")), erased whole"
-	for x in "${erase[@]}"; do log "  $x ($(describe_disk "$x")): erased, not used"; done
+	log "system disk: $boot_disk ($(tl_describe "$boot_disk")), erased whole"
+	for x in "${erase[@]}"; do log "  $x ($(tl_describe "$x")): erased, not used"; done
 	for x in "${all_disks[@]}"; do
 		! chosen "$x" || continue
 		say="stays as it is"
 		[ -z "${tl_users[$x]:-}" ] || say="$say, with the user volumes ${tl_users[$x]}, which the new Talos finds again"
 		[ -z "${tl_boots[$x]:-}" ] || say="$say; it has a boot partition, and the firmware may start that system first"
-		log "  $x ($(describe_disk "$x")): $say"
+		log "  $x ($(tl_describe "$x")): $say"
 	done
 	log "network: $tl_network_was"
 }
@@ -3877,6 +3944,7 @@ check_root() {
 # (keep-data looks at the old system's file systems: none stays mounted)
 [ "$keep" = 0 ] || at_end=kd_cleanup
 
+[ "$tl" = 0 ] || tl_rest
 # whole block devices that are not removable media, RAM or loop devices,
 # and not on USB (an install medium or virtual media)
 all_disks=()

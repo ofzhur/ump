@@ -1,0 +1,4 @@
+# no disk is named, and there is one, also when the rescue system has run for
+# 30 s
+disk nvme0n1 512110190592 model=EXAMPLE-1 serial=EXAMPLE-0001
+uptime=29.99; change='.disks = []'

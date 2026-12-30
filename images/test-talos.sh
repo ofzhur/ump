@@ -19,6 +19,12 @@
 #                 on a dry run
 #   dhcp, ipv6    the uplink by DHCP; with a static IPv6 address
 #   nvme          the system disk is an NVMe one
+#   which-disk    several disks and none named: refused with a path for each
+#                 (NVMe, SATA, SCSI, one without a serial number, two with
+#                 the same one); the same where the second disk comes seconds
+#                 after SSH, and the first has somebody's data; the path from
+#                 the refusal, as it stands there, installs on the one that it
+#                 names
 #   worker        silent alone, and answers once its control plane runs
 #   user-volume   a user volume on the other disk, found again by the Talos
 #                 that is installed anew
@@ -69,6 +75,7 @@ MANIFEST="$TALOS/$OS/$ARCH/manifest.json"
 MEM="${MEM:-2048}"; BOOT_MEM="${BOOT_MEM:-3072}"; DISK="${DISK:-12}"
 PORT="${PORT:-2262}"; HTTP=$((PORT + 1)); next_port=$((PORT + 2))
 MAC=52:54:00:12:34:56
+ADDRESS="ump.mac=$MAC ump.ip=10.0.2.15/24,10.0.2.2 ump.dns=10.0.2.3"
 [ -f "$RESCUE/vmlinuz" ] || { echo "no rescue image in $RESCUE" >&2; exit 2; }
 for f in "$MANIFEST" "$TALOS/$OS/$HOST_ARCH/manifest.json"; do [ -f "$f" ] || { echo "no manifest at $f; images/talos/build.sh makes it" >&2; exit 2; }; done
 VERSION="$(jq -r .version "$MANIFEST")"
@@ -89,8 +96,8 @@ if [ "$emulated" = 1 ]; then BOOTS="${BOOTS:-1}"; TIMEOUT="${TIMEOUT:-1500}"; el
 . "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
 if [ $# -gt 0 ]; then cases=("$@")
 elif [ "$ARCH" = arm64 ]; then cases=(uefi)
-else cases=(uefi bios hcloud documents dhcp ipv6 nvme worker user-volume old-table old-talos look refused spoilt term kill); fi
-for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused) ;; bios|spoilt|term|kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
+else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk worker user-volume old-table old-talos look refused spoilt term kill); fi
+for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused) ;; bios|which-disk|spoilt|term|kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ump-talos-test.XXXXXX")"
 http_pid=""
@@ -206,8 +213,8 @@ off() { # off NAME SECONDS: it switches itself off; after that the plug is pulle
 }
 disk() { rm -f "$WORK/$1.img"; truncate -s "${2:-$DISK}G" "$WORK/$1.img"; }
 
-# the rescue system: rescue DISKS [FIRMWARE [KERNEL ARGUMENTS]] starts it
-# as a jump from the running system does, with the address on its command
+# the rescue system: rescue DISKS [FIRMWARE [KERNEL ARGUMENTS [QEMU
+# ARGUMENT...]]] starts it as a jump from the running system does, with the address on its command
 # line; r COMMAND runs there; rescue_off
 ssh-keygen -q -t ed25519 -N '' -C ump-talos-test -f "$WORK/key"
 ssh_opts=(-i "$WORK/key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
@@ -216,8 +223,8 @@ r() { timeout "${LIMIT:-7200}" ssh "${ssh_opts[@]}" root@127.0.0.1 "$@"; }
 rescue() {
 	local end=$(($(now) + TIMEOUT))
 	start rescue "${2:-uefi}" "$MEM" "$1" -kernel "$RESCUE/vmlinuz" -initrd "$RESCUE/initrd.zst" \
-		-append "console=ttyS0 console=ttyAMA0 ump.hostname=rescue ump.authorized_keys=$(base64 < "$WORK/key.pub" | tr -d '\n') ${3-ump.mac=$MAC ump.ip=10.0.2.15/24,10.0.2.2 ump.dns=10.0.2.3}" \
-		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22"
+		-append "console=ttyS0 console=ttyAMA0 ump.hostname=rescue ump.authorized_keys=$(base64 < "$WORK/key.pub" | tr -d '\n') ${3-$ADDRESS}" \
+		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$PORT-:22" "${@:4}"
 	until r true 2>/dev/null </dev/null; do
 		runs rescue || { echo "qemu exited"; cat "$WORK/run/rescue/qemu.err"; exit 1; }
 		[ "$(now)" -lt "$end" ] || { echo "no rescue system within ${TIMEOUT}s"; tail -n 40 "$WORK/run/rescue/serial.log"; exit 1; }
@@ -406,7 +413,7 @@ FORMS
 one() {
 	disk system
 	config "$1" controlplane web-01 < /dev/null
-	rescue "$3" uefi "${6-ump.mac=$MAC ump.ip=10.0.2.15/24,10.0.2.2 ump.dns=10.0.2.3}"
+	rescue "$3" uefi "${6-$ADDRESS}"
 	install "$1" "$2"
 	if done_well; then
 		state_of "$4" "$1"; clean "$1"; rescue_off
@@ -427,6 +434,74 @@ case_ipv6() {
 case_nvme() {
 	one nvme '.disks = ["/dev/nvme0n1"]' "$WORK/system.img:nvme" /dev/nvme0n1 10.0.2.15/32 || return 0
 	talos_off nvme nvme
+}
+
+# paths: what the refusal says of each disk, one per line: the path, and the
+# device that it is now
+paths() { grep -oE '/dev/[^ ]+ \((now /dev/[a-z0-9]+)?' <<< "$out" | sed 's/ (now / /; s/ ($//'; }
+# plug: QEMU gives the machine the disk late, on its SCSI controller
+plug() {
+	python3 -I - "$WORK/qmp" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+f = s.makefile('rw')
+f.readline()
+for c in ({'execute': 'qmp_capabilities'}, {'execute': 'device_add', 'arguments': {'driver': 'scsi-hd', 'bus': 'scsi.0', 'drive': 'late', 'serial': 'ump-late', 'device_id': 'ump-late'}}):
+    f.write(json.dumps(c) + '\n')
+    f.flush()
+    said = f.readline()
+    if '"error"' in said:
+        sys.exit(said)
+PY
+}
+case_which_disk() {
+	local d before path t0 plugged
+	local -a more=(-device virtio-scsi-pci,id=scsi)
+	config which controlplane web-01 < /dev/null
+	disk system; disk other
+	for d in a b c d e f g; do disk "which-$d" 1; more+=(-drive "file=$WORK/which-$d.img,format=raw,if=none,id=$d,cache=unsafe"); done
+	rescue "$WORK/other.img" uefi "$ADDRESS" "${more[@]}" -device nvme,id=nvme,serial=ump-two -device nvme-ns,drive=a,bus=nvme,nsid=1 -device nvme-ns,drive=b,bus=nvme,nsid=2 \
+		-device ide-hd,drive=c,bus=ide.0,serial=ump-sata -device scsi-hd,drive=d,bus=scsi.0,serial=ump-scsi,device_id=ump-scsi -device virtio-blk-pci,drive=e \
+		-device virtio-blk-pci,drive=f,serial=ump-same -device virtio-blk-pci,drive=g,serial=ump-same
+	data /dev/vda 1; before="$(sum /dev/vda)"
+	install which '.disks = []'
+	printf '%s\n' "$out" | grep '^install.sh: this' | sed 's/^/    /' || true
+	ok "eight disks and none named: refused with status 2 (it is $rc)" same "$rc:$(paths | wc -l | tr -d ' ')" 2:8 || true
+	# (udev gives the short name of an NVMe disk to its first namespace alone)
+	for d in nvme-QEMU_NVMe_Ctrl_ump-two nvme-QEMU_NVMe_Ctrl_ump-two_2 ata-QEMU_HARDDISK_ump-sata scsi-0QEMU_QEMU_HARDDISK_ump-scsi virtio-ump-test-0; do
+		ok "it names /dev/disk/by-id/$d" grep -q "^/dev/disk/by-id/$d /dev/" <<< "$(paths)" || true
+	done
+	for d in "vdb, which has no serial number" "vdc, which has the same one as vdd" "vdd, which has the same one as vdc"; do
+		ok "it names a path below /dev/disk/by-path for $d" grep -q "^/dev/disk/by-path/[^ ]* /dev/${d%%,*}\$" <<< "$(paths)" || true
+	done
+	ok "each path is the disk that it stands beside" r 'while read -r path disk; do [ "$(readlink -f "$path")" = "$disk" ] || exit 1; done' <<< "$(paths)" || true
+	rescue_off
+	# (the disk that is there first has the data: it would be taken for the
+	# only one)
+	rescue "$WORK/other.img" uefi "$ADDRESS" -device virtio-scsi-pci,id=scsi -drive "file=$WORK/system.img,format=raw,if=none,id=late,cache=unsafe,discard=unmap,detect-zeroes=unmap" -qmp "unix:$WORK/qmp,server=on,wait=off"
+	{ sleep 2; r 'kill -TERM "$(pgrep -o -f "^bash /tmp/ump-install.sh ")"' </dev/null; } & t0="$(now)"
+	install which '.disks = []'
+	ok "a signal while it waits for the disks: status 2 (it is $rc) after $(($(now) - t0)) s" same "$rc:$(sed 's/: waiting .*//' <<< "$out" | paste -sd'|' -)" "2:==> the rescue system has just started, and may find more disks|install.sh: stopped by a signal (SIGTERM)|install.sh: nothing was written to the disks" || true
+	d="$(r 'cut -d. -f1 /proc/uptime' </dev/null)"
+	{ sleep 3; plug; } & plugged=$!
+	install which '.disks = []'
+	ok "QEMU gave the second disk" wait "$plugged" || true
+	printf '%s\n' "$out" | sed 's/^/    /'
+	ok "asked $d s after the start, and 3 s before the second disk came: refused with status 2 (it is $rc)" same "$rc:$(grep -c '^install.sh: this machine has 2 disks, and Talos takes one: ' <<< "$out")" 2:1 || true
+	ok "the first one is as it was" same "$(sum /dev/vda)" "$before" || true
+	path="$(paths | awk '$1 ~ /ump-late/ {print $1}')"
+	install which ".disks = [\"$path\"]"
+	done_well || { rescue_off; return 0; }
+	ok "$path is the second one, and the plan says so" grep -qE '^==> system disk: /dev/sda \(.*, serial number ump-late\), erased whole$' <<< "$out" || true
+	ok "and that the first one stays" grep -qE '^==>   /dev/vda \(.*, serial number ump-test-0\): stays as it is$' <<< "$out" || true
+	state_of /dev/sda which; clean which
+	rescue_off
+	start which uefi "$BOOT_MEM" "$WORK/system.img,$WORK/other.img"
+	talos which which web-01 10.0.2.15/32 || true
+	talos_off which which
+	ok "the disk with the data is as it was" same "$(sha256 < "$WORK/other.img")" "$before" || true
+	rm -f "$WORK"/which-?.img
 }
 
 case_worker() {

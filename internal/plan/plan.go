@@ -39,11 +39,19 @@ type Values struct {
 	Root     *string `yaml:"root"`
 	KeepRoot *bool   `yaml:"keep-root"`
 	Format   List    `yaml:"format"`
+	// Talos: the file with its machine configuration, and what comes with it
+	MachineConfig     *string `yaml:"machine-config"`
+	NetworkFromConfig *bool   `yaml:"network-from-config"`
+	EraseAll          *bool   `yaml:"erase-all"`
 }
 
 // KeepDataKeys are the keys of a keep-data installation: a file whose
 // installations run without a question (pxe.yaml) takes none of them.
 var KeepDataKeys = []string{"keep-data", "root", "keep-root", "format"}
+
+// TalosKeys are the keys of an installation of Talos, which pxe.yaml takes
+// none of either: the machine configuration has the keys of a cluster in it.
+var TalosKeys = []string{"machine-config", "network-from-config", "erase-all"}
 
 // List is the value of a repeatable flag: a list, or one value.
 type List []string

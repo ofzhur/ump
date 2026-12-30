@@ -1,0 +1,5 @@
+# the rescue system has just started, and shows one disk: the other one,
+# with somebody's data, comes three seconds after SSH
+disk vda 21474836480 tran=virtio serial=EXAMPLE-0001 from=5.4 links=by-id/virtio-EXAMPLE-0001
+disk vdb 21474836480 tran=virtio serial=EXAMPLE-0002 links=by-id/virtio-EXAMPLE-0002 parts=1
+uptime=2.70; change='.disks = []'

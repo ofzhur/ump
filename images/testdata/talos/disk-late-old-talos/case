@@ -1,0 +1,4 @@
+# the disk is named, and the one that comes late holds an older Talos
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata from=12 table=EFI,META,STATE,EPHEMERAL
+uptime=9.99

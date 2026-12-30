@@ -1,4 +1,5 @@
-# no disk is named, and there are two: nobody said which
-disk nvme0n1 512110190592 model=EXAMPLE-1
-disk nvme1n1 512110190592 model=EXAMPLE-1
+# no disk is named, and there are two of a kind: nobody said which. Each has
+# a path that a person can copy, and a serial number
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE-1 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-1_EXAMPLE-0001_1,by-id/nvme-eui.0025388b91c0a1b1,by-id/nvme-EXAMPLE-1_EXAMPLE-0001,by-path/pci-0000:01:00.0-nvme-1,by-diskseq/1
+disk nvme1n1 512110190592 tran=nvme model=EXAMPLE-1 serial=EXAMPLE-0002 links=by-id/nvme-EXAMPLE-1_EXAMPLE-0002,by-id/nvme-EXAMPLE-1_EXAMPLE-0002_1,by-id/nvme-eui.0025388b91c0a1b2,by-path/pci-0000:02:00.0-nvme-1,by-diskseq/2
 change='.disks = []'

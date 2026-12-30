@@ -761,7 +761,8 @@ type inventoryHost struct {
 	installed time.Time
 }
 
-// inventoryHosts are the servers ump installed among ms, by host name.
+// inventoryHosts are the servers ump installed among ms, by host name, but
+// for those with Talos: it has no SSH, and nothing for Ansible to run on.
 // A server without an address or a valid hostname is left out with a
 // note, and so is one whose hostname a later installation took, and a
 // group of a state edited by hand that ump would not give.
@@ -773,7 +774,7 @@ func (a *app) inventoryHosts(cfg *config.Config, doc *state.Document, ms []provi
 	found := map[string]entry{}
 	for _, m := range ms {
 		s, ok := doc.Servers[m.Ref()]
-		if !ok || s.Installed == nil {
+		if !ok || s.Installed == nil || talosServer(s) {
 			continue
 		}
 		host := inventoryHostname(m, *s.Installed)
@@ -1001,7 +1002,8 @@ func (h *hostFiles) goneHosts() map[string]string {
 // goneServer says which servers are gone, for the host files (forget):
 // one the state (doc) no longer has, and that its provider no longer has
 // either (checkGone), or one of a type the home lists that the home no
-// longer lists (homeLists: ump server remove). A server taken out of the
+// longer lists (homeLists: ump server remove); or one that has Talos now,
+// whose file would make every run fail on it. A server taken out of the
 // state while its provider still has it is not gone, and when the state
 // is the mirror as it was (its pull failed), no server is: the mirror
 // may lack servers installed meanwhile.
@@ -1014,8 +1016,8 @@ func (a *app) goneServer(ctx context.Context, cfg *config.Config, doc *state.Doc
 		store = cache.Open(path)
 	}
 	return func(ref string) bool {
-		if _, ok := doc.Servers[ref]; ok {
-			return false
+		if s, ok := doc.Servers[ref]; ok {
+			return talosServer(s)
 		}
 		if t, id, _ := strings.Cut(ref, "/"); provider.HomeListed(t) {
 			return !a.homeLists(doc, t, id)
@@ -1044,7 +1046,11 @@ func (a *app) removeGone(ctx context.Context, h *hostFiles) error {
 		if err := h.objects.Remove(ctx, n); err != nil {
 			return fmt.Errorf("%s: %w", h.where, err)
 		}
-		fmt.Fprintf(a.stderr, "Removed %s: %s is gone.\n", h.path(n), hostFileRef(h.gone[n]))
+		ref, why := hostFileRef(h.gone[n]), "is gone"
+		if a.doc != nil && talosServer(a.doc.Servers[ref]) {
+			why = "runs Talos, which is in no inventory"
+		}
+		fmt.Fprintf(a.stderr, "Removed %s: %s %s.\n", h.path(n), ref, why)
 		delete(h.gone, n)
 	}
 	if d, ok := h.objects.(*backend.Directory); ok && len(h.files) == 0 {

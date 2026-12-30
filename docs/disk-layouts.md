@@ -261,7 +261,8 @@ FreeBSD's loader, so a mirror starts from whichever disk is left.
 
 [Talos](talos.md) comes as a disk image with partitions of its own, and
 it takes a whole disk. Its layout is one **image** part and nothing
-else. The profile [`talos-1.14`](profiles.md#talos) carries it:
+else. The profiles [`talos-1.15` and `talos-1.14`](profiles.md#talos)
+carry it:
 
 ```yaml
 disks:
@@ -278,16 +279,20 @@ disks:
 No other field is taken, and no other part: `an image part is the whole
 disk: it stands alone in its layout`. A list of disks is refused, since
 the image goes on one. There is no RAID for it. The disk is erased
-whole, and the other disks stay as they are. `target: ["nvme1n1$"]`
-takes another disk than the first.
+whole, and the other disks stay as they are, unless `--erase-all` is
+given. `target: ["^/dev/nvme"]` takes the one disk that this expression
+finds, by its name in the rescue system. The kernel gives the numbers in
+these names anew at every start, so no expression tells two disks of a kind
+apart.
+`first` names a disk only where the server has one disk: with several,
+`--disks`, `--erase-all` or an answer to ump's question says which
+([which disk](talos.md#which-disk)).
 
 No published layout has an image part, because versions of ump up to
 0.11 cannot save layouts beside one. In your own `layouts.yaml` it works
 like any other, under a name you choose, unless an ump of such a version
 uses the same file.
 
-This version of ump reads and checks such a layout, and does not
-install with it yet.
 
 ## Which system takes which layout
 

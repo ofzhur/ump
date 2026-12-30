@@ -133,6 +133,13 @@ func InstallerCommand(storage string, keys []provider.PublicKey, first string, a
 	return EnsureKeysCommand(keys) + first + writeSpec + " && " + FetchAndRun(installer, InstallerPath, append([]string{"--spec", SpecPath}, args...))
 }
 
+// StartCommand runs the installer that FetchCommand fetched, with --spec and
+// args: the last part of InstallerCommand, whose first ones have commands of
+// their own for Talos (SendTalos).
+func StartCommand(args []string) string {
+	return "bash " + InstallerPath + " " + ShellJoin(append([]string{"--spec", SpecPath}, args...))
+}
+
 // RescueHostname is the hostname the rescue system gets: the server's
 // name when it is a valid hostname (lower-cased), otherwise nothing,
 // which leaves the name of the system the jump started from.

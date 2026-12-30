@@ -1429,6 +1429,7 @@ func (a *app) checkStandingHosts(ctx context.Context, cfg *config.Config, doc *s
 func (a *app) pxePlanStanding(cmd *cobra.Command, cfg *config.Config, doc *state.Document, m provider.Machine, prov provider.Provider, pm *pxe.Machine) (*installPlan, error) {
 	ctx := cmd.Context()
 	o := planOptions(pm.Plan)
+	o.standing = true
 	f, err := checkServerFlags(cmd, o)
 	if err != nil {
 		return nil, err

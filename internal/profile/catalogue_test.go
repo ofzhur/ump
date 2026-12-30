@@ -18,9 +18,7 @@ import (
 // purpose, each with why. images/upload.sh still publishes their files,
 // so a name finds them; they are not listed, and the CLI does not take
 // them for published ones.
-var unlisted = map[string]string{
-	"talos-1.14": "ump does not install Talos yet, and the index must not offer what cannot be installed",
-}
+var unlisted = map[string]string{}
 
 // repoSets are the repository's files of named entries, as Storage.Sets
 // gives a storage's.

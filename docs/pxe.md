@@ -310,7 +310,11 @@ install`); `ump server reinstall pxe/NAME` takes its flags instead, as
 for any server. `via` and `unattended` are no keys here, and neither
 are `keep-data`, `root`, `keep-root` and `format`: an installation that
 [keeps the data](keep-data.md) asks about its plan, which `ump server
-reinstall pxe/NAME --keep-data` does.
+reinstall pxe/NAME --keep-data` does. `machine-config`,
+`network-from-config` and `erase-all` are not either: the PXE server would
+have to keep the machine configuration of [Talos](talos.md), with the keys
+of its cluster. `ump server reinstall pxe/NAME --machine-config FILE`
+installs it.
 
 Values of `defaults` come under every machine, a site's under its
 machines', and a machine's own win; a value replaces the one below it,
@@ -860,7 +864,9 @@ distributions' mirrors, DNS, NTP).
   only from a boot whose initrd was sent to the end, and for an armed
   rescue only from the boot that consumed the arm, so such a machine
   takes the arm from the real one, which then boots its disk. Keep the
-  network to machines you trust.
+  network to machines you trust. An installation of [Talos](talos.md) sends
+  more than that there, the machine configuration with the keys of its
+  cluster, and ump says so before it asks.
 - A machine that claims a known MAC while an installation is armed can
   take the specification: password hashes, key lines, userdata and
   private addresses. The real machine's claim then fails, and it writes

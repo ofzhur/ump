@@ -1,0 +1,7 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+==> the rescue system has just started, and may find more disks: waiting 21 s
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: /dev/sda holds the disk of a Talos machine (META, STATE, EPHEMERAL). Talos finds its partitions by these names anywhere, so the new system would use that disk or its configuration. Erase it, or take that disk out of the server; nothing was changed
+install.sh: nothing was written to the disks
+(exit status 2)

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/spf13/cobra"
 
@@ -26,7 +27,8 @@ configuration applies.
 The login name is --user, else the administrator of the profile set for
 the server (ump server set --profile), else of the default profile: the
 sudo user of a UMP-installed system, where root cannot log in over SSH
-(ump by default). Rescue and staging systems take root.
+(ump by default). Rescue and staging systems take root. A server with
+Talos has no SSH: talosctl talks to it.
 
 --staging connects the way UMP does to rescue and staging systems: with
 UMP's key alone and without host key checks, because those systems have
@@ -61,6 +63,17 @@ func (a *app) sshServer(cmd *cobra.Command, ref, user string, staging bool, comm
 	if addr == "" {
 		return noAddress(m)
 	}
+	pinned := ""
+	if !staging {
+		if doc, err := a.loadState(cmd.Context(), cfg); err == nil {
+			s := doc.Servers[m.Ref()]
+			// (one who names the login knows of another system there)
+			if talosServer(s) && user == "" {
+				return fmt.Errorf("%s runs Talos, which has no SSH: talosctl -e %s -n %s ... Where another system is on it by now: ump ssh %s --user root", m.Name, addr, addr, ref)
+			}
+			pinned = s.Profile
+		}
+	}
 	_, umpKey, err := a.stagingKey(cfg)
 	if err != nil {
 		return err
@@ -72,10 +85,6 @@ func (a *app) sshServer(cmd *cobra.Command, ref, user string, staging bool, comm
 	if user == "" {
 		user = "root"
 		if !staging {
-			pinned := ""
-			if doc, err := a.loadState(cmd.Context(), cfg); err == nil {
-				pinned = doc.Servers[m.Ref()].Profile
-			}
 			user = a.profileAdmin(cfg, pinned)
 		}
 	}

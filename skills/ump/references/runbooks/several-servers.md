@@ -2,7 +2,8 @@
 
 `ump server multiinstall` installs each server the way `reinstall`
 does, side by side, and ends in one provisioning run. Every server it
-names has every disk erased. Use it only for servers that each qualify
+names has every disk erased (with Talos one disk of each: ump-cli.md
+"Talos"). Use it only for servers that each qualify
 for install-fresh-server.md (they hold no data); a server that holds
 data goes through reinstall-active-server.md on its own.
 
@@ -28,7 +29,8 @@ servers:
 
 The keys are the flags' names (`profile`, `layout`, `firewall`, `os`,
 `hostname`, `private-network`, `private-ip`, `timezone`, `disks`, `set`,
-`userdata`, `group`, `ipv6`, `mitigations`, `via`, `storage`; also
+`userdata`, `group`, `ipv6`, `mitigations`, `via`, `storage`; for Talos
+`machine-config`, `network-from-config` and `erase-all`; also
 `user` and `ssh-key`, which grant access and are the human's). The file
 is read strictly: an unknown key, a duplicate or a wrong type is refused
 with its line.

@@ -42,7 +42,9 @@ each image and the userdata of its distribution; [`nixos-25.11.yaml`](../profile
 [`archlinux.yaml`](../profiles/archlinux.yaml), the same for NixOS, Arch Linux and CachyOS;
 [`freebsd-15.1.yaml`](../profiles/freebsd-15.1.yaml) and
 [`freebsd-14.5.yaml`](../profiles/freebsd-14.5.yaml), the same for
-FreeBSD, with a ZFS layout) and the published entries of the named files (the
+FreeBSD, with a ZFS layout; [`talos-1.15.yaml`](../profiles/talos-1.15.yaml)
+and [`talos-1.14.yaml`](../profiles/talos-1.14.yaml), [Talos](#talos) on
+one disk) and the published entries of the named files (the
 layouts `lvm-*` and `zfs*`, the firewalls `default`, `web` and `open`, the network
 `default`, the user `ump`) are templates: `ump config os update` fetches them again and
 replaces them, which is why `ump config os edit` refuses a published
@@ -57,8 +59,6 @@ replaced by the update too, so give yours their own names. In
 an edited `default` survives updates, since the servers' addresses were
 given in it.)
 
-[`talos-1.14.yaml`](../profiles/talos-1.14.yaml) is there as well, but
-not listed: this version of ump does not install [Talos](#talos) yet.
 
 When `ump server reinstall` needs the profile `NAME`, it takes, in this
 order:
@@ -85,7 +85,7 @@ description, and the files of named entries. `needs` lists what each
 installation must bring beside the profile: `["machine-config"]` for a
 system that wants a machine configuration, as [Talos](talos.md) does. It
 is absent for the others, and an ump that does not know it ignores it.
-No profile listed today has it. The index is uploaded as it is in the
+The index is uploaded as it is in the
 repository, so a storage of your own may hold the OS for fewer
 architectures; `os/<os>/<arch>/manifest.json` is what a storage has.
 
@@ -233,14 +233,15 @@ FreeBSD has in their place:
 
 ### Talos
 
-[`talos-1.14.yaml`](../profiles/talos-1.14.yaml) says which system and
-which disk, and nothing else:
+[`talos-1.15.yaml`](../profiles/talos-1.15.yaml) says which system and
+which disk, and nothing else, and so does
+[`talos-1.14.yaml`](../profiles/talos-1.14.yaml):
 
 ```yaml
-name: talos-1.14
-description: Talos 1.14, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.
+name: talos-1.15
+description: Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.
 
-os: talos-1.14
+os: talos-1.15
 
 disks:
   parts:
@@ -252,9 +253,9 @@ disk](talos.md#which-disk) says why, what is erased, and how a copy
 chooses another disk.
 
 Everything else is in the **machine configuration**, a file that each
-installation brings ([Talos](talos.md)). So a field that Talos would
-never see is refused, in a profile and with `--set`, instead of being
-dropped:
+installation brings (`--machine-config`, [Talos](talos.md)). So a field
+that Talos would never see is refused, in a profile and with `--set`,
+instead of being dropped:
 
 | Field | For Talos |
 |---|---|
@@ -269,10 +270,6 @@ dropped:
 | `network.rename` | refused: `Talos names its interfaces itself` |
 | `network.private` | as everywhere: the server's address is kept in ump's state. No interface is set up for it. The published profile names no network |
 
-This version of ump reads and checks the profile and does not install
-it: `ump server reinstall` refuses it before the server is touched (exit
-status 2). Its index does not list it, so `ump config os list` does not
-show it and `ump config os update` does not fetch it.
 
 ## Fields
 

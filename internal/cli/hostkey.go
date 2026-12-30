@@ -266,6 +266,9 @@ func believedNote(m provider.Machine, prov provider.Provider, via string) string
 	return fmt.Sprintf("host key: %s reports none for its rescue system, so the first one is believed", providerName(m))
 }
 
+// believedKeys is what believedNote says besides of an installation of Talos.
+const believedKeys = "; the machine configuration, with the keys of the cluster, goes there"
+
 // noteBelieved prints believedNote.
 func (a *app) noteBelieved(m provider.Machine, prov provider.Provider, via string) {
 	if n := believedNote(m, prov, via); n != "" {
@@ -538,8 +541,9 @@ func (a *app) pinRunning(ctx context.Context, m provider.Machine, user, addr str
 // the port. word is what the entry script was given (enterImage): the
 // system that shows it is the one that was loaded. One that shows
 // another is not, and the wait goes on; one that shows none (an entry
-// script that passes none on) is believed, with a warning.
-func (a *app) waitForImage(ctx context.Context, addr, keyPath, word string) (string, error) {
+// script that passes none on) is believed, with a warning, and proved is
+// false then; with strict it is an error.
+func (a *app) waitForImage(ctx context.Context, m provider.Machine, addr, keyPath, word string, strict bool) (version string, proved bool, err error) {
 	limit := a.waitLimit(imageWaitTimeout)
 	fmt.Fprintf(a.stderr, "Waiting for the UMP rescue system on %s (up to %s) ...", addr, fmtWait(limit))
 	start := time.Now()
@@ -551,7 +555,7 @@ func (a *app) waitForImage(ctx context.Context, addr, keyPath, word string) (str
 		l, err := a.loginFirst(ctx, "root", addr, []string{keyPath}, true, nil, 5*time.Second, inst.VersionCommand)
 		if err != nil {
 			fmt.Fprintln(a.stderr)
-			return "", err
+			return "", false, err
 		}
 		version, shown := inst.ParseVersion(l.out)
 		switch {
@@ -563,6 +567,10 @@ func (a *app) waitForImage(ctx context.Context, addr, keyPath, word string) (str
 			refused = fmt.Sprintf("the system on %s was not loaded by this run (it shows another word); its host key was not taken", addr)
 		case l.key == nil:
 			refused = fmt.Sprintf("ssh kept no host key of the system on %s (an ssh_config of yours that names known hosts in another way?), so it could not be pinned", addr)
+		case shown == "" && strict:
+			l.drop()
+			fmt.Fprintln(a.stderr)
+			return "", false, unproved(m, addr, "the UMP rescue system shows no word that it was loaded with (the entry script of the storage passes none on, or another system answers in its place)")
 		default:
 			a.pinLogin(addr, l)
 			fmt.Fprintf(a.stderr, " up after %s (ump-rescue %s).\n", time.Since(start).Round(time.Second), version)
@@ -572,19 +580,19 @@ func (a *app) waitForImage(ctx context.Context, addr, keyPath, word string) (str
 			} else {
 				fmt.Fprintf(a.stderr, "Its host key %s is pinned for this run: it has the word it was loaded with.\n", key)
 			}
-			return version, nil
+			return version, shown != "", nil
 		}
 		l.drop()
 		if time.Now().After(deadline) {
 			fmt.Fprintln(a.stderr)
 			if refused != "" {
-				return "", withExit(exitUnreachable, fmt.Errorf("the UMP rescue system that this run loaded did not answer within %s: %s", fmtWait(limit), refused))
+				return "", false, withExit(exitUnreachable, fmt.Errorf("the UMP rescue system that this run loaded did not answer within %s: %s", fmtWait(limit), refused))
 			}
-			return "", withExit(exitUnreachable, fmt.Errorf("the UMP rescue system on %s did not answer within %s; the machine may need a reset (ump server reboot ... --hard) and its console; a slow provider may need a longer wait (wait: 30m in config.yaml, or UMP_WAIT=30m)", addr, fmtWait(limit)))
+			return "", false, withExit(exitUnreachable, fmt.Errorf("the UMP rescue system on %s did not answer within %s; the machine may need a reset (ump server reboot ... --hard) and its console; a slow provider may need a longer wait (wait: 30m in config.yaml, or UMP_WAIT=30m)", addr, fmtWait(limit)))
 		}
 		if err := sleepCtx(ctx, waitPoll); err != nil {
 			fmt.Fprintln(a.stderr)
-			return "", err
+			return "", false, err
 		}
 		tick()
 	}

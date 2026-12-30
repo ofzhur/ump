@@ -207,12 +207,12 @@ var (
 )
 
 // machinePlanKeys are reinstall's values a machine takes: all but via,
-// which its mode says, and those of a keep-data installation, which
-// asks about its plan.
+// which its mode says, those of a keep-data installation, which asks
+// about its plan, and Talos's.
 func machinePlanKeys() []string {
 	var keys []string
 	for _, k := range plan.Keys() {
-		if k != "via" && !slices.Contains(plan.KeepDataKeys, k) {
+		if k != "via" && !slices.Contains(plan.KeepDataKeys, k) && !slices.Contains(plan.TalosKeys, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -226,6 +226,8 @@ func refusedAt(level, key string) string {
 		return "via is no key here: the mode says how the machine boots"
 	case slices.Contains(plan.KeepDataKeys, key):
 		return key + " is no key here: a machine's installation here runs unattended, and one that keeps the data asks about its plan (ump server reinstall NAME --keep-data)"
+	case slices.Contains(plan.TalosKeys, key):
+		return key + " is no key here: a machine's installation here runs unattended, and one of Talos would have to keep the machine configuration, with its secrets, until the machine fetches it (ump server reinstall NAME --machine-config FILE)"
 	case key == "unattended":
 		return "unattended is no key here: mode install says it"
 	case key == "jump" && level == "machine":

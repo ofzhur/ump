@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -124,6 +125,9 @@ type app struct {
 	// sshExec runs the local ssh client without a terminal, for what ump
 	// does on machines by itself; nil means the real one.
 	sshExec sshExecer
+	// dial connects to a port of a server that is not SSH's (Talos's API);
+	// nil means a net.Dialer.
+	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// agentKeys lists the ssh-agent's public keys; nil means ssh-add -L.
 	agentKeys func() ([]string, error)
 	// editor opens a file in the user's editor; nil means $VISUAL/$EDITOR.
@@ -154,14 +158,29 @@ type app struct {
 	verbose    bool
 }
 
+// endSignals are the signals that end a command, which cleans up behind it
+// first: Ctrl-C, SIGTERM, and the end of the terminal (SIGHUP) where whoever
+// started ump did not have it ignored (nohup).
+func endSignals() []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signals
+}
+
 // Main runs the CLI with the given arguments and returns the exit code.
 func Main(args []string) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), endSignals()...)
 	defer stop()
 	go func() {
 		// The first Ctrl-C cancels the context and lets commands unwind;
-		// a second one terminates the process the usual way.
+		// a second one terminates the process the usual way (but see
+		// holdSignals). The end of the terminal comes twice, from the shell
+		// and from the kernel: the second one is for neither ump nor the ssh
+		// that releases its lock.
 		<-ctx.Done()
+		signal.Ignore(syscall.SIGHUP)
 		stop()
 	}()
 	a := &app{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}

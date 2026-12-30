@@ -1,0 +1,21 @@
+# The profile for Talos 1.15: what a server becomes with --profile
+# talos-1.15. Talos is the system for Kubernetes that has no SSH, no shell
+# and no users: ump writes its disk image to one disk, and everything else
+# is in the machine configuration, a file that each installation brings
+# (docs/talos.md). So users, userdata, firewall, timezone, kernel and
+# network.rename are refused here. Every field is described in
+# docs/profiles.md.
+name: talos-1.15
+description: Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration.
+
+os: talos-1.15
+
+# The layout stands here and not in layouts.yaml: versions of ump up to
+# 0.11 cannot save layouts beside one with an image part. The disk it names
+# is erased whole, here the only one; where there are several, ump asks for
+# one or wants --disks. The others stay as they are. A copy finds its disk
+# with a regular expression on the device path: target: ["^/dev/nvme"], for
+# one NVMe disk beside others of another kind
+disks:
+  parts:
+    - {type: image, target: [first], size: all}

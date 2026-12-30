@@ -5,6 +5,7 @@
 package install
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -12,13 +13,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/sshconn"
 	"github.com/ofzhur/ump/internal/talos"
 )
@@ -50,6 +54,72 @@ func TalosLeft(server string) string {
 	return "the machine configuration may still be in the memory of the rescue system of " + server + ": restart it"
 }
 
+// Exec runs a shell command in UMP's rescue system, with stdin where it is
+// not nil, and gives its exit status.
+type Exec func(ctx context.Context, command string, stdin io.Reader) (status int, err error)
+
+// SendTalos sends the keys and data, what Talos's installer gets
+// (TalosPlan.Input), and fetches the installer: PrepareCommand's status and
+// error. A command goes on in UMP's rescue system when its call is called
+// off, and writes the file it was sent even after a later command removed
+// it. So the file has a command of its own, which comes to its end also where
+// ctx ends meanwhile, within last; over is false where it did not.
+func SendTalos(ctx context.Context, run Exec, storage string, keys []provider.PublicKey, data []byte, last time.Duration) (status int, over bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return -1, true, err
+	}
+	octx, stop := Outlasting(ctx, last)
+	defer stop()
+	status, err = run(octx, UploadCommand(keys), bytes.NewReader(data))
+	switch {
+	case octx.Err() != nil:
+		return -1, false, ctx.Err()
+	case err != nil && ctx.Err() != nil:
+		return -1, true, ctx.Err()
+	case err == nil && status == 0:
+		status, err = run(ctx, FetchCommand(storage), nil)
+	}
+	return status, true, err
+}
+
+// Outlasting is a context that ends last after ctx: for a command that has
+// to come to its end where the installation is called off.
+func Outlasting(ctx context.Context, last time.Duration) (context.Context, context.CancelFunc) {
+	octx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		pause(octx, last)
+		cancel()
+	})
+	return octx, func() { stop(); cancel() }
+}
+
+// Still runs try, which asks UMP's rescue system, where ctx ended too, and
+// once more where it fails. It takes TalosCleanTime at most.
+func Still(ctx context.Context, try func(context.Context) error) error {
+	var err error
+	for range 2 {
+		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TalosCleanTime/2)
+		err = try(tctx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+// pause waits for d, or until ctx ends.
+func pause(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // writeSpec writes the installer's specification from stdin to SpecPath,
 // for root alone: a Talos's holds the keys of its cluster, another
 // system's what its userdata holds. The file is made anew, so that one
@@ -66,6 +136,17 @@ type TalosOptions struct {
 	Nameservers       []netip.Addr // of network.uplink
 	NetworkFromConfig bool         // the network that the file sets up is right
 	EraseOthers       bool         // the other disks are erased as well
+}
+
+// Resolvers are the addresses of an uplink's resolvers (TalosOptions).
+func Resolvers(dns []string) []netip.Addr {
+	var all []netip.Addr
+	for _, s := range dns {
+		if a, err := netip.ParseAddr(s); err == nil { // (ValidateUplink refuses others)
+			all = append(all, a)
+		}
+	}
+	return all
 }
 
 // talosPart is the part talos of the specification, install.sh's input.
@@ -257,6 +338,83 @@ const (
 	// TalosOtherCluster: the Talos of another authority.
 	TalosOtherCluster
 )
+
+// TalosWaits says why nobody can ask a worker yet; endpoint is the URL of the
+// cluster's Kubernetes API, or empty.
+func TalosWaits(endpoint string) string {
+	where := ""
+	if endpoint != "" {
+		where = " at " + endpoint
+	}
+	return "a worker answers once it reaches its control plane" + where
+}
+
+// TalosIsOpen, TalosIsOther and TalosIsSilent say what is wrong where the
+// cluster's Talos does not answer: one without a configuration does on
+// server, another cluster's at address, or none within wait.
+func TalosIsOpen(server string) string {
+	return server + " runs Talos without a configuration and can be taken over by anyone who reaches port " + strconv.Itoa(TalosPort) + ": switch it off or install it again"
+}
+
+func TalosIsOther(address string) string {
+	return "another cluster's Talos answers at " + address
+}
+
+func TalosIsSilent(address, wait string, answer TalosAnswer) string {
+	also := ""
+	if answer == TalosElse {
+		also = "; something answers there that is no Talos with a certificate"
+	}
+	return fmt.Sprintf("Talos does not answer on port %d of %s within %s: look at the server's console; a firewall in front of that port and the network in the machine configuration are the usual causes%s", TalosPort, address, wait, also)
+}
+
+// TalosIsNot says that another system answers over SSH on port, where Talos
+// was installed: Talos has none.
+func TalosIsNot(server string, port int) string {
+	return fmt.Sprintf("the new system is installed, but %s runs another one: SSH answers on port %d, and Talos has none; an old system on a disk that stays may start first", server, port)
+}
+
+// AwaitTalos asks who answers on TalosPort, over connections of dial, until
+// the cluster's Talos does, or one without a configuration, or the deadline
+// comes: every poll, and once at least. The answer is that of the last try
+// that the deadline did not cut short. An error is ctx's.
+func AwaitTalos(ctx context.Context, dial func(context.Context) (net.Conn, error), cas []*x509.Certificate, deadline time.Time, poll time.Duration) (TalosAnswer, error) {
+	last := TalosNothing
+	for {
+		answer, whole := TryTalos(ctx, dial, cas, deadline)
+		if whole || last == TalosNothing {
+			// (a try that the end of the wait cut short says less than the
+			// one before it)
+			last = answer
+		}
+		if answer == TalosConfirmed || answer == TalosOpen {
+			return answer, nil
+		}
+		if err := pause(ctx, max(0, min(poll, time.Until(deadline)))); err != nil {
+			return last, err
+		}
+		if !time.Now().Before(deadline) {
+			return last, nil
+		}
+	}
+}
+
+// TryTalos is one try to ask who answers. It ends at the deadline at the
+// latest; whole says that it did not have to.
+func TryTalos(ctx context.Context, dial func(context.Context) (net.Conn, error), cas []*x509.Certificate, deadline time.Time) (answer TalosAnswer, whole bool) {
+	end := time.Now().Add(TalosTry)
+	short := end.After(deadline)
+	if short {
+		end = deadline
+	}
+	ctx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+	if conn, err := dial(ctx); err == nil {
+		answer = AskTalos(ctx, conn, cas)
+	}
+	// (a dial that ran into the deadline may be back before ctx notices it)
+	return answer, !short || ctx.Err() == nil && time.Now().Before(end)
+}
 
 // AskTalos makes one handshake on nc and says who answers. It ends with
 // ctx, and after TalosTry, whatever the server does, and closes nc.

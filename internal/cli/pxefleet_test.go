@@ -37,6 +37,9 @@ machines:
 
 const rescueHostKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRescueHostKeyOfWeb07"
 
+// fakeBootKeys are the host keys that the machine of startFakePXE reports.
+var fakeBootKeys = []string{rescueHostKey}
+
 // startFakePXE plays PXE server pxe1 of site fra1 for the CLI's network
 // boots: every pending arm is ready as soon as it is written, and with
 // boot the machine boots it at once, its rescue system reporting in at
@@ -73,7 +76,7 @@ func startFakePXE(t *testing.T, e *testEnv, boot bool) *[]string {
 					continue
 				}
 				st.Machines["0c:c4:7a:aa:bb:01"] = &pxe.Seen{Name: name, At: e.now, Address: "192.0.2.50", Answer: pxe.ModeRescue, Arm: a.ID,
-					Hello: &pxe.Hello{Arm: a.ID, At: e.now, Rescue: "2026.11.01", BootMAC: "0c:c4:7a:aa:bb:01", HostKeys: []string{rescueHostKey},
+					Hello: &pxe.Hello{Arm: a.ID, At: e.now, Rescue: "2026.11.01", BootMAC: "0c:c4:7a:aa:bb:01", HostKeys: fakeBootKeys,
 						Interfaces: []pxe.Interface{{Name: "eno1", MAC: "0c:c4:7a:aa:bb:01", Up: true, Addresses: []string{"192.0.2.50/24"}}}}}
 				if !served[a.ID] {
 					served[a.ID] = true
@@ -577,7 +580,7 @@ func TestJumpHops(t *testing.T) {
 		{"ops@gw:2222", "2001:db8::17", "ssh -o BatchMode=yes -o ConnectTimeout=10 -p 2222 -W [2001:db8::17]:22 ops@gw"},
 		{"a@outer,b@inner", "192.0.2.17", "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ProxyJump=a@outer -W 192.0.2.17:22 b@inner"},
 	} {
-		if got := strings.Join(jumpProbe(c.jump, c.addr), " "); got != c.want {
+		if got := strings.Join(jumpProbe(c.jump, c.addr, sshPort), " "); got != c.want {
 			t.Errorf("%s %s: %s", c.jump, c.addr, got)
 		}
 	}
