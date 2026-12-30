@@ -53,9 +53,9 @@ The installer sees every whole block device of the machine that is not
 removable media, a RAM or loop device, or attached over USB (an install
 medium, virtual media), and orders them NVMe first, then the rest by
 name. **Every one of them is erased**, whether a part targets it or not,
-unless `ump server reinstall --disks /dev/sda,/dev/sdb` names the disks
-to use; the others are then left alone: nothing on them is unmounted,
-stopped or written to. The plan says which is which: a disk that no part
+unless `ump server reinstall --disks DISK,DISK` names the disks
+to use ([by which names](#names-of-disks)); the others are then left
+alone: nothing on them is unmounted, stopped or written to. The plan says which is which: a disk that no part
 uses and that is erased all the same is `erased, not used`, one that is
 not named `left alone`. Some disks the installer
 [refuses](#disks-the-installer-refuses). (The layout of Talos is the
@@ -75,6 +75,62 @@ disks under the same names (`nvme.*` and `sd.*` are Linux's device
 paths, also in a layout for FreeBSD), and made by the installer for
 FreeBSD, which finds each disk of the plan again by its serial number
 and size ([ZFS: FreeBSD's layouts](#zfs-freebsds-layouts)).
+
+### Names of disks
+
+The kernel gives names such as `/dev/sda` and `/dev/nvme0n1` anew at
+every start, and an installation begins with one: in the rescue system
+`/dev/sda` can be another disk than in the running system. So name a disk
+in `--disks` best by a path that stays. Those under `/dev/disk/by-id` have
+its model and its serial number:
+
+```console
+$ ump ssh web-01 -- ls -l /dev/disk/by-id     # on a server that ump did not install: --user root
+```
+
+A name such as `/dev/sda` is allowed too, but not for [Talos](talos.md#which-disk).
+It means the disk that has the name in the running system. ump reads the
+size, the serial number and the WWID of that disk there, before the server
+leaves it. In the rescue system, before the installer starts, the same name
+has to be the same disk. A `--dry-run` compares too.
+
+| In the rescue system | What happens |
+|---|---|
+| the name is the same disk | ump says so in one line, and goes on |
+| the name is another disk, or no disk 30 seconds after the start | ump stops with exit status 1, and nothing is written. The message says which disk was meant, its path under `/dev/disk/by-id`, and how the old system starts again |
+| the name is a disk with the same serial number and another size | ump stops too: a disk may have been enlarged, or two disks have one number |
+| the running system had more disks with the serial number of this one than the rescue system has | ump stops too: this may be the other one |
+| the disk has neither a serial number nor a WWID, as some virtual ones, or another disk has the same number | the size and the place where it is connected are compared. Where they do not differ, ump says that it cannot tell more, and goes on |
+| ump could not read the installed system: it does not let ump in as root or with sudo, it is FreeBSD, it did not answer in time (10 seconds at most), or the server was in a rescue system already | the names are those of the rescue system. ump says which disks they are: size, model and serial number. Where it starts another rescue system, they have to be the same disks there |
+
+Names that only changed places are refused too, although `--disks
+/dev/nvme0n1,/dev/nvme1n1` still names the same two disks: a layout may give
+the first one something else than the second. Other names under `/dev`, such as
+`/dev/block/8:0`, cannot be compared. ump says so in a line, and goes on.
+
+A refusal leaves the server in the rescue system, and there ump notes what the
+names were. So the same command again is refused again, until the server
+starts anew. Take the path that the message has. A run that ends earlier, by
+Ctrl-C for example, while it waits for the rescue system, leaves no note. ump
+says then which disk each name was, and its path: name it so in the next run.
+
+After a `--dry-run` that was not refused, the server is in the rescue system
+as well. A name that this run did not have is the rescue system's in the
+next command: take it from the plan.
+
+ump compares the names in `--disks` alone. The `target` of a
+[part](#parts) is matched in the rescue system, against each disk as
+`--disks` names it, and without `--disks` against the names that the disks have
+there. A path under `/dev/disk/by-id` fits `first`, `.*` and an expression on
+that path (`nvme.*` fits `/dev/disk/by-id/nvme-...`), but not `sd.*` or
+`/dev/sda`: the installer stops with `no disk matches`, and nothing is written.
+Change the target then, to `first` or `.*` for example.
+
+On a server whose disks are not alike, a layout that gives each its own part
+by the kernel's names, or by `first`, can meet them the other way round. Give
+the installation one disk with `--disks`, or look at the plan (`--dry-run`) and
+install from the rescue system that made it: the names do not change before the
+next start.
 
 ### Disks the installer refuses
 
@@ -127,7 +183,7 @@ Talos:
 
 | Field | slice | md | lvm |
 |---|---|---|---|
-| `target` | the disks: `first` (the first disk of at least 4 GiB), a whole device path (`/dev/sda`: that disk alone), or a regular expression on the device path (`nvme.*`, `sd.*`, `.*`); a list, each disk once | same | |
+| `target` | the disks, as `--disks` names them, else by their [names in the rescue system](#names-of-disks): `first` (the first disk of at least 4 GiB), a whole device path (`/dev/sda`: that disk alone), or a regular expression on the device path (`nvme.*`, `sd.*`, `.*`); a list, each disk once | same | |
 | `index` | the partition number, 1–128 (default: the next free one). The published layouts put the boot partitions at 127 and 128 on every disk, so the data partitions start at 1 | | |
 | `size` | `1M`, `512M`, `1G`, `8G` (also `K`, `T`), `20%` of the disk, or `rest` | the member partition on each disk, same forms | `8G`, `20%` of the volume group, or `rest` |
 | `raid` | | the md level: 0, 1, 4, 5, 6, 10 | 0 (striped over the physical volumes), 1 (mirrored), 5, 6, 10; absent: linear |
@@ -412,8 +468,9 @@ Every disk in one mirrored pool; boot partitions and 2 GiB of swap on
 every disk. The usual choice for a dedicated server with two NVMe
 disks, as `lvm-raid1` is for the Linux systems: the pool survives the
 loss of one disk, and the machine starts from the other. Needs two
-disks; on a machine with other disks beside the pair, name the pair
-(`--disks /dev/nvme0n1,/dev/nvme1n1`) or make a layout on `nvme.*`.
+disks; on a machine with other disks beside the pair, name the pair with
+`--disks`, best by [paths that stay](#names-of-disks), or make a layout on
+`nvme.*`.
 
 ```yaml
 parts:
@@ -466,7 +523,7 @@ disks: lvm-raid1
 ```console
 $ ump server reinstall web-01 --layout lvm-raid1             # for one installation
 $ ump server reinstall web-01 --layout lvm-raid1 --dry-run   # the plan on that machine, nothing erased
-$ ump server reinstall web-01 --disks /dev/nvme0n1,/dev/nvme1n1   # leave the other disks alone
+$ ump server reinstall web-01 --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001,/dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0002   # leave the other disks alone
 ```
 
 An inline layout in a profile has the same fields:
@@ -544,7 +601,8 @@ zfs-nvme-mirror:
     - {type: zfs, target: ["nvme.*"], size: rest, name: zroot, raid: 1, mountpoint: /}
 ```
 
-Targets are regular expressions on the whole device path, so `sd[b-z]`
+Targets are regular expressions on the whole device path, as `--disks` has
+it, or else the [rescue system](#names-of-disks), so `sd[b-z]`
 matches `/dev/sdb` to `/dev/sdz` and `first` is the first disk however
 it is named. An expression has no end of its own: `sda` also matches
 `/dev/sdaa`, on a machine with that many disks. A target that is a whole

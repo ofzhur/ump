@@ -1037,7 +1037,12 @@ shows first.
 ### Installing with a decision
 
 Without more, the installation erases the disks that `Spec.Disks` names,
-or every disk, whatever is on them. With a [decision about the
+or every disk, whatever is on them. The names are those of UMP's rescue
+system. A name of the kernel's, such as `/dev/sda`, can be another disk there
+than in the system that ran before, and without a decision the library does
+not compare them, as `ump server reinstall` does: put a path under
+`/dev/disk/by-id` into `Spec.Disks` ([`Disk.Path`](#the-same-disk-the-same-thing)),
+or give a decision. With a [decision about the
 disks](#a-decision-about-the-disks) it erases the disks of the decision
 alone, and only while nothing would be lost but what the decision lists:
 
@@ -1852,7 +1857,10 @@ s, err := disks.Parse(marker, output)
   largest folders on the root, two levels deep, without what lies on
   other file systems, subvolumes and data sets. `Limit` is the time that
   the script has: a minute unless given, three in the rescue system
-  (`Options.Time`).
+  (`Options.Time`). `DisksOnly` asks only which disks there are, with their
+  names and identities. That takes a second, and no disk is read. The
+  survey has `From` `FromDisks` then, its word is `NotLooked`, and no
+  decision comes from it.
 - **`Parse`** accepts only the output of a whole look with this marker.
   It cleans every name: valid UTF-8, no control or formatting
   characters, at most 128 characters, 64 for models and serial
@@ -1940,6 +1948,15 @@ use `SameDisk` to find a disk again.
   returns false when none fits, and when more than one does: write
   nothing then. A disk with a new partition table is not the same disk
   by this rule.
+- **A name from an earlier look** can be checked: `s.Named("/dev/sda")` is
+  the disk with that name in one look, and `d.Same(e)` says whether two
+  disks of two looks are one, by size, serial number and WWID, and not by the
+  partition table. `known` is false where neither has such a number, or
+  another disk has the same one (`SeenAs`), and nothing else differs. `d.Path()` is the path that names the disk in every
+  system, one of `Disk.Links` (under `/dev/disk/by-id`, else
+  `/dev/disk/by-path`); it is empty where udev made none. `Links` are not in
+  the JSON. Nor is `Survey.InMemory`, which says that a rescue system answered:
+  the names in it are not those in the installed system.
 - **One disk under several names** is told by its WWID, or by its serial
   number and size: `SeenAs` has the other names, and `Unusable` says why
   ump does not install on it (`multipath`, `firmware RAID`).
@@ -2295,6 +2312,12 @@ and changes nothing. In `pkg/disks`, `Survey.DecideFor` for Talos refuses more
 than one disk for the system. `Builtin()` and the storage's index have two
 profiles more, `talos-1.15` and `talos-1.14`, the first ones with something in
 `Needs`.
+
+In `pkg/disks`, [names of disks](#the-same-disk-the-same-thing):
+`Options.DisksOnly` with `FromDisks`, `Survey.Named`, `Survey.InMemory`,
+`Disk.Same`, `Disk.Path` and `Disk.Links`. `ump server reinstall` compares the kernel's names in
+`--disks` with them. An installation of the library with such names in
+`Spec.Disks` does what it did.
 
 New in v0.13.1. Nothing that was there changed its name, and there are no
 new names.

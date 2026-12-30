@@ -107,7 +107,10 @@ type Installation struct {
 	// (disks.Needs.NoKeep).
 	//
 	// Nil: RunInstaller erases the disks that Spec names, or every disk,
-	// whatever is on them.
+	// whatever is on them. The names are those of UMP's rescue system, where
+	// /dev/sda can be another disk than in the system that ran before, and
+	// nothing compares them: Spec takes a path under /dev/disk/by-id
+	// (disks.Disk.Path) for a disk that was chosen earlier.
 	Disks *disks.Decision
 	// MachineConfig is the machine configuration of Talos, as the person
 	// gave it (`talosctl gen config` makes one), and required for Talos

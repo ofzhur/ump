@@ -33,9 +33,10 @@ const disksEnd = 3 * time.Second
 // the question whether it may. It is empty where nobody is asked, where
 // nothing is erased (--dry-run, --keep-data), and where no look at the
 // running system came to an end in time: the question is then the one it
-// is without. A dry run of Talos looks all the same: it leaves the server in
-// the rescue system, and no later run can see that a disk is missing there
-// (talosInstall.missing).
+// is without. What was seen stays in the plan, for the rescue system
+// (checkNames, chooseDisk). A dry run of Talos looks all the same: it leaves
+// the server in the rescue system, and no later run can see that a disk is
+// missing there (talosInstall.missing).
 func (a *app) diskWords(cmd *cobra.Command, p *installPlan, o installOptions) (string, error) {
 	addr := primaryAddress(p.m)
 	if o.yes || o.dryRun && p.talos == nil || p.keep != nil || addr == "" || a.isTTY == nil || !a.isTTY() {
@@ -51,6 +52,10 @@ func (a *app) diskWords(cmd *cobra.Command, p *installPlan, o installOptions) (s
 	}
 	// UMP's rescue system is no running system, and the script knows Linux
 	if !ok || probe.rescue() || probe.freebsd() {
+		if p.shut = !ok; ok && probe.rescue() && len(p.kernelNames()) > 0 {
+			// (what cannot be read here is asked for again in checkNames)
+			_ = a.readNames(whole, p, user, addr, l.identities(), false)
+		}
 		return "", nil
 	}
 	end, _ := ctx.Deadline()
@@ -67,8 +72,9 @@ func (a *app) diskWords(cmd *cobra.Command, p *installPlan, o installOptions) (s
 	if s.Word() == disks.NotLooked {
 		return "", nil
 	}
-	if p.talos != nil {
-		p.talos.seen = s
+	// (over 64 disks there is no list of them, and nothing to compare)
+	if p.talos != nil || len(s.Disks) > 0 {
+		a.saw(whole, l, s, user, addr)
 	}
 	if o.dryRun {
 		return "", nil

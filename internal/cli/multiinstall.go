@@ -383,10 +383,17 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 	case len(keeps) > 0:
 		question = fmt.Sprintf("Install on these %s? Every disk of each is erased, but for %s%s (keep-data): there the running system is shut down (not always cleanly: services that write to the volumes that are kept are best stopped first), the installer plans in the rescue system, and nothing is written to a disk until you confirm the plans; the other installations start after that.", plural(len(plans), "server"), but, strings.Join(keeps, ", "))
 	}
+	var byKernel []string
 	for _, p := range plans {
 		if p.talos != nil {
 			question += p.talos.stockWords(p, p.ref)
 		}
+		if len(p.kernelNames()) > 0 && !unattended {
+			byKernel = append(byKernel, p.ref)
+		}
+	}
+	if len(byKernel) > 0 {
+		question += fmt.Sprintf(" The names of disks such as /dev/sda (%s) are compared with the running system, where ump gets in there; elsewhere they are those of the rescue system.", strings.Join(byKernel, ", "))
 	}
 	question += voids
 	switch len(noRescue) {

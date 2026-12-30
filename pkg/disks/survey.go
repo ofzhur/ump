@@ -12,6 +12,9 @@ const Format = 1
 const (
 	FromRunning = "running"
 	FromRescue  = "rescue"
+	// FromDisks: only the disks were asked for (Options.DisksOnly), in one of
+	// the two.
+	FromDisks = "disks"
 )
 
 // The most disks and things that a Survey lists one by one. Over that it
@@ -25,11 +28,16 @@ const (
 type Survey struct {
 	// Format is 1.
 	Format int `json:"format"`
-	// From is the system that the look ran in: running, rescue.
+	// From is the system that the look ran in: running, rescue; or disks,
+	// where it asked for nothing but these.
 	From string `json:"from"`
 	// Root says that the look read the disks as root. Without it only what
 	// every user can see is here, and Word is not-looked.
 	Root bool `json:"root"`
+	// InMemory says that the / of the system that answered is in memory: it is
+	// a rescue system, and not the one on the disks, whose kernel may name them
+	// otherwise. It is not in the JSON.
+	InMemory bool `json:"-"`
 	// Boot identifies the boot: the names of devices are good for this
 	// one only.
 	Boot string `json:"boot"`
@@ -173,6 +181,16 @@ type Disk struct {
 	Samples string `json:"samples,omitempty"`
 	// Table is the GUID of its partition table (GPT).
 	Table string `json:"table,omitempty"`
+	// Links are its paths below /dev/disk/by-id and /dev/disk/by-path, as
+	// udev has them in this look, without those that another disk of the
+	// survey has too. They are not in the JSON of a survey, and none is there
+	// where the system has no udev or more than 64 disks.
+	Links []string `json:"-"`
+	// sole is, for a disk with SeenAs, the serial number that the kernel has of
+	// it, where no other disk of the survey has the same: some makers give every
+	// NVMe drive of a series one EUI-64 or NGUID, and newer kernels leave that
+	// out (Same).
+	sole string
 }
 
 // The kinds of things.

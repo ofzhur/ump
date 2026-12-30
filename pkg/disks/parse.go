@@ -97,6 +97,7 @@ type raw struct {
 	boot     string
 	uptime   int64
 	now      int64
+	memory   bool
 	machine  fields
 	tools    map[string]bool
 	many     []manyThings
@@ -307,6 +308,7 @@ var sections = map[string]map[string]record{
 		"boot":    one(func(r *raw, v string) { r.boot = v }),
 		"uptime":  one(func(r *raw, v string) { r.uptime = max(0, number(v)) }),
 		"now":     one(func(r *raw, v string) { r.now = number(v) }),
+		"memory":  one(func(r *raw, v string) { r.memory = v == "1" }),
 		"machine": {0, anyNumber, func(r *raw, f []string) { r.machine = keyed(f) }},
 		"tools": {0, anyNumber, func(r *raw, f []string) {
 			for _, t := range f {

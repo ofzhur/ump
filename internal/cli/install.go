@@ -26,6 +26,7 @@ import (
 	"github.com/ofzhur/ump/internal/sshkey"
 	"github.com/ofzhur/ump/internal/state"
 	"github.com/ofzhur/ump/internal/talos"
+	"github.com/ofzhur/ump/pkg/disks"
 )
 
 type installOptions struct {
@@ -103,7 +104,7 @@ func addServerFlags(sub *cobra.Command, o *installOptions) {
 	sub.Flags().StringArrayVar(&o.privateIPs, "private-ip", nil, "the server's address in a private network, NETWORK=ADDRESS, or ADDRESS alone in its only one (repeatable, or comma-separated; default: the one it has there, else the lowest free one)")
 	sub.Flags().StringVar(&o.storage, "storage", "", "base URL of the storage with the installer and the images (default: storage in the configuration)")
 	sub.Flags().StringVar(&o.timezone, "timezone", "", "time zone of the new system (default: the profile's)")
-	sub.Flags().StringVar(&o.disks, "disks", "", "the disks to use, comma-separated (default: every disk); Talos takes one, by its path under /dev/disk/by-id (default: the only one)")
+	sub.Flags().StringVar(&o.disks, "disks", "", "the disks to use, comma-separated (default: every disk), best by their paths under /dev/disk/by-id; a name such as /dev/sda can be another disk after a restart: ump compares it with the running system, and stops before it erases another one; Talos takes one disk, by such a path (default: the only one)")
 	sub.Flags().StringArrayVar(&o.keyFiles, "ssh-key", nil, "another key for the administrator of the new system and the rescue system on the way: a named key, local, agent, a file or a key line (repeatable)")
 	sub.Flags().StringArrayVar(&o.users, "user", nil, "a user of the new system, with sudo, instead of the profile's: NAME:KEY[,KEY...] with key references (ump, local, agent, a named key, a file, a key line), or NAME from users.yaml; the first, root aside, is the administrator and gets UMP's key (repeatable)")
 	sub.Flags().StringArrayVar(&o.userdata, "userdata", nil, "the userdata instead of the profile's, by name from userdata.yaml, in order (repeatable, or comma-separated)")
@@ -198,6 +199,11 @@ HOSTNAME after the reboot). Asks for confirmation on a terminal;
 without one, --yes is required. Where the running system lets UMP in,
 the question begins with what is on the disks, as ump server disks says
 it: ump looks for 20 seconds at most and writes nothing.
+
+--disks takes paths under /dev/disk/by-id best. The kernel gives a name
+such as /dev/sda anew at every start: ump reads which disk it is in the
+running system, where that lets ump in, and stops in the rescue system
+when it is another one, before anything is written (exit status 1).
 
 The installer checks before it writes: that the layout fits the disks,
 that nothing a layout erases lies on a disk --disks leaves alone too (a
@@ -500,6 +506,16 @@ type installPlan struct {
 	// talos is what an installation of Talos has besides (nil: another
 	// system)
 	talos *talosInstall
+	// seen is the look at the disks in the running system, before the
+	// question (diskWords) or before the server leaves it (seeNames); nil
+	// where there was none
+	seen *disks.Survey
+	// names is what the kernel's names in --disks are in the system that the
+	// server leaves, by that look or by the note of earlier runs (namesNote);
+	// empty: not known
+	names []namesSeen
+	// shut says that the running system let nobody in when the question was made
+	shut bool
 }
 
 // newInstallPlan starts the plan of an installation on m: the server
@@ -957,6 +973,9 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	if err != nil {
 		return err
 	}
+	if !o.dryRun {
+		question += p.namesWords()
+	}
 	if err := a.confirm(cmd, o.yes, words+question); err != nil {
 		return err
 	}
@@ -1171,6 +1190,9 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 			return result, nil, err
 		}
 	}
+	if err := a.checkNames(cmd, p, e); err != nil {
+		return result, nil, err
+	}
 
 	// the installer, from the storage, in the rescue system, with the
 	// specification on its stdin
@@ -1272,12 +1294,30 @@ func (e *installEntry) stagingRun(command string) string {
 // rescue system; stock allows the provider's stock installation as the
 // way in, which erases the machine.
 func (a *app) enterInstall(cmd *cobra.Command, p *installPlan, stock bool) (*installEntry, error) {
-	o := entryOptions{via: p.via, confirmed: true, quiet: true, stock: stock, unguarded: true, users: p.logins, keepData: p.keep != nil}
+	begun := false
+	o := entryOptions{via: p.via, confirmed: true, quiet: true, stock: stock, unguarded: true, users: p.logins, keepData: p.keep != nil,
+		leaving: func(user, addr string) {
+			a.seeNames(cmd, p, namesWait, user, addr)
+			begun = true
+		},
+		reached: func(user, addr string) {
+			if p.names != nil {
+				a.noteNames(cmd.Context(), p, user, addr)
+			}
+		}}
 	if t := p.talos; t != nil {
 		o.via, o.proved, o.stock, o.oneDisk = t.via(p), true, stock && t.eraseAll, !t.eraseAll
 	}
+	if o.via == "provider" {
+		a.askNames(cmd, p)
+	}
 	entry, err := a.bringToImage(cmd, p.m, p.prov, p.keys, p.keyPath, p.keyPaths, p.rescueURL, o)
 	if err != nil {
+		// (a rescue system that comes up all the same has the names of its own;
+		// an interrupt may come in the middle of the jump)
+		if left := new(leftSystem); p.names != nil && (errors.As(err, &left) || begun && cmd.Context().Err() != nil) {
+			a.unnoted(p, "This run ended before it could note in the UMP rescue system")
+		}
 		return nil, err
 	}
 	return a.entered(p, entry), nil

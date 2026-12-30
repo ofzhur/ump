@@ -6,7 +6,7 @@
 # What is on this machine's disks, without writing to them. ump sends it
 # to "sh -s" over SSH with a first line in front (pkg/disks, Script):
 #
-#   m=MARKER; mode=running|rescue; folders=0|1; limit=SECONDS
+#   m=MARKER; mode=running|rescue|disks; folders=0|1; limit=SECONDS
 #
 # running   the system that runs: it is asked and read, nothing is started,
 #           activated or mounted.
@@ -16,6 +16,9 @@
 #           is taken back at the end. What would write to the disks all the
 #           same stays closed. Refused where / is on a disk, and while ump
 #           installs a system there.
+# disks     which disks there are, in any system, and nothing of what is on
+#           them: no disk is read, so that one that does not answer holds
+#           nothing up.
 #
 # The answer is lines "MARKER SECTION" with the section's records after
 # each: a type and its fields, separated by tabs, where every byte below
@@ -481,15 +484,18 @@ about() {
 # devices: every block device as the kernel has it
 devices() {
 	sec devices
-	names='' things=0
+	names='' things=0 whole=0
 	for d in /sys/class/block/*; do
 		n=${d##*/}
 		case $n in loop*|ram*|zram*|sr*|fd[0-9]*|nbd*|nvme*c*n*) continue ;; esac
 		rd "$d/size" && [ "$R" -gt 0 ] || continue
 		names="$names $n"
-		case $n in dm-*|md*) things=$((things + 1)) ;; *) [ ! -e "$d/partition" ] || things=$((things + 1)) ;; esac
+		case $n in dm-*|md*) things=$((things + 1)) ;; *) if [ -e "$d/partition" ]; then things=$((things + 1)); else whole=$((whole + 1)); fi ;; esac
 	done
-	[ $things -le $most ] || printf 'many\t%s\n' $things
+	[ $things -le $most ] || [ "$mode" = disks ] || printf 'many\t%s\n' $things
+	# the links of more disks than pkg/disks lists would fill the answer
+	linked=0
+	[ $whole -gt 64 ] || linked=1
 	for n in $names; do
 		d=/sys/class/block/$n
 		p=$(cd -P "$d" && pwd -P)
@@ -541,12 +547,14 @@ devices() {
 		{ rd "$d/wwid" || rd "$d/device/wwid"; } && add wwid "$R"
 		[ ! -r "$d/device/vpd_pg80" ] || F="$F${tab}vpd=$(octal 4 <"$d/device/vpd_pg80")"
 		rd "$d/dev" && [ -r "/run/udev/data/b$R" ] &&
-			F=$F$(awk "$awk_esc"'
+			F=$F$(awk -v linked=$linked "$awk_esc"'
+				linked && /^S:disk\/by-(id|path)\// && !/\/lvm-pv-uuid-/ && length(all) < 3000 { all = all (all == "" ? "" : " ") substr($0, 8) }
 				match($0, /^E:ID_(SCSI_SERIAL|SERIAL_SHORT|WWN_WITH_EXTENSION)=/) {
 					k = substr($0, 6, RLENGTH - 6)
 					if (!(k in got)) printf "\t%s=%s", (k == "SCSI_SERIAL" ? "udevscsi" : (k == "SERIAL_SHORT" ? "udev" : "udevwwn")), esc(substr($0, RLENGTH + 1))
 					got[k]
-				}' "/run/udev/data/b$R")
+				}
+				END { if (all != "") printf "\tlinks=%s", esc(all) }' "/run/udev/data/b$R")
 		printf 'dev\t%s%s\n' "$n" "$F"
 	done
 }
@@ -1141,10 +1149,13 @@ main() {
 	has ionice && idle="$idle ionice -c 3"
 	# the devices over which nothing but the disks is named
 	most=1200
+	[ "$mode" != disks ] || most=-1
 	had='' conf='' md_new='' md_was='' lv_new='' ro_new='' mounted='' ro_list='' w='' list='' table='' places='' mine='' others=''
 	lvm_opts='--readonly --noheadings --nosuffix --units b --separator |'
 	about
-	if [ "$mode" = rescue ]; then
+	if [ "$mode" != rescue ]; then
+		! in_memory || echo "memory${tab}1"
+	else
 		refused=
 		if ! in_memory; then refused=not-in-memory; elif installs; then refused=installer-running; fi
 		if [ -n "$refused" ]; then

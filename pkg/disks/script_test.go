@@ -1430,6 +1430,7 @@ func TestFirstLine(t *testing.T) {
 		"mode=running; folders=1; limit=5":   {Folders: true, Limit: 5 * time.Second},
 		"mode=running; folders=0; limit=1":   {Limit: time.Millisecond},
 		"mode=rescue; folders=1; limit=3600": {Rescue: true, Folders: true, Limit: time.Hour},
+		"mode=disks; folders=0; limit=60":    {Rescue: true, Folders: true, DisksOnly: true},
 	} {
 		m := NewMarker()
 		if line, _, _ := strings.Cut(Script(m, o), "\n"); line != "m="+m+"; "+want {

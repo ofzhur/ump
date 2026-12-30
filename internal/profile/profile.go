@@ -907,7 +907,10 @@ type KeyResolver func(ref string) ([]string, error)
 func IsKeyLine(s string) bool { return keyLine.MatchString(strings.TrimSpace(s)) }
 
 // Spec is what the installer takes: the profile with the layout inlined,
-// the keys resolved and the machine's own values filled in.
+// the keys resolved and the machine's own values filled in. Disks names the
+// disks to use (empty: every disk), best by their paths under /dev/disk/by-id:
+// the installer takes a name such as /dev/sda for what it is in the rescue
+// system, and the kernel gives those anew at every start.
 type Spec struct {
 	OS       string      `json:"os"`
 	Hostname string      `json:"hostname"`

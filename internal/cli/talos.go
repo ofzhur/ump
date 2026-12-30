@@ -45,9 +45,6 @@ type talosInstall struct {
 	plan *inst.TalosPlan
 	// eraseAll is --erase-all: the other disks are erased as well
 	eraseAll bool
-	// seen is the look at the disks in the running system before the question
-	// (diskWords); nil where there was none
-	seen *disks.Survey
 }
 
 // theKeys are what an error calls the machine configuration that did not go
@@ -410,21 +407,21 @@ func diskLine(s *disks.Survey, d *disks.Disk) string {
 	return fmt.Sprintf("%-13s %-9s %-6s %s, serial number %s: %s", "/dev/"+d.Name, size(d.Size), diskKind(d.Kind), nonEmpty(oneLine(d.Model), "unknown model"), serial(d), holds)
 }
 
-// missing says which of the disks that the running system had are not in s, a
-// look in the rescue system; empty where none is, or nobody looked before.
+// missing says which of the disks that the running system had (seen) are not in
+// s, a look in the rescue system; empty where none is, or nobody looked before.
 // They are counted, as a disk without a serial number is not known again.
-func (t *talosInstall) missing(s *disks.Survey) string {
-	if t.seen == nil {
+func (t *talosInstall) missing(seen, s *disks.Survey) string {
+	if seen == nil {
 		return ""
 	}
-	had, has := talosDisks(t.seen), talosDisks(s)
+	had, has := talosDisks(seen), talosDisks(s)
 	if len(has) >= len(had) {
 		return ""
 	}
 	text := fmt.Sprintf("The running system had %s, and the rescue system shows %d", plural(len(had), "disk"), len(has))
 	for _, d := range had {
-		if _, there := t.seen.SameDisk(*d, s); !there {
-			text += "; not there: " + strings.Join(strings.Fields(diskLine(t.seen, d)), " ")
+		if _, there := seen.SameDisk(*d, s); !there {
+			text += "; not there: " + strings.Join(strings.Fields(diskLine(seen, d)), " ")
 		}
 	}
 	return text
@@ -454,15 +451,15 @@ func (a *app) chooseDisk(cmd *cobra.Command, p *installPlan, e *installEntry, as
 			return ctx.Err()
 		case errors.Is(err, disks.ErrInstallerRunning):
 			return err
-		case err != nil && p.talos.seen != nil && len(talosDisks(p.talos.seen)) > 1:
+		case err != nil && p.seen != nil && len(talosDisks(p.seen)) > 1:
 			return fmt.Errorf("%w. %s has several disks, and which one Talos goes on cannot be asked: --disks names it. %s", err, p.m.Name, a.unwritten(ctx, p, e))
 		case err != nil:
 			fmt.Fprintf(a.stderr, "What is on the disks of %s is not known: %v.\n", p.m.Name, err)
 			return nil
 		}
-		missing = p.talos.missing(s)
+		missing = p.talos.missing(p.seen, s)
 		rest := disksRest - time.Duration(s.Uptime)*time.Second
-		if again || rest <= 0 || missing == "" && (p.talos.seen != nil || len(talosDisks(s)) > 1) {
+		if again || rest <= 0 || missing == "" && (p.seen != nil || len(talosDisks(s)) > 1) {
 			break
 		}
 		fmt.Fprintf(a.stderr, "The rescue system of %s has just started, and may find more disks: ump looks again in %s.\n", p.m.Name, fmtWait(rest))

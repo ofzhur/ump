@@ -754,9 +754,34 @@ is erased too. Erase all of it?` With `--unattended` it names those that
 were among the disks of the machine's last network boot. Choose the disks
 with `--disks`, or detach the volume first.
 
-There is no look with `--yes`, `--dry-run` and `--keep-data`, with
+There is no such look with `--yes`, `--dry-run` and `--keep-data`, with
 [`multiinstall`](#install-several-ump-server-multiinstall), on FreeBSD, or
 in UMP's rescue system.
+
+`--disks` takes paths under `/dev/disk/by-id`, which stay, and the
+kernel's names, such as `/dev/sda`. The kernel gives those anew at every
+start, and in the rescue system `/dev/sda` can be another disk. ump reads
+which disk it is in the running system, also with `--yes` and
+`--dry-run`, and compares it in the rescue system before the installer
+starts:
+
+```
+/dev/sda is 42.95 GB virtual QEMU HARDDISK, serial number 100000001, as in the running system.
+```
+
+When it is another disk, ump stops with exit status 1, and nothing is written:
+
+```
+ump: /dev/sda is 10.74 GB volume Volume, serial number 103000001 in the rescue system, and in the running system it was another disk: 42.95 GB virtual QEMU HARDDISK, serial number 100000001. That one is /dev/sdb now, and /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_100000001 in every system: name it so. The kernel gives such names anew at every start. Nothing was written to the disks of web-01, which stays in the UMP rescue system (ump ssh web-01 --staging); ump server reboot web-01 --hard starts the old system again
+```
+
+The same command again is refused as well, as long as the server stays in that
+rescue system.
+
+Where ump cannot read the installed system, for example because it does not let
+ump in, the names are those of the rescue system. The question says so, and
+so does the line before the installation: [names of
+disks](disk-layouts.md#names-of-disks).
 
 Every disk of the server is erased. The default profile's layout,
 `lvm-linear`, puts the boot partitions on the first disk and makes every
@@ -1207,7 +1232,9 @@ the playbooks pass, and `--hosts` matches a host of the inventory with
 every new host in it; and no server is locked. Then one table and one question; without a terminal,
 `--yes` is required. The question does not say what is on the disks, as
 that of `reinstall` does: look at each server with [`ump server disks
-REF`](#what-is-on-the-disks-ump-server-disks) first.
+REF`](#what-is-on-the-disks-ump-server-disks) first. A name such as `/dev/sda`
+in `--disks`, or in the plan's `disks`, is [compared](disk-layouts.md#names-of-disks)
+for each server. One that is refused does not stop the others.
 
 [Talos](talos.md) goes on several servers with one file, where that names
 no host. Nobody is asked which disk of a server is erased: give `--disks`

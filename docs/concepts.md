@@ -172,7 +172,9 @@ Installing erases every disk of a server; Talos takes one, and `--disks`
 and `--keep-data` leave some or all of the data alone. ump makes that hard to do by
 accident: `--dry-run` shows the plan without touching a disk; the
 question of `ump server reinstall` says what is on the disks, where the
-running system lets ump look; a reinstall, a reboot, a stop and a rescue
+running system lets ump look; a name such as `/dev/sda` in `--disks` has to be
+the same disk in the rescue system as before
+([names of disks](disk-layouts.md#names-of-disks)); a reinstall, a reboot, a stop and a rescue
 ask for confirmation on a terminal and require `--yes` without one; ump
 never prompts when stdin is not a terminal but fails with exit code 3 and
 says what was needed;
