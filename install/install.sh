@@ -129,9 +129,11 @@ writing_begins() {
 # written the last line says so, whatever the end was
 at_end=""
 the_end() {
-	trap - EXIT
 	trap '' HUP INT TERM PIPE
+	trap - EXIT
 	set +e
+	# (a signal that comes while "IFS= read" waits leaves IFS so)
+	IFS=$' \t\n'
 	[ -z "$at_end" ] || "$at_end"
 	[ "$1" != 0 ] || exit 0
 	[ "$wrote" = 0 ] || exit 1
@@ -143,13 +145,22 @@ die() {
 	[ "$wrote" = 0 ] || exit 1
 	exit 2
 }
+# stopped SIGNAL: what a signal does. It calls the_end itself: bash runs
+# the EXIT trap once, and where a signal comes in its first moment (a
+# connection that is lost sends more than one) an exit would end the run
+# there, with nothing undone
+stopped() {
+	trap '' HUP INT TERM PIPE
+	dying=1; echo "install.sh: stopped by a signal ($1)" >&2
+	the_end 1
+}
 trap 'the_end "$?"' EXIT
 # (where no trap is set for a signal, bash ends by the signal itself after
 # the_end, and the caller does not see the status)
-trap 'die "stopped by a signal (SIGHUP)"' HUP
-trap 'die "stopped by a signal (SIGINT)"' INT
-trap 'die "stopped by a signal (SIGTERM)"' TERM
-trap 'exit 1' PIPE
+trap 'stopped SIGHUP' HUP
+trap 'stopped SIGINT' INT
+trap 'stopped SIGTERM' TERM
+trap 'the_end 1' PIPE
 
 spec_file=""
 storage="${UMP_STORAGE:-}"
@@ -362,6 +373,10 @@ tl_zero() {
 
 # tl_lim SECONDS COMMAND...: a command that ends: nobody follows the clock
 tl_lim() { timeout -k 5 "$@"; }
+# tl_quiet SECONDS COMMAND...: the same without its words. (Thrown away
+# here: where a call of tl_lim did that, what a signal's trap says while
+# the command runs would be lost too)
+tl_quiet() { timeout -k 5 "$@" >/dev/null 2>&1; }
 
 # tl_fact_cpu: the flags of the processor
 tl_fact_cpu() { awk -F ':' '/^flags/ {print $2; exit}' /proc/cpuinfo; }
@@ -394,26 +409,32 @@ tl_fact_blocks() { lsblk -nr -o PATH,TYPE 2>/dev/null | sort -u; }
 # is asked for a table of its own; without it partx shows its entry in the
 # disk's)
 tl_fact_names() { { tl_lim 20 partx "${@:2}" -g -s -o NAME - "$1" 2>/dev/null || true; } | sed 's/^ *//; s/ *$//; /^$/d'; }
-# tl_fact_old_names DEVICE: the same for a GPT that Linux does not use any
-# more, and Talos does: it wants no MBR in front of one, and where sector 1
-# holds something else it takes the second one, at the end of the device. A
-# disk that got an MBR, or went to LVM as a whole, may still have that of
-# its old system. partx goes by the MBR: it is shown the two ends of the
-# device behind one that says GPT
-tl_fact_old_names() {
-	local f="$TL/ends" size sector last
-	size="$(disk_bytes "$1" 2>/dev/null)" && sector="$(tl_fact_sector "$1" 2>/dev/null)" || return 0
-	[ "$size" -ge 2097152 ] || return 0
-	# (all zero is no table for Talos, whatever the end holds)
-	[ "$({ tl_lim 20 dd if="$1" bs="$sector" count=1 skip=1 status=none 2>/dev/null || true; } | tr -d '\000' | wc -c)" -gt 0 ] || return 0
-	last=$((size - 1048576))
-	if tl_lim 20 dd if="$1" of="$f" bs=1M count=1 status=none 2>/dev/null && truncate -s "$size" "$f" \
-		&& tl_lim 20 dd if="$1" of="$f" bs=1M count=1 skip="$last" seek="$last" iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc status=none 2>/dev/null; then
-		{ head -c 446 /dev/zero; printf '\000\000\002\000\356\377\377\377\001\000\000\000\377\377\377\377'; head -c 48 /dev/zero; printf '\125\252'; } \
-			| dd of="$f" conv=notrunc status=none
-		tl_fact_names "$f" -S "$sector"
-	fi
+# tl_fact_ends DEVICE: its first and its last MiB, in $TL/ends, a file of its
+# size in memory; 1 when they cannot be read. (No file for a device of less
+# than 2 MiB: nothing of Talos fits there)
+tl_fact_ends() {
+	local f="$TL/ends" size last
 	rm -f "$f"
+	size="$(disk_bytes "$1" 2>/dev/null)" || return 1
+	[ "$size" -ge 2097152 ] || return 0
+	last=$((size - 1048576))
+	tl_quiet 20 dd if="$1" of="$f" bs=1M count=1 status=none && truncate -s "$size" "$f" \
+		&& tl_quiet 20 dd if="$1" of="$f" bs=1M count=1 skip="$last" seek="$last" iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc status=none
+}
+# tl_fact_old_names SECTOR: the names in $TL/ends of a GPT that Linux does
+# not use any more, and Talos does: it wants no MBR in front of one, and
+# where sector 1 holds something else it takes the second one, at the end
+# of the device. A disk that got an MBR, or went to LVM as a whole, may
+# still have that of its old system. partx goes by the MBR: it gets one
+# that says GPT
+tl_fact_old_names() {
+	local f="$TL/ends"
+	[ -e "$f" ] || return 0
+	# (all zero is no table for Talos, whatever the end holds)
+	[ "$(dd if="$f" bs="$1" count=1 skip=1 status=none | tr -d '\000' | wc -c)" -gt 0 ] || return 0
+	{ head -c 446 /dev/zero; printf '\000\000\002\000\356\377\377\377\001\000\000\000\377\377\377\377'; head -c 48 /dev/zero; printf '\125\252'; } \
+		| dd of="$f" conv=notrunc status=none
+	tl_fact_names "$f" -S "$1"
 }
 # tl_fact_types DISK: the types of its partitions, one per line
 tl_fact_types() { lsblk -nr -o PARTTYPE "$1" 2>/dev/null || true; }
@@ -443,11 +464,15 @@ tl_md_state() {
 }
 # tl_fact_log DEVICE...: an array of these members writes to them when it
 # is started, for reading too: one with a journal or a log of its parity
-# (of the bits 0x200, 0x400 and 0x800), also a firmware RAID's
+# (of the bits 0x200, 0x400 and 0x800), or one whose shape was being
+# changed (what mdadm kept of the place that it was at goes back); also a
+# firmware RAID's. (One that does not answer may be any of these)
 tl_fact_log() {
-	local d
+	local d said rc
 	for d in "$@"; do
-		! { tl_lim 20 mdadm --examine "$d" 2>/dev/null || true; } | grep -E '^ *(Feature Map : 0x[0-9a-f]*[2-9a-f][0-9a-f]{2}$|RWH Policy : .*PPL)' >/dev/null || return 0
+		rc=0; said="$(tl_lim 20 mdadm --examine "$d" 2>/dev/null)" || rc=$?
+		[ "$rc" != 124 ] && [ "$rc" != 137 ] || return 0
+		! grep -qE '^ *(Feature Map : 0x[0-9a-f]*[2-9a-f][0-9a-f]{2}$|RWH Policy : .*PPL|Reshape pos.n :|Migrate State : general migration)' <<< "$said" || return 0
 	done
 	return 1
 }
@@ -457,9 +482,11 @@ tl_fact_started() { cat /sys/class/block/dm-*/dm/uuid 2>/dev/null || true; }
 # tl_fact_volumes DEVICES: the logical volumes on these physical ones, one
 # per line, with | between: the kernel's name for it, what it is, its
 # group and name. plain and thin can be started without a write to the
-# disk, other cannot (RAID, a mirror, a cache, one with snapshots); a pool
-# holds other volumes and no table. A thin volume starts what its pool
-# lies on: hidden volumes (in brackets), which can be of any kind too
+# disk, other cannot (RAID, a mirror, a cache, one with snapshots, one that
+# pvmove was moving: LVM writes its third attribute large, and goes on with
+# the move); a pool holds other volumes and no table. A thin volume starts
+# what its pool lies on: hidden volumes (in brackets), which can be of any
+# kind too
 tl_fact_volumes() {
 	tl_lim 60 lvs -a --devices "$1" --readonly --noheadings --separator '|' -o vg_uuid,lv_uuid,lv_attr,segtype,vg_name,lv_name,pool_lv,data_lv,metadata_lv 2>/dev/null | awk -F '|' '
 		{
@@ -469,10 +496,10 @@ tl_fact_volumes() {
 				kind[id] = $3 ~ /^V/ ? "thin" : "plain"; flat[$1, $6] = 1
 				if (!hidden) order[++n] = id
 			}
-			name[id] = $5 "/" $6; group[id] = $1; pool[id] = $7
-			if ($4 !~ /^(linear|striped)$/) flat[$1, $6] = 0
+			name[id] = $5 "/" $6; group[id] = $1; pool[id] = $7; moved = $3 ~ /^..[A-Z]/
+			if ($4 !~ /^(linear|striped)$/ || moved) flat[$1, $6] = 0
 			if ($4 ~ /-pool$/) {kind[id] = "pool"; data[$1, $6] = $8; meta[$1, $6] = $9}
-			else if ($3 !~ /^[-V]/ || $4 !~ /^(linear|striped|thin)$/) kind[id] = "other"
+			else if ($3 !~ /^[-V]/ || $4 !~ /^(linear|striped|thin)$/ || moved) kind[id] = "other"
 		}
 		END {
 			for (i = 1; i <= n; i++) {
@@ -548,7 +575,7 @@ tl_machine() {
 # for the look, as install/survey.sh does it: without a write to a disk
 # that stays, hence not every kind
 tl_look() {
-	local dev type name on x names found old labels
+	local dev type name on x names found old labels sector
 	tl_start_arrays
 	# (a group on an array is there only now)
 	check_left
@@ -556,11 +583,20 @@ tl_look() {
 	labels="$(printf 'META\nSTATE\nEPHEMERAL\n'; jq -r '.talos.volume_labels // [] | .[]' <<< "$spec")"
 	while read -r dev type; do
 		case "$type" in loop|rom|"") continue ;; esac
-		case "$dev" in /dev/loop*|/dev/zram*|/dev/ram*) continue ;; esac
+		case "$dev" in /dev/loop*|/dev/zram*|/dev/ram*|/dev/fd[0-9]*) continue ;; esac
 		on="$(disks_under "$dev")"
 		! all_chosen $on || continue
 		found=""; old=""; names="$(tl_fact_names "$dev")"
-		[ -n "$names" ] || { old=1; names="$(tl_fact_old_names "$dev")"; }
+		if [ -z "$names" ]; then
+			# (no answer is not a no. The same question once more to a copy, and
+			# only what that does not show either is an old table: a disk that was
+			# late has one that is in use)
+			sector="$(tl_fact_sector "$dev" 2>/dev/null)" && tl_fact_ends "$dev" \
+				|| die "$(tl_volume_path "$dev") cannot be read, so nobody can say whether it holds a Talos: take that disk out of the server; nothing was changed"
+			names="$(tl_fact_names "$TL/ends" -S "$sector")"
+			[ -n "$names" ] || { old=1; names="$(tl_fact_old_names "$sector")"; }
+			rm -f "$TL/ends"
+		fi
 		[ -n "$names" ] || continue
 		while IFS= read -r name; do
 			# (where an old table has a user volume, a raw one or swap, there may
@@ -575,7 +611,7 @@ tl_look() {
 		done <<< "$names"
 		[ -n "$found" ] || continue
 		x="$(tl_volume_path "$dev")"
-		[ -z "$old" ] || die "$x still has an old partition table, which Linux does not use any more and Talos does ($found), so the new system may write to what lies there now. Remove that table alone (wipefs -a -t gpt $x), or take that disk out of the server; nothing was changed"
+		[ -z "$old" ] || die "$x still has an old partition table, which Linux does not use any more and Talos does ($found), so the new system may write to what lies there now. Remove that table alone ($(tl_old_table_away "$dev" "$x")), or take that disk out of the server; nothing was changed"
 		die "$x holds the disk of a Talos machine ($found). Talos finds its partitions by these names anywhere, so the new system would use that disk or its configuration. Erase it, or take that disk out of the server; nothing was changed"
 	done < <(tl_fact_blocks)
 	tl_put_back
@@ -584,6 +620,16 @@ tl_look() {
 		# (an EFI system partition, of a GPT or an MBR, or a BIOS boot one)
 		! grep -qixE 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b|21686148-6449-6e6f-744e-656564454649|0xef' <<< "$(tl_fact_types "$x")" || tl_boots[$x]=1
 	done
+}
+# tl_old_table_away DEVICE NAME: the commands, for a message, that take its
+# old table away and nothing else. wipefs gets no disk that a volume or an
+# array is started on, and a volume or an array itself only when it is
+# started
+tl_old_table_away() {
+	local first="vgchange -an; mdadm --stop --scan"
+	if [ "$1" != "$2" ]; then first="lvchange -ay ${2#/dev/}"
+	elif [[ "$1" == /dev/md* ]]; then first="mdadm --assemble --scan; vgchange -an"; fi
+	echo "$first; wipefs -a -t gpt $2"
 }
 # tl_volume_path DEVICE: a logical volume as LVM's own tools name it
 # (/dev/pve/vm-100-disk-0), every other device as it is
@@ -600,18 +646,19 @@ tl_volume_path() {
 # the second call takes those that miss a disk. One that is there and does
 # not run (udev found some of its disks) is started by the kernel's own
 # file. One that would write all the same stays closed: a reason to
-# refuse, unless its disks are erased
+# refuse, unless its disks are erased. So is one that does not start
 tl_start_arrays() {
-	local name state kind members uuid x _
+	local name state kind members uuid arrays _
 	local -a conf=()
+	arrays="$(disk_fact_arrays)"
 	while IFS='|' read -r uuid _ _ members; do
 		tl_fact_log $members || continue
 		# (one that runs already is looked at as it is)
-		! awk -v on=" $members " '$2 != "inactive" {for (i = 4; i <= NF; i++) if (index(on, " " $i " ")) found = 1} END {exit !found}' <<< "$(tl_fact_md)" || continue
-		all_chosen $(for x in $members; do disks_under "$x"; done) || tl_closed "the RAID array on $(and_list $(printf '%s\n' $members | sort))"
+		! tl_md_runs $members || continue
+		tl_md_erased $members || tl_closed "the RAID array on $(and_list $(printf '%s\n' $members | sort))"
 		echo "ARRAY <ignore> UUID=$uuid" >> "$TL/mdadm.conf"
 		conf=(--config "$TL/mdadm.conf")
-	done < <(disk_fact_arrays)
+	done <<< "$arrays"
 	while read -r name state kind members; do
 		[ "$state" = inactive ] || continue
 		case "$kind" in external:*) continue ;; esac
@@ -621,11 +668,21 @@ tl_start_arrays() {
 	done < <(tl_fact_md)
 	command -v mdadm >/dev/null || return 0
 	tl_md_had=" $(tl_fact_md | awk '{print $1}' | paste -sd' ' -) "
-	tl_lim 60 mdadm --assemble --scan "${conf[@]}" --readonly >/dev/null 2>&1 || true
-	tl_lim 60 mdadm --assemble --scan "${conf[@]}" --readonly --run >/dev/null 2>&1 || true
+	tl_quiet 60 mdadm --assemble --scan "${conf[@]}" --readonly || true
+	tl_quiet 60 mdadm --assemble --scan "${conf[@]}" --readonly --run || true
 	tl_new_arrays
 	tl_settled
+	# (a firmware RAID has its members in two lines: those of its volumes name
+	# none, and say nothing here)
+	while IFS='|' read -r _ _ _ members; do
+		[ -n "$members" ] || continue
+		tl_md_runs $members || tl_md_erased $members || tl_closed "the RAID array on $(and_list $(printf '%s\n' $members | sort))"
+	done <<< "$arrays"
 }
+# tl_md_runs MEMBER...: an array runs that has one of these
+tl_md_runs() { awk -v on=" $* " '$2 != "inactive" {for (i = 4; i <= NF; i++) if (index(on, " " $i " ")) found = 1} END {exit !found}' <<< "$(tl_fact_md)"; }
+# tl_md_erased MEMBER...: they lie on disks that are erased, all of them
+tl_md_erased() { all_chosen $(for x in "$@"; do disks_under "$x"; done); }
 # tl_settled: udev is done with what the look started: before that not
 # every device is there
 tl_settled() { udevadm settle || die "udev does not come to rest, so nobody can say whether another disk holds a Talos; nothing was changed"; }
@@ -665,9 +722,9 @@ tl_start_volumes() {
 	[ ${#tl_lv_new[@]} -gt 0 ] || return 0
 	# a thin pool takes no read-only table: its volumes are set read-only as
 	# soon as they are there
-	tl_lim $((60 + ${#tl_lv_new[@]})) lvchange --devices "$tl_pvs" -ay -K --config "activation { read_only_volume_list = [ ${ro:-\"\"} ] monitoring = 0 }" "${tl_lv_new[@]}" >/dev/null 2>&1 || true
+	tl_quiet $((60 + ${#tl_lv_new[@]})) lvchange --devices "$tl_pvs" -ay -K --config "activation { read_only_volume_list = [ ${ro:-\"\"} ] monitoring = 0 }" "${tl_lv_new[@]}" || true
 	tl_settled
-	for name in "${thin[@]}"; do tl_lim 10 blockdev --setro "/dev/$name" 2>/dev/null || true; done
+	for name in "${thin[@]}"; do tl_quiet 10 blockdev --setro "/dev/$name" || true; done
 	started="$(tl_fact_started)"
 	while IFS='|' read -r id kind name; do
 		[ -n "$id" ] && [ "$kind" != pool ] || continue
@@ -682,9 +739,9 @@ tl_closed() {
 # came while it was being started
 tl_put_back() {
 	local name
-	[ ${#tl_lv_new[@]} = 0 ] || tl_lim 60 lvchange --devices "$tl_pvs" -an "${tl_lv_new[@]}" >/dev/null 2>&1 || true
+	[ ${#tl_lv_new[@]} = 0 ] || tl_quiet 60 lvchange --devices "$tl_pvs" -an "${tl_lv_new[@]}" || true
 	tl_new_arrays
-	for name in $tl_md_new; do tl_lim 30 mdadm --stop "/dev/$name" >/dev/null 2>&1 || true; done
+	for name in $tl_md_new; do tl_quiet 30 mdadm --stop "/dev/$name" || true; done
 	for name in $tl_md_was; do tl_md_state "$name" inactive 2>/dev/null || true; done
 	[ -z "${tl_lv_new[*]}$tl_md_new$tl_md_was" ] || udevadm settle || warn "udev does not come to rest after the look at the disks"
 	tl_lv_new=(); tl_md_new=""; tl_md_was=""

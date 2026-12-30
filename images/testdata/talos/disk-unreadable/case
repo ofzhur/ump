@@ -1,0 +1,3 @@
+# a disk whose first MiB cannot be read: that is not a no
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata bad=first old=EFI,META,STATE,EPHEMERAL

@@ -747,9 +747,16 @@ esac`)
 	m.write("old/data/mysql/ibdata1", strings.Repeat("x", 3<<20))
 	m.program("lvs", `
 case "$*" in
-*vg_uuid,lv_uuid,lv_attr*) echo "  VG1|LV1|-wi-------|linear|data|plain"; echo "  VG1|LV2|rwi-------|raid1|data|mirror"; echo "  VG1|LV3|Vwi-------|thin|data|thin" ;;
+*vg_uuid,lv_uuid,lv_attr*) cat "`+m.path("volumes")+`" ;;
 *) echo "  VG1|LV1|100|linear|||plain||/dev/sdb(0)"; echo "  VG1|LV2|100|raid1|||mirror||mirror_rimage_0(0)" ;;
 esac`)
+	m.write("volumes", `  VG1|LV1|-wi-------|linear|data|plain||||
+  VG1|LV2|rwi-------|raid1|data|mirror||||
+  VG1|LV3|Vwi-------|thin|data|thin|pool|||
+  VG1|LV4|twi-------|thin-pool|data|pool||[pool_tdata]|[pool_tmeta]|
+  VG1|LV5|Twi-------|linear|data|[pool_tdata]||||
+  VG1|LV6|ewi-------|linear|data|[pool_tmeta]||||
+`)
 	m.program("pvs", `echo "  p1|VG1|a--|/dev/sdb"`)
 	m.program("vgs", `echo "  VG1|100|0|0|data"`)
 	m.program("lvchange", "exit 0")
@@ -817,7 +824,8 @@ func TestScriptRescueStopped(t *testing.T) {
 				case "df ":
 					m.program("df", m.held())
 				case "mdadm --assemble ":
-					m.program("mdadm", `case $1 in --assemble) `+m.held()+`; mkdir -p "`+m.path("sys/class/block/md7")+`" ;; esac`)
+					// (with an array that stays closed, whose name is in a file)
+					m.arrays(m.held()+`; mkdir -p "`+m.path("sys/class/block/md7")+`"`, member{"sdb", `echo "    Feature Map : 0x200"`})
 					back = back[3:]
 				case "lvchange -ay ":
 					m.program("lvchange", "case $1 in -ay) "+m.held()+" ;; esac")
@@ -844,7 +852,187 @@ func TestScriptRescueStopped(t *testing.T) {
 				if strings.Contains(called, "\nmount ") != (c.at == "df ") {
 					t.Errorf("it went on:\n%s", called)
 				}
+				if m.left() != 0 {
+					t.Error("a file is left")
+				}
 			})
+		}
+	})
+}
+
+// member is a disk of an array: what the shell does in place of "mdadm
+// --examine" on it.
+type member struct{ name, says string }
+
+// arrays gives the machine an mdadm that finds an array on each of these
+// disks, with the number of its place. assemble is what it does when it is
+// to start them; what its configuration file has is in the file given.
+func (m *machine) arrays(assemble string, members ...member) {
+	m.t.Helper()
+	scan, says := "", ""
+	for i, x := range members {
+		if i%2 == 0 {
+			scan += fmt.Sprintf("ARRAY /dev/md/n%d level=raid5 metadata=1.2 num-devices=3 UUID=%08[1]x:0:0:0 name=old:n%[1]d\n   devices=%[2]s\n", i, m.path("dev/"+x.name))
+		} else {
+			scan += fmt.Sprintf("ARRAY metadata=imsm UUID=%08x:0:0:0\n   spares=1   devices=%s,%s\nARRAY /dev/md/n%[1]d container=%08[1]x:0:0:0 member=0 UUID=ffffffff:0:0:0\n",
+				i, m.path("dev/none"), m.path("dev/"+x.name))
+		}
+		says += "*/" + x.name + ") " + x.says + " ;;\n"
+	}
+	m.write("scan", scan)
+	m.program("mdadm", `case "$1 $2" in
+"--examine --scan") cat "`+m.path("scan")+`" ;;
+"--examine --export") echo MD_LEVEL=raid5; echo MD_DEVICES=3; echo MD_UUID=aaaaaaaa:aaaaaaaa:aaaaaaaa:aaaaaaaa; echo MD_NAME=old:n0 ;;
+"--examine "*)
+	printf '%s:\n          Magic : a92b4efc\n    Feature Map : 0x1\n           Name : old:0x400\n' "$2"
+	case $2 in
+	`+says+`
+	esac ;;
+"--assemble "*)
+	[ "$3" != --config ] || cat "$4" >"`+m.path("given")+`"
+	`+assemble+` ;;
+esac`)
+}
+
+// left is how many files of its own the look has not removed.
+func (m *machine) left() int {
+	m.t.Helper()
+	files, err := os.ReadDir(m.path("tmp"))
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return len(files)
+}
+
+// TestScriptRescueArrays: an array that would write to its disks when it is
+// started, for reading too, is not started, and the look says so.
+func TestScriptRescueArrays(t *testing.T) {
+	members := []member{
+		{"journal", `echo "    Feature Map : 0x200"`},
+		{"ppl-firmware", `echo "     RWH Policy : PPL distributed"`},
+		{"ppl", `echo "    Feature Map : 0x401"`},
+		{"migration", `echo "  Migrate State : general migration"`},
+		{"ppls", `echo "    Feature Map : 0x1800"`},
+		{"killed", "exit 137"},
+		{"reshape", `echo "  Reshape pos'n : 51200 (50.00 MiB 52.43 MB)"`},
+		{"ended", "exit 124"},
+		// from here on they are started
+		{"other-features", `echo "    Feature Map : 0x1009"`},
+		{"rebuild", `echo "  Migrate State : rebuild"`},
+		{"plain", ""},
+		{"empty", "exit 1"},
+	}
+	const closed = 8
+	each(t, func(t *testing.T, shell []string) {
+		m := newMachine(t)
+		m.rescue(inMemory)
+		m.arrays("", members...)
+		// two that udev has made of what it found, and not started. (What lies
+		// on them keeps them from being set back)
+		for _, n := range []int{0, closed} {
+			at := "devices/virtual/block/md" + strconv.Itoa(n)
+			m.write("sys/"+at+"/size", "0\n")
+			m.write("sys/"+at+"/md/metadata_version", "1.2\n")
+			m.write("sys/"+at+"/md/array_state", "inactive\n")
+			m.write("sys/"+at+"/slaves/"+members[n].name, "")
+			m.write("sys/"+at+"/holders/dm-0", "")
+			m.link("sys/class/block/md"+strconv.Itoa(n), "../../"+at)
+		}
+		m.program("blkid", `case "$*" in -V) echo "util-linux 2.41" ;; *sdb) echo ID_FS_TYPE=linux_raid_member; echo ID_FS_UUID_ENC=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa ;; *) exit 2 ;; esac`)
+		s := m.look(shell, Options{Rescue: true})
+		want := ""
+		for i := range closed {
+			want += fmt.Sprintf("ARRAY <ignore> UUID=%08x:0:0:0\n", i)
+		}
+		if got, err := os.ReadFile(m.path("given")); err != nil || string(got) != want {
+			t.Errorf("mdadm leaves out\n%s(%v), not\n%s", got, err, want)
+		}
+		called := m.called()
+		if n := len(regexp.MustCompile(`(?m)^mdadm --assemble --scan --config \S+ --readonly( --run)?$`).FindAllString(called, -1)); n != 2 || strings.Count(called, "mdadm --assemble") != 2 {
+			t.Errorf("it called\n%s", called)
+		}
+		for n, want := range map[string]string{"md0": "inactive\n", "md" + strconv.Itoa(closed): "readonly\n"} {
+			if got, err := os.ReadFile(m.path("sys/class/block/" + n + "/md/array_state")); err != nil || string(got) != want {
+				t.Errorf("%s is %q (%v), not %q", n, got, err, want)
+			}
+		}
+		if !slices.ContainsFunc(s.Notes, func(n Note) bool { return n.Code == NoteClosed && n.Text == `the array "n0" does not run` }) {
+			t.Errorf("it does not say that the array does not run\n%s", show(s))
+		}
+		if m.left() != 0 {
+			t.Error("a file is left")
+		}
+
+		// where nobody can say which arrays there are, none is started
+		m = newMachine(t)
+		m.rescue(inMemory)
+		m.program("mdadm", "exit 137")
+		m.look(shell, Options{Rescue: true})
+		if called := m.called(); !strings.Contains(called, "mdadm --examine --scan --verbose\n") || strings.Contains(called, "--assemble") {
+			t.Errorf("it called\n%s", called)
+		}
+	})
+}
+
+// TestScriptRescueVolumes: a volume that would write to its disks when it
+// is activated, for reading too, or make another one do so, is not
+// activated.
+func TestScriptRescueVolumes(t *testing.T) {
+	const pool = "p|twi-------|thin-pool|G|pool||[pool_tdata]|[pool_tmeta]|\nd|Twi-------|linear|G|[pool_tdata]||||\nm|ewi-------|striped|G|[pool_tmeta]||||\n"
+	const thin = "t|Vwi-------|thin|G|thin|pool|||\n"
+	const child = "t|Vwi-------|thin|G|thin|pool|||first\n"
+	// each in a group of its own, with the name of the case
+	cases := []struct{ name, volumes, activated string }{
+		{"plain", "1|-wi-------|linear|G|a||||\n1|-wi-------|striped|G|a||||\n", "a"},
+		{"raid-in-part", "1|-wi-------|linear|G|a||||\n1|-wi-------|raid1|G|a||||\n", ""},
+		{"snapshots", "1|owi-------|linear|G|a||||\n", ""},
+		{"moved", "1|-wI-------|linear|G|a||||\n", ""},
+		{"thin", thin + pool, "thin"},
+		{"thin-raid", thin + strings.Replace(pool, "linear", "raid1", 1), ""},
+		{"thin-raid-meta", thin + strings.Replace(pool, "striped", "raid1", 1), ""},
+		{"thin-cache", thin + strings.Replace(pool, "Twi-------|linear", "Cwi-------|cache", 1), ""},
+		{"thin-moved", thin + strings.Replace(pool, "Twi", "TwI", 1), ""},
+		{"thin-no-pool", thin, ""},
+		{"thin-snapshot", child + "f|Vwi-------|thin|G|first|pool|||\n" + pool, "thin first"},
+		{"thin-of-plain", child + "f|ori-------|linear|G|first||||\n" + pool, "thin"},
+		{"thin-of-raid", child + "f|ori-------|raid1|G|first||||\n" + pool, ""},
+		{"thin-of-gone", child + pool, "thin"},
+	}
+	rows, want := "", ""
+	for _, c := range cases {
+		for _, row := range strings.SplitAfter(strings.TrimSuffix(c.volumes, "\n"), "\n") {
+			rows += "  " + c.name + "|" + c.name + strings.Replace(row, "|G|", "|"+c.name+"|", 1)
+		}
+		rows += "\n"
+		for _, x := range strings.Fields(c.activated) {
+			want += " " + c.name + "/" + x
+		}
+	}
+	many := func(row string) string {
+		out := "  VG|LV|-wi-------|linear|data|plain||||\n"
+		for i := range 600 {
+			out += fmt.Sprintf(row, i)
+		}
+		return out
+	}
+	each(t, func(t *testing.T, shell []string) {
+		for _, c := range []struct{ rows, want string }{
+			{rows, want},
+			// over 512 nothing is looked into; those in brackets do not count
+			{many("  VG|LV%d|ewi-------|linear|data|[x%[1]d]||||\n"), " data/plain"},
+			{many("  VG|LV%d|-wi-------|linear|data|x%[1]d||||\n"), ""},
+		} {
+			m := newMachine(t)
+			m.rescue(inMemory)
+			m.write("volumes", c.rows)
+			m.look(shell, Options{Rescue: true})
+			got := ""
+			if x := regexp.MustCompile(`(?m)^lvchange -ay .* monitoring = 0 }(.*)$`).FindStringSubmatch(m.called()); x != nil {
+				got = x[1]
+			}
+			if got != c.want {
+				t.Errorf("activated:%s\nand not:%s", got, c.want)
+			}
 		}
 	})
 }

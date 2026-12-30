@@ -1,0 +1,8 @@
+# a signal comes when the run ends by itself, for a refusal here: what was
+# started is stopped all the same
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+array md0 sda1 table=META,STATE
+array md1 sdb1
+signal_end=HUP

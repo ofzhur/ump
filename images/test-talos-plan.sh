@@ -30,7 +30,11 @@
 #                                          old: those in one that Linux does
 #                                          not use any more (zero=1: with
 #                                          nothing in sector 1); parts=N
-#                                          gives it so many partitions
+#                                          gives it so many partitions;
+#                                          late=1: it does not answer partx
+#                                          in time, and then it does;
+#                                          bad=first|last|open: its first or
+#                                          last MiB cannot be read, or nothing
 #   dev NAME TYPE PARENT[,PARENT] [KEY=VALUE...]   what lies on it and runs:
 #                                          part, raid1, lvm (NAME VG-LV);
 #                                          table, partn, partlabel, parttype
@@ -38,14 +42,17 @@
 #                                          lvs lists it; start=no: it does
 #                                          not start; data, meta: what the
 #                                          two hidden volumes of a thin pool
-#                                          are (linear)
+#                                          are (linear); moved=1: pvmove was
+#                                          moving the first of them
 #   array NAME MEMBER[,MEMBER] [KEY=VALUE...]   an array that does not run
 #                                          yet; missing=1: a disk of it is
 #                                          gone; says: a line of mdadm
 #                                          --examine about a member of an
 #                                          array that writes when it starts;
-#                                          there: the state it is in,
-#                                          where udev has made it already
+#                                          late=1: mdadm --examine does not
+#                                          answer in time; start=no: it does
+#                                          not start; there: the state it is
+#                                          in, where udev has made it already
 #                                          (dev is needed beside it)
 #   groups, copies         (variables) what pvs and pvs -a print
 #   addresses, routes      lines of CARD inet|inet6 ADDRESS/PREFIX, and of
@@ -63,6 +70,9 @@
 #                          is not the manifest's
 #   later                  (shell) runs right before the first write
 #   udev_busy              which call of udevadm settle runs out of its time
+#   signal                 a signal that comes while the installer waits for
+#                          what pvs says, once the arrays are started
+#   signal_end             one that comes when the end of the run has just begun
 #   system                 the disk that Talos goes to, where the
 #                          specification does not name it
 #
@@ -89,7 +99,7 @@ SECRET=PLANTED.0123456789abcdef
 # but the test's own files (rm: a function of the stubs looks at what it
 # removes). Every other one is such a function, or is not found
 mkdir "$WORK/bin"
-for c in bash jq awk sed grep sort head tail cut tr seq date cat basename wc paste mktemp mkdir chmod touch ls base64 cmp tee env od readlink uniq rm mv; do
+for c in bash jq awk sed grep sort head tail cut tr seq date cat basename wc paste mktemp mkdir chmod touch ls base64 cmp tee env od readlink uniq rm mv sleep; do
 	x="$(command -v "$c")" || { echo "test-talos-plan.sh: $c is needed" >&2; exit 2; }
 	ln -s "$x" "$WORK/bin/$c"
 done
@@ -98,7 +108,7 @@ done
 
 # They run inside install.sh, where M is the directory of the machine.
 # nodes has what lsblk shows, one device per line:
-# path|type|bytes|tran|rota|model|serial|parents|ro|sector|table|partn|partlabel|parttype|wwid|old|zero
+# path|type|bytes|tran|rota|model|serial|parents|ro|sector|table|partn|partlabel|parttype|wwid|old|zero|late|bad
 cat > "$WORK/stubs.sh" <<'STUBS'
 # called WORD...: a command that changes something: into the output, and
 # it fails, or a signal comes, where the test wants that: at the command
@@ -156,8 +166,8 @@ lsblk() {
 }
 blockdev() {
 	case "$1" in
-	--getsize64) case "$2" in /dev/disk/by-id/*) field "/dev/${2##*-}" 3 ;; *) field "$2" 3 ;; esac ;;
-	--getss) field "$2" 10 ;;
+	--getsize64) [ "$(field "$2" 19)" != open ] || return 1; case "$2" in /dev/disk/by-id/*) field "/dev/${2##*-}" 3 ;; *) field "$2" 3 ;; esac ;;
+	--getss) [ "$(field "$2" 19)" != open ] || return 1; field "$2" 10 ;;
 	--flushbufs|--rereadpt) [ "$1" = --flushbufs ] || reread "$2"; command rm -f "$M/in-memory"; asked blockdev "$@" ;;
 	*) called blockdev "$@" ;;
 	esac
@@ -182,16 +192,21 @@ partx() {
 	case "$1" in
 	-g)
 		[ "$*" = "-g -s -o NAME - ${!#}" ] || { echo "    partx $*: this shows another table" >> "$M/out"; return 1; }
+		[ -z "$(field "${!#}" 18)" ] || return 124
 		names="$(field "${!#}" 11)"
 		[ -n "$names" ] || return 1
 		tr ',' '\n' <<< "$names" | sed 's/$/   /'
 		;;
 	-S)
-		# (the ends of a device, behind an MBR that says GPT)
+		# (the ends of a device, as they are or behind an MBR that says GPT)
 		of="$(sed -n 's/^first //p' "$M/ends")"
-		[ "$*" = "-S $(field "$of" 10) -g -s -o NAME - $M/run/ump-talos/ends" ] && [ "$(cat "$M/ends")" = "$(printf 'first %s\nsize %s\nlast %s\nMBR\n' "$of" "$(field "$of" 3)" "$of")" ] \
+		case "$(cat "$M/ends")" in
+		"$(printf 'first %s\nsize %s\nlast %s' "$of" "$(field "$of" 3)" "$of")") names="$(field "$of" 11)" ;;
+		"$(printf 'first %s\nsize %s\nlast %s\nMBR' "$of" "$(field "$of" 3)" "$of")") names="$(field "$of" 16)" ;;
+		*) of="" ;;
+		esac
+		[ -n "$of" ] && [ "$*" = "-S $(field "$of" 10) -g -s -o NAME - $M/run/ump-talos/ends" ] \
 			|| { echo "    partx $*: these are not the ends of a device: $(paste -sd, - < "$M/ends")" >> "$M/out"; return 1; }
-		names="$(field "$of" 16)"
 		[ -n "$names" ] || return 1
 		tr ',' '\n' <<< "$names" | sed 's/$/   /'
 		;;
@@ -200,6 +215,8 @@ partx() {
 }
 pvs() {
 	asked pvs "$@"
+	# (the main shell waits for the end of this: it has the signal by then)
+	[ ! -s "$M/signal" ] || ! grep -q '^    mdadm --assemble .* --run$' "$M/out" || { kill -"$(cat "$M/signal")" "$$"; command sleep 0.5; }
 	case "$*" in
 	*" vg_uuid,vg_name,pv_name") while IFS='|' read -r a b c; do [ -z "$c" ] || [ -z "$(field "$c" 1)" ] || echo "  $a|$b|$c"; done < "$M/groups" ;;
 	"-a "*" vg_name,pv_name,pv_duplicate") cat "$M/copies" ;;
@@ -219,7 +236,7 @@ lvs() {
 			if (pool) of[x[1]] = x[2]
 			print "  " $1 "|" $2 "|" $3 "|" $4 "|" x[1] "|" x[2] "|" ($4 == "thin" ? of[x[1]] : "") "|" (pool ? "[" x[2] "_tdata]|[" x[2] "_tmeta]" : "|")
 			if (pool && all) {
-				print "  " $1 "|" $2 "-d|" ($9 == "linear" ? "T" : "r") "wi-------|" $9 "|" x[1] "|[" x[2] "_tdata]|||"
+				print "  " $1 "|" $2 "-d|" ($9 == "linear" ? "T" : "r") "w" ($12 == 1 ? "I" : "i") "-------|" $9 "|" x[1] "|[" x[2] "_tdata]|||"
 				print "  " $1 "|" $2 "-m|ewi-------|" $10 "|" x[1] "|[" x[2] "_tmeta]|||"
 			}
 			next
@@ -230,8 +247,8 @@ lvs() {
 # kind, or of what its pool lies on
 writes() {
 	awk -F '|' -v name="$1" '
-		$4 == "thin-pool" {split($5, x, "/"); flat[x[1]] = $9 == "linear" && $10 == "linear"}
-		$5 == name {split($5, x, "/"); bad = $4 == "thin" ? !flat[x[1]] : $4 !~ /^(linear|striped)$/}
+		$4 == "thin-pool" {split($5, x, "/"); flat[x[1]] = $9 == "linear" && $10 == "linear" && $12 != 1}
+		$5 == name {split($5, x, "/"); bad = $4 == "thin" ? !flat[x[1]] : $4 !~ /^(linear|striped)$/ || $3 ~ /^..I/}
 		END {exit !bad}' "$M/volumes"
 }
 lvchange() {
@@ -257,23 +274,24 @@ lvchange() {
 	done
 }
 mdadm() {
-	local name members missing table uuid says left=/dev/null
+	local name members missing table uuid says late start old x left=/dev/null
 	case "$*" in
 	"--examine --scan --verbose") cat "$M/arrays" ;;
 	"--examine /dev/"*)
 		asked mdadm "$@"
 		printf '%s:\n    Feature Map : 0x1\n           Name : rescue:0x400\n' "$2"
-		while IFS='|' read -r name members missing table uuid says; do case ",$members," in *",$2,"*) [ -z "$says" ] || echo "    $says" ;; esac; done < "$M/closed"
+		while IFS='|' read -r name members missing table uuid says late start old; do case ",$members," in *",$2,"*) [ -z "$late" ] || return 124; [ -z "$says" ] || echo "    $says" ;; esac; done < "$M/closed"
 		;;
 	"--assemble --scan "*"--readonly"*)
 		called mdadm "$@"
 		case "$3" in --config) left="$4"; ! grep -vE '^ARRAY <ignore> UUID=[0-9a-f:]{35}$' "$left" >> "$M/out" || return 1 ;; esac
-		while IFS='|' read -r name members missing table uuid says; do
-			[ -n "$name" ] && [ -z "$(field "/dev/$name" 1)" ] && ! grep -qF "UUID=$uuid" "$left" || continue
+		while IFS='|' read -r name members missing table uuid says late start old; do
+			[ -n "$name" ] && [ "$start" != no ] && [ -z "$(field "/dev/$name" 1)" ] && ! grep -qF "UUID=$uuid" "$left" || continue
 			[ -z "$missing" ] || [ "${!#}" = --run ] || continue
-			[ -z "$says" ] || echo "    ($name writes to its disks when it starts)" >> "$M/out"
-			echo "/dev/$name|raid1|1073741824||0|||${members//,/ }|0|512|$table||||||" >> "$M/nodes"
-			mkdir -p "$M/sys/class/block/$name/md"; echo readonly > "$M/sys/class/block/$name/md/array_state"; echo 1.2 > "$M/sys/class/block/$name/md/metadata_version"
+			[ -z "$says$late" ] || echo "    ($name writes to its disks when it starts)" >> "$M/out"
+			echo "/dev/$name|raid1|1073741824||0|||${members//,/ }|0|512|$table|||||$old|" >> "$M/nodes"
+			mkdir -p "$M/sys/class/block/$name"/{md,slaves}; echo readonly > "$M/sys/class/block/$name/md/array_state"; echo 1.2 > "$M/sys/class/block/$name/md/metadata_version"
+			for x in ${members//,/ }; do : > "$M/sys/class/block/$name/slaves/${x#/dev/}"; done
 		done < "$M/closed"
 		;;
 	"--stop "*)
@@ -383,6 +401,7 @@ dd() {
 	"$M/run/ump-talos/table") command cat > /dev/null; head -c 1048576 /dev/zero > "$to"; return 0 ;;
 	/dev/null) return 0 ;;
 	"$M/run/ump-talos/ends")
+		case "$(field "$from" 19)/$skip" in first/0|last/[1-9]*|open/*) return 1 ;; esac
 		if [ -z "$from" ]; then
 			# (the byte 450 says GPT, and the last two that it is an MBR)
 			bytes="$(od -An -v -tx1 | tr -d ' \n')"
@@ -398,9 +417,11 @@ dd() {
 		return 0
 		;;
 	"")
-		# (sector 1: something, where the case has an old table, or zeros)
-		if [ "$*" = "if=$from bs=$(field "$from" 10) count=1 skip=1 status=none" ]; then
-			[ -n "$(field "$from" 16)" ] && [ -z "$(field "$from" 17)" ] && echo something || printf '\000\000'
+		# (sector 1 of a device whose ends were read: something, where the case
+		# has an old table, or zeros)
+		x="$(sed -n 's/^first //p' "$M/ends" 2>/dev/null || true)"
+		if [ "$*" = "if=$M/run/ump-talos/ends bs=$(field "$x" 10) count=1 skip=1 status=none" ]; then
+			[ -n "$(field "$x" 16)" ] && [ -z "$(field "$x" 17)" ] && echo something || printf '\000\000'
 			return 0
 		fi
 		[ "$skip" = $((8404992 * 512)) ] || { echo "    dd $*: not where STATE is" >> "$M/out"; return 1; }
@@ -430,6 +451,7 @@ rm() {
 id() { echo 0; }
 uname() { cat "$M/machine"; }
 nproc() { echo 16; }
+trap() { [ "${FUNCNAME[1]}" != the_end ] || [ ! -s "$M/signal-end" ] || kill -"$(cat "$M/signal-end")" "$$"; builtin trap "$@"; }
 # (the call that the case names comes to no rest)
 udevadm() { asked udevadm "$@"; [ "$(grep -c '^udevadm settle$' "$M/asked")" != "$(cat "$M/udev-busy")" ]; }
 sleep() { :; }; blkid() { :; }
@@ -455,27 +477,27 @@ copy() { # copy M [LATER]
 # --- the machine of a case -------------------------------------------------
 
 node() { # node PATH TYPE BYTES PARENTS [KEY=VALUE...]
-	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" wwid="" ro=0 sector=512 table="" partn="" partlabel="" parttype="" parts=0 old="" zero=""
+	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" wwid="" ro=0 sector=512 table="" partn="" partlabel="" parttype="" parts=0 old="" zero="" late="" bad=""
 	shift 4
 	for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$parents|$ro|$sector|$table|$partn|$partlabel|$parttype|$wwid|$old|$zero" >> "$M/nodes"
+	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$parents|$ro|$sector|$table|$partn|$partlabel|$parttype|$wwid|$old|$zero|$late|$bad" >> "$M/nodes"
 	[ "$type" != disk ] || { echo "an old table" > "$M/content/${path#/dev/}.first"; echo "an old table" > "$M/content/${path#/dev/}.last"; }
 	for ((kv = 1; kv <= parts; kv++)); do node "$path$([[ "$path" != *[0-9] ]] || echo p)$kv" part 1073741824 "$path" "partn=$kv"; done
 }
 disk() { local n="$1" b="$2"; shift 2; node "/dev/$n" disk "$b" "" "$@"; }
 dev() { local n="$1" t="$2" p="$3"; shift 3; case "$t" in lvm|crypt) n="mapper/$n" ;; esac; node "/dev/$n" "$t" 1073741824 "/dev/${p//,/ /dev/}" "$@"; }
 volume() { # (its numbers are made from its place in the list)
-	local name="$1" attr="$2" type="$3" pvs="/dev/${4//,/,/dev/}" kv start=yes table="" old="" data=linear meta=linear
+	local name="$1" attr="$2" type="$3" pvs="/dev/${4//,/,/dev/}" kv start=yes table="" old="" data=linear meta=linear moved=0
 	shift 4
 	for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-	echo "vgvgvg-0000-${name%%/*}|lvlvlv-$(wc -l < "$M/volumes" | tr -d ' ')-0000|$attr|$type|$name|$pvs|$start|$table|$data|$meta|$old" >> "$M/volumes"
+	echo "vgvgvg-0000-${name%%/*}|lvlvlv-$(wc -l < "$M/volumes" | tr -d ' ')-0000|$attr|$type|$name|$pvs|$start|$table|$data|$meta|$old|$moved" >> "$M/volumes"
 }
 array() { # (mdadm counts a journal as a spare)
-	local name="$1" members="/dev/${2//,/,/dev/}" kv missing="" table="" says="" there="" uuid x d
+	local name="$1" members="/dev/${2//,/,/dev/}" kv missing="" table="" old="" says="" late="" start=yes there="" uuid x d
 	uuid="$(printf '%08x' "$(wc -l < "$M/closed")"):00000000:00000000:00000000"
 	shift 2
 	for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-	echo "$name|$members|$missing|$table|$uuid|$says" >> "$M/closed"
+	echo "$name|$members|$missing|$table|$uuid|$says|$late|$start|$old" >> "$M/closed"
 	arrays="${arrays:+$arrays$'\n'}ARRAY /dev/md/$name level=raid5 metadata=1.2 num-devices=3 UUID=$uuid"$'\n'"   $(case "$says" in *" 0x2"*) echo "spares=1   " ;; esac)devices=$members"
 	[ -n "$there" ] || return 0
 	d="$M/sys/class/block/$name"; mkdir -p "$d"/{md,slaves}; echo "$there" > "$d/md/array_state"; echo 1.2 > "$d/md/metadata_version"
@@ -486,7 +508,7 @@ GOOD_CPU="fpu sse2 cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2 avx"
 defaults() {
 	mkdir -p "$M"/{content,run,tmp,etc,proc,sys/firmware,sys/class/net/eth0/device,sys/class/block,sys/kernel}
 	: > "$M/nodes"; : > "$M/volumes"; : > "$M/closed"; : > "$M/mounted"; : > "$M/out"; : > "$M/asked"; echo 0 > "$M/steps"
-	groups=""; copies=""; arrays=""; talos=.; change=.; manifest=.; checked=0; args=""; validate=0; warns=""; missing=""; wrong=""; later=""; udev_busy=0
+	groups=""; copies=""; arrays=""; talos=.; change=.; manifest=.; checked=0; args=""; validate=0; warns=""; missing=""; wrong=""; later=""; udev_busy=0; signal=""; signal_end=""
 	addresses="eth0 inet 192.0.2.10/26"; routes="eth0 4 192.0.2.1"; mac=52:54:00:12:34:56
 	cmdline="console=ttyS0"; cpu="$GOOD_CPU"; memory=65738752; efi=1; secure_boot=0; machine=x86_64
 	config="version: v1alpha1
@@ -502,7 +524,7 @@ prepare() {
 	local url ctl img
 	printf '%s' "${groups:+$groups$'\n'}" > "$M/groups"; printf '%s' "${copies:+$copies$'\n'}" > "$M/copies"; printf '%s' "${arrays:+$arrays$'\n'}" > "$M/arrays"
 	printf '%s\n' "$addresses" > "$M/addresses"; printf '%s\n' "$routes" > "$M/routes"
-	echo "$cmdline" > "$M/proc/cmdline"; echo "$machine" > "$M/machine"; echo "$missing" > "$M/missing"; echo "$udev_busy" > "$M/udev-busy"
+	echo "$cmdline" > "$M/proc/cmdline"; echo "$machine" > "$M/machine"; echo "$missing" > "$M/missing"; echo "$udev_busy" > "$M/udev-busy"; printf '%s' "$signal" > "$M/signal"; printf '%s' "$signal_end" > "$M/signal-end"
 	printf 'processor : 0\nflags\t\t: %s\n' "$cpu" > "$M/proc/cpuinfo"
 	printf 'MemTotal: %s kB\nMemAvailable: %s kB\n' 65738752 "$memory" > "$M/proc/meminfo"
 	mkdir -p "$M/proc/sys/kernel/random"; echo 3b241101-e2bb-4255-8caf-4136c566a962 > "$M/proc/sys/kernel/random/boot_id"
@@ -622,7 +644,7 @@ holds_up() {
 }
 
 run_case() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy addresses routes mac cmdline cpu memory efi secure_boot machine system bad=0
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system bad=0
 	M="$WORK/m/$name"; mkdir -p "$M"
 	defaults
 	. "$CASE/case"
@@ -652,7 +674,7 @@ guard_machine() {
 # signal comes there: whatever it is, the disk has both tables and its
 # configuration, or neither table
 guard_steps() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
 	local n steps how rows="$WORK/steps" bad=0
 	mkdir -p "$rows"
 	step() { # step N HOW
@@ -726,7 +748,7 @@ HOSTILE
 # each row a filter for the specification, and the refusal; nothing else is
 # looked at before it
 guard_part() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
 	local row flags bad=0 n=0
 	while IFS='@' read -r row flags; do
 		n=$((n + 1)); M="$WORK/m/part-$n"; mkdir -p "$M"
@@ -784,7 +806,7 @@ ROWS
 # guard_file: how the specification comes: cut off in the middle, twice in
 # one file, through a pipe
 guard_file() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
 	local what bad=0 n=0 rc spec
 	while IFS= read -r what; do
 		n=$((n + 1)); M="$WORK/m/file-$n"; mkdir -p "$M"
@@ -831,7 +853,7 @@ WHAT
 # text of the file, to the byte, wherever it comes from, and the file
 # stays; nothing of Talos is made for it
 guard_others() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
 	local f bad=0
 	M="$WORK/m/others"; mkdir -p "$M"
 	defaults

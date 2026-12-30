@@ -1,0 +1,5 @@
+# an array whose disk does not say in time what it is a member of
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+array md0 sda1,sdb1 late=1

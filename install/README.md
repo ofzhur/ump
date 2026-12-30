@@ -732,10 +732,12 @@ partition named `STATE`, where Talos looks for it at its first start.
    names the device. For this look it starts arrays and logical volumes,
    without a write to a disk, and stops them again. One that cannot be
    started without a write is a refusal too, because nobody can say what
-   it holds: a RAID volume, a mirror, a volume with snapshots, a thin one
-   whose pool lies on such a volume or behind a cache, an array with a
-   journal or a partial parity log. User volumes of Talos (`u-…`) stay,
-   and the plan names them.
+   it holds: a RAID volume, a mirror, a volume with snapshots, one that
+   `pvmove` was moving, a thin one whose pool lies on such a volume or
+   behind a cache, an array with a journal or a partial parity log, or one
+   whose shape was being changed. So is an array that does not start, and
+   a disk that cannot be read. User volumes of Talos (`u-…`) stay, and the
+   plan names them.
 
    A disk that got a new partition table or a file system may still hold
    an old one, which Linux does not use any more: a GPT without the MBR
@@ -743,7 +745,7 @@ partition named `STATE`, where Talos looks for it at its first start.
    it all the same, and would write to what lies there now. So the
    installer looks for these too, and refuses where one names a partition
    of Talos (there also `u-…`, `r-…` and `s-…`). Its message has the
-   command that takes that table away and nothing else.
+   commands that take that table away and nothing else.
 5. **Adds the network** to the configuration where the specification
    says so: the uplink, matched by its MAC address, with the address that
    the rescue system has or that `network.uplink` gives.

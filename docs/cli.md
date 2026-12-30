@@ -624,8 +624,11 @@ still armed, and the server is reset. ump then waits until its SSH
 answers, if it answered before. The look starts arrays and activates
 volumes read-only, mounts file systems read-only without replaying
 their journals, and takes all of it back. It opens no encryption and
-imports no ZFS pool. RAID volumes of LVM stay closed, because
-activating them writes.
+imports no ZFS pool. What writes when it is started stays closed, and
+the output says so: RAID, mirrored and cached volumes of LVM, those with
+snapshots, one that `pvmove` was moving, a thin one whose pool lies on
+such a volume, and an array with a journal or a partial parity log, or
+one whose shape was being changed.
 
 When the look fails, the server is restarted all the same. So it is
 when the provider has reset it and the UMP rescue system does not come

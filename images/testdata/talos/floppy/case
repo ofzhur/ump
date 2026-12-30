@@ -1,0 +1,3 @@
+# a floppy drive with nothing in it, as virtual machines have one
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk fd0 4096 bad=open

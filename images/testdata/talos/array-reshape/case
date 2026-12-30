@@ -1,0 +1,6 @@
+# an array whose shape was being changed: what mdadm kept of the place that
+# it was at goes back when it starts
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+array md0 sda1,sdb1 says="Reshape pos'n : 51200 (50.00 MiB 52.43 MB)"

@@ -1,0 +1,4 @@
+# another disk has a Talos in use, and does not answer in time: its table
+# is no old one, and nobody is told how to erase it alone
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 tran=sata late=1 table=EFI,META,STATE,EPHEMERAL old=EFI,META,STATE,EPHEMERAL
