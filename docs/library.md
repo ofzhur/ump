@@ -1840,8 +1840,11 @@ s, err := disks.Parse(marker, output)
   which the program started itself. Only then are arrays started and
   volumes activated, read-only, and file systems mounted, read-only
   and without their journal; all of it is taken back, also after a
-  signal. The script refuses where `/` is not in memory, or cannot be seen
-  to be ([the rule](#is-it-the-rescue-system)) (`ErrNotInMemory`), and
+  signal. An array or a volume that would write to the disks all the same
+  (one with a journal, a mirrored one, one whose move was cut off) stays
+  closed, and a note of the survey says so. The script refuses where `/`
+  is not in memory, or cannot be seen to be
+  ([the rule](#is-it-the-rescue-system)) (`ErrNotInMemory`), and
   where ump installs a system at that moment (`ErrInstallerRunning`). Do not start an installation during a look:
   nothing keeps the two apart then. `Folders` adds the sizes of the 64
   largest folders on the root, two levels deep, without what lies on

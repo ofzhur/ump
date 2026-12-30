@@ -1,0 +1,8 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: stopped by a signal (SIGTERM)
+    mdadm --stop /dev/md0
+    mdadm --stop /dev/md1
+install.sh: nothing was written to the disks
+(exit status 2)

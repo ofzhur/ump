@@ -1,0 +1,5 @@
+# the same with a firmware RAID
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592
+disk sdb 512110190592
+array md0 sda,sdb says='Migrate State : general migration'

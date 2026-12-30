@@ -1,0 +1,9 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: /dev/md0 holds the disk of a Talos machine (META, STATE). Talos finds its partitions by these names anywhere, so the new system would use that disk or its configuration. Erase it, or take that disk out of the server; nothing was changed
+install.sh: stopped by a signal (SIGHUP)
+    mdadm --stop /dev/md0
+    mdadm --stop /dev/md1
+install.sh: nothing was written to the disks
+(exit status 2)

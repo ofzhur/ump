@@ -441,8 +441,8 @@ guard_commands() {
 		$0 == "}" {if (--depth == 0) name = ""}
 		/^[ \t]*#/ {next}
 		/^[ \t]*for t in |^	mkfs\.ext4 mkfs\.vfat mkswap/ {next}
-		# (a message that names one)
-		/^[ \t]*\[ -z "\$old" \] \|\| die "[^"]*"$/ {next}
+		# (it only says them, for a message: what stands in quotes there)
+		name == "tl_old_table_away" {gsub(/"[^"(`]*"/, "")}
 		{ where = (name == "" ? "the main script" : name); line = $0; sub(/[ \t]+#.*$/, "", line) }
 		/wipefs|sgdisk|mdadm --create|mdadm --stop|zero-superblock|pvcreate|vgcreate|lvcreate|vgremove|lvremove|pvremove|mkfs\.|mkswap|of="\$(x|1|p|disk|boot_disk)"|blkdiscard|luksFormat|zpool (create|destroy|labelclear)/ {
 			if (name !~ /^(wipe_disks|stop_arrays|make_layout|format|swap_on_target|tl_prepare|tl_write|tl_wipe|tl_zero|tl_put_back)$/) { print "line " NR " (" where "): " $0; bad = 1 }

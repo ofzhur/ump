@@ -13,8 +13,9 @@
 # rescue    a system in memory whose disks nobody uses: arrays are started
 #           read-only, plain and thin volumes activated read-only, file
 #           systems mounted read-only without their journal, and all of it
-#           is taken back at the end. Refused where / is on a disk, and
-#           while ump installs a system there.
+#           is taken back at the end. What would write to the disks all the
+#           same stays closed. Refused where / is on a disk, and while ump
+#           installs a system there.
 #
 # The answer is lines "MARKER SECTION" with the section's records after
 # each: a type and its fields, separated by tabs, where every byte below
@@ -303,31 +304,42 @@ bring_up() {
 	for d in /sys/class/block/md*; do
 		rd "$d/md/array_state" && [ "$R" = inactive ] && rd "$d/md/metadata_version" || continue
 		case $R in external:*) continue ;; esac
+		k=
+		for x in "$d"/slaves/*; do node "${x##*/}"; k="$k $D"; done
+		! md_logs $k || continue
 		md_was="$md_was ${d##*/}"
 		echo readonly >"$d/md/array_state" || md_was=${md_was% *}
 	done
 	if has mdadm; then
 		had=' '
 		for d in /sys/class/block/md*; do had="$had${d##*/} "; done
-		# the second time those that miss a disk
-		lim 30 mdadm --assemble --scan --readonly >/dev/null
-		lim 30 mdadm --assemble --scan --readonly --run >/dev/null
+		start_arrays
 		new_arrays
 		settle
 	fi
 	has lvs && has lvchange || return 0
-	# RAID, mirrored and cached volumes and those with snapshots write when
-	# they are activated: they stay closed. Over 512 nothing is looked into
-	for k in $(lim 20 lvs $lvm_opts -o vg_uuid,lv_uuid,lv_attr,segtype,vg_name,lv_name | awk -F'|' '
+	# RAID, mirrored and cached volumes, those with snapshots and those that
+	# pvmove was moving (LVM writes their third attribute large) write when
+	# they are activated: they stay closed, and with them a thin volume whose
+	# pool or outside origin lies on such a one, hidden (in brackets) or not.
+	# Over 512 nothing is looked into
+	for k in $(lim 20 lvs -a $lvm_opts -o vg_uuid,lv_uuid,lv_attr,segtype,vg_name,lv_name,pool_lv,data_lv,metadata_lv,origin | awk -F'|' '
+		function ok(v) { return (v in flat) && flat[v] && (!(v in pool) || ok(data[pool[v]]) && ok(meta[pool[v]]) && (!(from[v] in flat) || ok(from[v]))) }
 		{
 			sub(/^ */, "")
+			hidden = $6 ~ /^\[/
 			id = $1 $2
 			gsub(/-/, "", id)
-			if (!(id in kind)) { order[++n] = id; kind[id] = $3 ~ /^V/ ? "thin" : "plain" }
+			v = $1 "|" $6
+			if (!(id in kind)) { kind[id] = $3 ~ /^V/ ? "thin" : "plain"; flat[v] = 1; if (!hidden) order[++n] = id }
 			name[id] = $5 "/" $6
-			if ($3 !~ /^[-V]/ || $4 !~ /^(linear|striped|thin)$/ || name[id] !~ "^[0-9A-Za-z+_./-]*$") kind[id] = ""
+			lv[id] = v
+			if ($4 == "thin") { pool[v] = $1 "|" $7; from[v] = $1 "|" $10 }
+			if ($4 == "thin-pool") { data[v] = $1 "|" $8; meta[v] = $1 "|" $9 }
+			if ($4 !~ /^(linear|striped|thin)$/ || $3 ~ /^..[A-Z]/) flat[v] = 0
+			if ($3 !~ /^[-V]/ || name[id] !~ "^[0-9A-Za-z+_./-]*$") kind[id] = ""
 		}
-		END { if (n <= 512) for (i = 1; i <= n; i++) if (kind[order[i]] != "") print "LVM-" order[i] "|" kind[order[i]] "|" name[order[i]] }'); do
+		END { if (n <= 512) for (i = 1; i <= n; i++) if (kind[order[i]] != "" && ok(lv[order[i]])) print "LVM-" order[i] "|" kind[order[i]] "|" name[order[i]] }'); do
 		case $on in *" ${k%%|*} "*) continue ;; esac
 		x=${k##*|}
 		lv_new="$lv_new $x"
@@ -342,6 +354,43 @@ bring_up() {
 	lim 60 lvchange -ay -K --config "activation { read_only_volume_list = [ ${ro_list:-\"\"} ] monitoring = 0 }" $lv_new >/dev/null
 	settle
 	for x in $thin; do lim 5 blockdev --setro "/dev/$x"; done
+}
+
+# md_logs DEVICE...: an array of these writes to them when it is started,
+# for reading too: one with a journal or a log of its parity (of the bits
+# 0x200, 0x400 and 0x800), or one whose shape was being changed; also a
+# firmware RAID's. (One that does not answer may be any of these)
+md_logs() {
+	for x in "$@"; do
+		o=$(lim 10 mdadm --examine "$x")
+		[ $? -lt 124 ] || return 0
+		printf '%s\n' "$o" | awk '
+			/^ *(Feature Map : 0x[0-9a-f]*[2-9a-f][0-9a-f][0-9a-f]$|RWH Policy : .*PPL|Reshape pos.n :|Migrate State : general migration)/ { logs = 1 }
+			END { exit logs }' || return 0
+	done
+	return 1
+}
+
+# start_arrays: those that mdadm finds, without the ones that would write
+start_arrays() {
+	o=$(lim 30 mdadm --examine --scan --verbose)
+	[ $? -lt 124 ] || return 0
+	set --
+	for k in $(printf '%s\n' "$o" | awk '
+		function out() { if (uuid != "" && members != "") print uuid "," members; uuid = members = "" }
+		$1 == "ARRAY" { out() }
+		{ m = $1 ~ /^spares=[0-9]+$/ ? $2 : $1 }
+		m ~ /^devices=/ { members = substr(m, 9); next }
+		{ for (i = 1; i <= NF; i++) if (uuid == "" && $i ~ /^UUID=[0-9a-f]+:[0-9a-f:]+$/) uuid = substr($i, 6) }
+		END { out() }'); do
+		md_logs $(printf '%s\n' "${k#*,}" | tr , ' ') || continue
+		[ -n "$conf" ] || conf=$(mktemp) || return 0
+		echo "ARRAY <ignore> UUID=${k%%,*}" >>"$conf"
+		set -- --config "$conf"
+	done
+	# the second time those that miss a disk
+	lim 30 mdadm --assemble --scan "$@" --readonly >/dev/null
+	lim 30 mdadm --assemble --scan "$@" --readonly --run >/dev/null
 }
 
 # new_arrays: $md_new, the arrays that were not there before mdadm was
@@ -366,6 +415,8 @@ put_back() {
 		rmdir "$w"
 		w=
 	fi
+	[ -z "$conf" ] || rm -f "$conf"
+	conf=
 	[ -z "$lv_new" ] || back lvchange -an $lv_new
 	for k in $md_new; do back mdadm --stop "/dev/$k"; done
 	for k in $md_was; do
@@ -1090,7 +1141,7 @@ main() {
 	has ionice && idle="$idle ionice -c 3"
 	# the devices over which nothing but the disks is named
 	most=1200
-	had='' md_new='' md_was='' lv_new='' ro_new='' mounted='' ro_list='' w='' list='' table='' places='' mine='' others=''
+	had='' conf='' md_new='' md_was='' lv_new='' ro_new='' mounted='' ro_list='' w='' list='' table='' places='' mine='' others=''
 	lvm_opts='--readonly --noheadings --nosuffix --units b --separator |'
 	about
 	if [ "$mode" = rescue ]; then

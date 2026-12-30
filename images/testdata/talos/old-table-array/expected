@@ -1,0 +1,7 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: /dev/md0 still has an old partition table, which Linux does not use any more and Talos does (META, STATE, EPHEMERAL), so the new system may write to what lies there now. Remove that table alone (mdadm --assemble --scan; vgchange -an; wipefs -a -t gpt /dev/md0), or take that disk out of the server; nothing was changed
+    mdadm --stop /dev/md0
+install.sh: nothing was written to the disks
+(exit status 2)

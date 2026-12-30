@@ -29,8 +29,10 @@
 #   old-talos     an older Talos on the other disk, and in a logical volume
 #                 there: refused; erased with it: installed
 #   look          RAID and logical volumes on the other disks: refused where
-#                 a start writes to them, looked at where it does not, and
-#                 no byte there changes
+#                 a start writes to them, or none comes, looked at where it
+#                 does not write, and no byte there changes, also when
+#                 install/survey.sh looks at them; a signal during the look;
+#                 the commands that the refusal for an old table names
 #   refused       a misspelt key, an image and a talosctl that are not the
 #                 manifest's: nothing is written
 #   spoilt        STATE is changed on the disk before it is read back, and
@@ -569,21 +571,61 @@ case_old_talos() {
 	rm -f "$WORK/old.img" "$WORK/volumes.img"
 }
 
-# looked WHAT REFUSAL: what the script on standard input makes on vdb to
-# vde, and stops again, is looked at with a dry run: refused with these
-# words, or all is well where there are none
-looked() {
+# stated WHAT: the disks vdb to vde as the script on standard input makes
+# them
+stated() {
 	r 'vgs --noheadings -o vg_name | while read -r g; do vgchange -q -an "$g"; done; mdadm --stop --scan; for d in b c d e; do dd if=/dev/zero of=/dev/vd$d bs=4M conv=fsync; done; udevadm settle; true' </dev/null >/dev/null 2>&1
-	r 'cat > /run/made.sh; { bash -ex /run/made.sh </dev/null && udevadm settle; } > /run/made.out 2>&1 || { tail -n 20 /run/made.out; exit 1; }' || { ok "$1 is made" false || true; return 0; }
-	before="$(sums)"
+	r 'cat > /run/made.sh; { bash -ex /run/made.sh </dev/null && udevadm settle; } > /run/made.out 2>&1 || { tail -n 20 /run/made.out; exit 1; }' || { ok "$1 is made" false || true; return 1; }
+}
+sums() { local d; for d in b c d e; do sum "/dev/vd$d"; done; }
+# there: the arrays and the volumes that are started
+there() { r 'cat /sys/class/block/md*/md/array_state 2>/dev/null; dmsetup ls | grep -v "^No devices"; true' </dev/null; }
+# looked WHAT REFUSAL: what the script on standard input makes, and stops
+# again, is looked at with a dry run: refused with these words, or all is
+# well where there are none; then by install/survey.sh
+looked() {
+	local answer runs
+	stated "$1" || return 0
+	before="$(sums)"; runs="$(there)"
 	LIMIT=300 install new . --dry-run
 	# (what hangs in the kernel holds the disks: nothing can come after it)
 	[ "$rc" != 124 ] || { echo "    FAILED: $1: the look does not end"; exit 1; }
 	if [ -n "$2" ]; then ok "$1: refused with status 2 (it is $rc): $(grep '^install.sh' <<< "$out" | head -n 1 | cut -c13-100)" same "$rc:$(grep -cF -- "install.sh: $2 cannot be looked into without a write to its disk" <<< "$out")" 2:1 || true
 	else ok "$1: looked at (the status is $rc)" same "$rc:$(grep -c '^==> dry run: stopping here' <<< "$out")" 0:1 || true; fi
-	ok "and no byte on its disks is another one" same "$(sums)" "$before" || true
+	ok "and no byte on its disks is another one, and nothing runs that did not before" same "$(sums) $(there)" "$before $runs" || true
+	answer="$({ echo 'm=MARK; mode=rescue; folders=0; limit=180'; cat "$ROOT/install/survey.sh"; } | LIMIT=300 r 'sh -s')" || true
+	ok "nor after the survey ($(tail -n 1 <<< "$answer"))" same "$(tail -n 1 <<< "$answer") $(sums) $(there)" "MARK end ok $before $runs" || true
 }
-sums() { local d; for d in b c d e; do sum "/dev/vd$d"; done; }
+# freed DEVICE: what the script on standard input makes has a volume g/v
+# with a file, and the table of an older Talos on the device: the commands
+# of the refusal, as they stand there, take that table away and leave the
+# file
+freed() {
+	local commands
+	stated "an old table on $1" || return 0
+	install new . --dry-run
+	commands="$(sed -n "s|^install.sh: $1 still has an old partition table.* Remove that table alone (\(.*\)), or take that disk out.*|\1|p" <<< "$out")"
+	ok "an old table on $1: refused with status 2 (it is $rc), and the commands: $commands" same "$rc:${commands:+1}" 2:1 || true
+	ok "they run" r "$commands" </dev/null || true
+	install new . --dry-run
+	ok "and with that no refusal (the status is $rc)" same "$rc" 0 || true
+	ok "and the file is there" r 'mdadm --assemble --scan; set -e; vgchange -q -ay g; udevadm settle; mount /dev/g/v /mnt; grep -qx kept /mnt/file; umount /mnt' </dev/null || true
+}
+# signalled PROGRAM: a signal comes to the installer alone while it waits
+# for this program, once an array is started for the look
+signalled() {
+	local runs
+	runs="$(there)"
+	r "cat > /usr/local/sbin/$1; chmod 755 /usr/local/sbin/$1" <<'P'
+#!/bin/bash
+"/usr/sbin/${0##*/}" "$@"; rc=$?
+if grep -q ' : active' /proc/mdstat; then rm -f "$0"; kill -TERM "$(pgrep -o -f '^bash /tmp/ump-install.sh ')"; sleep 1; fi
+exit "$rc"
+P
+	install new . --dry-run
+	ok "a signal while it waits for $1: status 2 (it is $rc), and both lines" same "$rc:$(tail -n 2 <<< "$out" | paste -sd'|' -)" "2:install.sh: stopped by a signal (SIGTERM)|install.sh: nothing was written to the disks" || true
+	ok "and what it had started is stopped" same "$(r "[ ! -e /usr/local/sbin/$1 ] || echo no signal came" </dev/null)$(there)" "$runs" || true
+}
 case_look() {
 	local d list="" before=""
 	config new controlplane web-01 < /dev/null
@@ -599,6 +641,8 @@ mdadm --create /dev/md0 --run -l5 -n3 -e1.2 --bitmap=none --assume-clean /dev/vd
 mkfs.ext4 -q /dev/md0; udevadm settle; mdadm --stop /dev/md0
 mdadm --zero-superblock /dev/vde
 M
+	signalled mdadm
+	signalled pvs
 	looked "a thin pool on a RAID1 volume" "the volume g/t" <<'M'
 pvcreate -q /dev/vdb /dev/vdc; vgcreate -q g /dev/vdb /dev/vdc
 lvcreate -y -q --type raid1 -m1 -L 100M -n pool g; lvconvert -y --type thin-pool g/pool
@@ -622,6 +666,43 @@ mdadm --create /dev/md0 --run -l5 -n3 -e1.2 --write-journal /dev/vde --assume-cl
 mkfs.ext4 -q /dev/md0; udevadm settle; mdadm --stop /dev/md0
 mdadm --zero-superblock /dev/vdd; for d in b c e; do mdadm -I /dev/vd$d; done
 [ "$(cat /sys/class/block/md*/md/array_state)" = inactive ]
+M
+	looked "a RAID5 that was not clean and misses a disk" "the RAID array on /dev/vdb and /dev/vdc" <<'M'
+echo 1000 > /proc/sys/dev/raid/speed_limit_max; echo 500 > /proc/sys/dev/raid/speed_limit_min
+mdadm --create /dev/md0 --run --force -l5 -n3 -e1.2 --bitmap=none /dev/vdb /dev/vdc /dev/vdd; sleep 1
+[ "$(cat /sys/class/block/md0/md/sync_action)" = resync ]
+mdadm --stop /dev/md0; mdadm --zero-superblock /dev/vdd
+M
+	looked "a RAID0 of a firmware (DDF)" "the RAID array on /dev/vdb and /dev/vdc" <<'M'
+mdadm --create /dev/md/ddf0 --run -e ddf -l container -n2 /dev/vdb /dev/vdc
+mdadm --create /dev/md/vol --run -l0 -n2 -z 200M /dev/md/ddf0; mkfs.ext4 -q /dev/md/vol; udevadm settle; sync; sleep 2
+mdadm --stop /dev/md/vol; mdadm --stop /dev/md/ddf0
+M
+	# (without its devices, as a machine that went down leaves it)
+	looked "a volume that pvmove was moving" "the volume g/d" <<'M'
+pvcreate -q /dev/vdb /dev/vdc; vgcreate -q g /dev/vdb /dev/vdc
+lvcreate -y -q -L 200M -n d g /dev/vdb; mkfs.ext4 -q /dev/g/d
+modprobe dm_mirror; echo 1 > /sys/module/dm_mirror/parameters/raid1_resync_throttle
+pvmove -b -n d /dev/vdb /dev/vdc; sleep 1
+pkill 'pvmove|lvmpolld|lvpoll' || true; dmsetup remove -f g-d; dmsetup remove -f g-pvmove0
+[ "$(lvs --noheadings -o lv_attr g/d | cut -c 3-5)" = -wI ]
+M
+	freed /dev/vdb <<'M'
+sgdisk -n 1:0:+50M -c 1:META -n 2:0:0 -c 2:STATE /dev/vdb; dd if=/dev/zero of=/dev/vdb bs=1M count=1 conv=fsync; blockdev --rereadpt /dev/vdb; udevadm settle
+pvcreate -q -y /dev/vdb; vgcreate -q g /dev/vdb; lvcreate -y -q -L 200M -n v g; mkfs.ext4 -q /dev/g/v; mount /dev/g/v /mnt; echo kept > /mnt/file; umount /mnt
+M
+	freed /dev/md0 <<'M'
+mdadm --create /dev/md0 --run -l1 -n2 -e1.2 --assume-clean /dev/vdb /dev/vdc
+sgdisk -n 1:0:+50M -c 1:META -n 2:0:0 -c 2:STATE /dev/md0; dd if=/dev/zero of=/dev/md0 bs=1M count=1 conv=fsync; blockdev --rereadpt /dev/md0; udevadm settle
+pvcreate -q -y /dev/md0; vgcreate -q g /dev/md0; lvcreate -y -q -L 200M -n v g; mkfs.ext4 -q /dev/g/v; mount /dev/g/v /mnt; echo kept > /mnt/file; umount /mnt
+vgchange -q -an g; mdadm --stop /dev/md0
+M
+	# (a file system as large as the volume takes the end of it: mke2fs
+	# zeroes the last 64 KiB)
+	freed /dev/g/v <<'M'
+pvcreate -q /dev/vdb; vgcreate -q g /dev/vdb; lvcreate -y -q -L 200M -n v g
+sgdisk -n 1:0:+50M -c 1:META -n 2:0:0 -c 2:STATE /dev/g/v; mkfs.ext4 -q -F -E nodiscard /dev/g/v 150M; mount /dev/g/v /mnt; echo kept > /mnt/file; umount /mnt
+printf x | dd of=/dev/g/v bs=512 seek=1 conv=notrunc,fsync; vgchange -q -an g
 M
 	rescue_off
 }

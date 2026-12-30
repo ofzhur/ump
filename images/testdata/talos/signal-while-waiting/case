@@ -1,0 +1,10 @@
+# a signal comes during the look, while the installer waits for an answer,
+# and another one when the end of the run has just begun, as from a
+# connection that is lost: what was started is stopped all the same
+disk nvme0n1 512110190592 model=EXAMPLE-1
+disk sda 512110190592 parts=1
+disk sdb 512110190592 parts=1
+array md0 sda1
+array md1 sdb1
+signal=TERM
+signal_end=HUP

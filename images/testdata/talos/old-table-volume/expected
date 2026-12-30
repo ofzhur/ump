@@ -2,7 +2,7 @@
     mdadm --assemble --scan --readonly
     mdadm --assemble --scan --readonly --run
     lvchange --devices /dev/sda -ay -K --config activation { read_only_volume_list = [ "vg0/vm" ] monitoring = 0 } vg0/vm
-install.sh: /dev/vg0/vm still has an old partition table, which Linux does not use any more and Talos does (META, STATE), so the new system may write to what lies there now. Remove that table alone (wipefs -a -t gpt /dev/vg0/vm), or take that disk out of the server; nothing was changed
+install.sh: /dev/vg0/vm still has an old partition table, which Linux does not use any more and Talos does (META, STATE), so the new system may write to what lies there now. Remove that table alone (lvchange -ay vg0/vm; wipefs -a -t gpt /dev/vg0/vm), or take that disk out of the server; nothing was changed
     lvchange --devices /dev/sda -an vg0/vm
 install.sh: nothing was written to the disks
 (exit status 2)
