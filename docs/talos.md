@@ -894,13 +894,18 @@ these it is, so look in this order:
    writes to the screen (`tty1`) and to the serial line (`ttyS0`),
    elsewhere on amd64 to the screen only (`tty0`): a serial console stays
    empty after the boot menu.
-3. **The network in the machine configuration**: another address, a card
+3. **A kernel that stands still.** The screen shows the first lines of the
+   Linux kernel, with times such as `[    1.436306]`, and no new ones. Talos
+   has not read the disk then, so your configuration is not the reason.
+   Reset the server once: `ump server reboot web-01 --hard`. An `ump` that
+   still waits goes on when Talos answers. [It is rare](#what-was-tried).
+4. **The network in the machine configuration**: another address, a card
    by a name that Talos does not have, a firewall rule that leaves you
    out. Correct the file and install again.
-4. **A file that Talos refuses when it starts**, such as one with a version
+5. **A file that Talos refuses when it starts**, such as one with a version
    of Kubernetes that is [too new](#versions-and-upgrades) for it. The screen
    says why, again and again. Correct the file and install again.
-5. **The firmware starts nothing, or another disk.** Set the boot order.
+6. **The firmware starts nothing, or another disk.** Set the boot order.
    Talos's disk also starts only with the firmware setting that it was
    first started with, BIOS or UEFI, since Talos removes the boot loader
    for the other at its first start.
@@ -915,9 +920,10 @@ the address of the cluster's URL, and whether the worker reaches its
 ports 6443 and 50001. The worker's screen says `service "apid" to be
 "up"` meanwhile. Nothing has to be installed again then.
 
-A worker that has no network is "not confirmed" as well, since ump cannot
-tell the two apart. Its screen shows whether it has its address. When it
-has not, go on as under [Talos does not answer](#talos-does-not-answer).
+A worker that has no network, or whose kernel stands still at its start, is
+"not confirmed" as well, since ump cannot tell these apart. Its screen shows
+whether it has its address. When it has not, go on as under [Talos does not
+answer](#talos-does-not-answer).
 
 ## What is not possible
 
@@ -962,7 +968,10 @@ disk, 4 GB of memory):
   `hcloud-installer`, which kept what was in the cluster;
 - a worker whose control plane does not exist: installed and not
   confirmed;
-- back to Debian 13.
+- back to Debian 13;
+- more than fifty starts of Talos in one day, most of them of 1.15.0 after a
+  reset or out of UMP's rescue system. All but one took about 20 seconds.
+  In that one the kernel stood still after 1.4 seconds; a reset helped.
 
 Not tried yet: a dedicated server, a real server with several disks,
 three control planes and an address in front of them, an upgrade on arm64,
