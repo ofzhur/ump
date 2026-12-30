@@ -159,6 +159,11 @@ type diskLook struct {
 	p       *installPlan
 	options disks.Options
 	format  outputFormat
+	// quiet: the look says nothing of itself
+	quiet bool
+	// marker and answer are what the script said, as disks.Parse takes it
+	marker string
+	answer []byte
 }
 
 // identities are the keys for the running system: UMP's and yours.
@@ -224,7 +229,11 @@ func (l *diskLook) look(user, addr string, identities []string, identitiesOnly b
 // lookFor is look, and wait is how long ump waits for the end.
 func (l *diskLook) lookFor(wait time.Duration, user, addr string, identities []string, identitiesOnly bool) (*disks.Survey, error) {
 	a, o := l.a, l.options
-	fmt.Fprintf(a.stderr, "Looking at the disks of %s (up to %s; nothing is written) ...", l.m.Name, fmtWait(o.Time()))
+	say := a.stderr
+	if l.quiet {
+		say = io.Discard
+	}
+	fmt.Fprintf(say, "Looking at the disks of %s (up to %s; nothing is written) ...", l.m.Name, fmtWait(o.Time()))
 	start := time.Now()
 	whole := l.cmd.Context()
 	ctx, cancel := context.WithTimeout(whole, wait)
@@ -252,10 +261,11 @@ func (l *diskLook) lookFor(wait time.Duration, user, addr string, identities []s
 		}
 	}
 	if err != nil {
-		fmt.Fprintln(a.stderr)
+		fmt.Fprintln(say)
 		return nil, err
 	}
-	fmt.Fprintf(a.stderr, " done after %s.\n", time.Since(start).Round(time.Second))
+	fmt.Fprintf(say, " done after %s.\n", time.Since(start).Round(time.Second))
+	l.marker, l.answer = marker, out.b.Bytes()
 	return s, nil
 }
 

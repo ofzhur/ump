@@ -23,13 +23,19 @@ import (
 )
 
 // fakeDisks is how the fake machine answers the script of ump server
-// disks: with a look of the testdata of pkg/disks (running, and rescue
-// for mode=rescue; debian-13 when they are empty), or with answer when
-// that is set. lines are the first lines of the scripts it got.
+// disks: with a look of the testdata of pkg/disks (running, or rescue
+// for mode=rescue, and for mode=disks once the machine is in the UMP rescue
+// system; debian-13 when they are empty), or with answer when that is set.
+// lines are the first lines of the scripts it got.
 type fakeDisks struct {
 	running, rescue string
 	answer          func(marker string) (stdout, stderr string, code int)
 	lines           []string
+	// note is what is in namesNote on the machine, from the start of it that
+	// noted says (what the provider was told by then); noNote makes writing
+	// it fail, and noteGone the connection that asks for it
+	note, noted      string
+	noNote, noteGone bool
 }
 
 // recordedDisksMarker is the marker of the looks in pkg/disks/testdata.
@@ -51,7 +57,23 @@ func (e *testEnv) remoteDisks(argv []string, cmd string) (stdout, stderr string,
 			return stdout, stderr, code, true
 		}
 	}
-	if cmd != disks.Command {
+	switch cmd {
+	case disks.Command:
+	case "umask 077; cat >" + namesNote:
+		if e.disks.noNote {
+			return "", "sh: 1: cannot create " + namesNote + ": No space left on device\n", 2, true
+		}
+		e.disks.note, e.disks.noted = stdin, powered()
+		return "", "", 0, true
+	case "cat " + namesNote:
+		switch {
+		case e.disks.noteGone:
+			return "", "Connection reset by peer\n", 255, true
+		case e.disks.note == "" || e.disks.noted != powered():
+			return "", "cat: " + namesNote + ": No such file or directory\n", 1, true
+		}
+		return e.disks.note, "", 0, true
+	default:
 		return "", "", 0, false
 	}
 	line, _, _ := strings.Cut(stdin, "\n")
@@ -62,7 +84,7 @@ func (e *testEnv) remoteDisks(argv []string, cmd string) (stdout, stderr string,
 		return stdout, stderr, code, true
 	}
 	name := nonEmpty(e.disks.running, "debian-13-running")
-	if strings.Contains(line, "mode=rescue") {
+	if strings.Contains(line, "mode=rescue") || strings.Contains(line, "mode=disks") && (e.kexeced || e.inImage) {
 		name = nonEmpty(e.disks.rescue, "debian-13-rescue")
 	}
 	return strings.ReplaceAll(recordedDisks(e.t, name), recordedDisksMarker, marker), "", 0, true

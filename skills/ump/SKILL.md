@@ -52,7 +52,8 @@ and need `ansible.cfg`, `inventory/` and `playbooks/` there
    `--unattended` and `ump config pxe apply` arm the same for the next
    boot. Run them only for servers the human approved by name, after
    showing the plan (section 4), one server at a time unless the
-   approval names a batch. A Talos profile (ump 0.14) erases one disk and
+   approval names a batch. Name disks in `--disks` by their paths under
+   `/dev/disk/by-id`: `/dev/sda` can be another disk after a restart. A Talos profile (ump 0.14) erases one disk and
    leaves the others: name that disk with `--disks` and in the plan.
    `--erase-all` erases them all and is the human's decision, never your
    answer to a refusal.

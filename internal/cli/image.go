@@ -423,6 +423,12 @@ type entryOptions struct {
 	// running system, because a look writes nothing, and the refusals
 	// speak of a look.
 	look bool
+	// leaving runs before the jump, while the running system is there still:
+	// it let ump in as user at addr.
+	leaving func(user, addr string)
+	// reached runs in the provider's rescue system, where the way in may end
+	// (no image in the storage, say): it takes UMP's key as user at addr.
+	reached func(user, addr string)
 }
 
 // imageEntry is how a server was brought into the UMP rescue system and
@@ -576,6 +582,9 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 			}
 			if err := ask(fmt.Sprintf("Load the UMP rescue image on %s over SSH and kexec into it? The running system ends without a shutdown.", describeRef(m))); err != nil {
 				return nil, err
+			}
+			if o.leaving != nil {
+				o.leaving(user, addr)
 			}
 			fmt.Fprintf(a.stderr, "Loading the UMP rescue image from %s on %s, without the provider's rescue system.\n", imageURL, m.Name)
 			if o.keepData {
@@ -787,6 +796,9 @@ func (a *app) bringToImage(cmd *cobra.Command, m provider.Machine, prov provider
 		return &imageEntry{addr: info.Address, user: user, version: p.version, via: "running", info: info}, nil
 	}
 	fmt.Fprintf(a.stderr, "Provider rescue system reached (%s); loading the UMP rescue image from %s.\n", nonEmpty(p.os, "unknown system"), imageURL)
+	if o.reached != nil {
+		o.reached(user, info.Address)
+	}
 	word, err := a.enterImage(ctx, user, info.Address, []string{keyPath}, true, imageURL, hostname, keys, false)
 	if err != nil {
 		return nil, left(err)

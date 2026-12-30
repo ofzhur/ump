@@ -378,6 +378,9 @@ func (x *lookup) counts(key string) bool {
 func (s *Survey) Sentence() string {
 	word := s.Word()
 	if word == NotLooked {
+		if s != nil && s.Format == Format && s.From == FromDisks {
+			return "not looked at: only which disks there are"
+		}
 		if s != nil && s.Format == Format && !s.Root {
 			return "not looked at: the login is not root and has no sudo"
 		}

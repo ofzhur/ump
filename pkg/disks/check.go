@@ -357,18 +357,24 @@ func known(ids []Identity) bool {
 // number or a WWID is equal, and none of one kind differs. The partition
 // table is not asked: what is written on a disk does not make it another.
 func sameIDs(a, b []Identity) bool {
-	equal := false
+	equal, differ := compareIDs(a, b)
+	return equal && !differ
+}
+
+// compareIDs says what sameIDs is made of: whether a serial number or a WWID
+// is equal, and whether one kind that both have differs.
+func compareIDs(a, b []Identity) (equal, differ bool) {
 	for _, i := range a {
 		v := id(b, i.Kind)
 		switch {
 		case i.Kind == IDTable || v == "":
 		case v != i.Value:
-			return false
+			differ = true
 		default:
 			equal = equal || strong(i.Kind)
 		}
 	}
-	return equal
+	return equal, differ
 }
 
 // fits says whether a disk of the survey can be one of the decision. One

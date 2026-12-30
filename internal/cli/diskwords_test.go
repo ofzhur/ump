@@ -6,6 +6,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,8 @@ func newWordsEnv(t *testing.T) *testEnv {
 
 // TestReinstallSaysWhatIsOnTheDisks: the question of a reinstall begins
 // with what is on the disks, where a look at the running system works.
-// Nothing but that look was done before the answer.
+// Nothing but that look was done before the answer; the kernel's names in
+// --disks may be in a note there as well.
 func TestReinstallSaysWhatIsOnTheDisks(t *testing.T) {
 	const asked = " on fake/1 (web-01, 203.0.113.10) as web-01? Every disk of the server is erased."
 	args := []string{"server", "reinstall", "web-01", "--no-provision", "--account", "one"}
@@ -31,12 +33,13 @@ func TestReinstallSaysWhatIsOnTheDisks(t *testing.T) {
 		name, running string
 		more          []string
 		want          string
+		asks          []string
 	}{
 		{"data", "debian-13-running", nil,
-			`web-01 has data: Debian 13 with data in /var/lib/docker and /data, and a volume group "data" with 5 volumes, btrfs "media" at "/media/photos" and 1 more, at least 1.6 GB used. Erase all of it? Install `},
+			`web-01 has data: Debian 13 with data in /var/lib/docker and /data, and a volume group "data" with 5 volumes, btrfs "media" at "/media/photos" and 1 more, at least 1.6 GB used. Erase all of it? Install `, []string{disks.Command}},
 		// --disks leaves the other disks alone
 		{"some disks", "debian-13-running", []string{"--disks", "/dev/nvme0n1,/dev/nvme1n1"},
-			`and 1 more, at least 1.6 GB used. Install `},
+			`and 1 more, at least 1.6 GB used. Install `, []string{disks.Command, "cat " + namesNote}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newWordsEnv(t)
@@ -45,8 +48,12 @@ func TestReinstallSaysWhatIsOnTheDisks(t *testing.T) {
 			if code != exitAborted || !strings.Contains(errOut, c.want) || !strings.Contains(errOut, asked) {
 				t.Errorf("code %d, no %q in\n%s", code, c.want, errOut)
 			}
-			if len(e.disks.lines) != 1 || !strings.Contains(e.disks.lines[0], "; mode=running; folders=0; limit=") || len(e.remoteCalls) != 2 || powered() != "" || len(e.keyAdds) != 0 {
-				t.Errorf("more than a look before the answer: %q, %d calls, provider %q, keys %v", e.disks.lines, len(e.remoteCalls), powered(), e.keyAdds)
+			var asked []string
+			for _, argv := range e.remoteCalls[1:] { // (after the login)
+				asked = append(asked, argv[len(argv)-1])
+			}
+			if len(e.disks.lines) != 1 || !strings.Contains(e.disks.lines[0], "; mode=running; folders=0; limit=") || !slices.Equal(asked, c.asks) || powered() != "" || len(e.keyAdds) != 0 {
+				t.Errorf("more than a look before the answer: %q, %q, provider %q, keys %v", e.disks.lines, asked, powered(), e.keyAdds)
 			}
 			noLocks(t, "declined")
 		})

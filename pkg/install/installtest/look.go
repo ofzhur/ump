@@ -102,8 +102,9 @@ func (l *look) group(kind, uuid, volume string) *disks.Group {
 
 // render writes the output of a look. mode is disks.FromRunning or
 // FromRescue; in the system that runs, what has a place (Thing.At) is
-// mounted there.
-func render(s *disks.Survey, marker, mode, boot string, folders bool) (string, error) {
+// mounted there. With FromDisks nothing but the devices is in it.
+// memory says that the system is a rescue system.
+func render(s *disks.Survey, marker, mode, boot string, folders, memory bool) (string, error) {
 	l := &look{s: s, dev: map[string]string{}, num: map[string]string{}, on: map[string]*disks.Thing{}, disk: map[string]*disks.Disk{}}
 	section := func(name string) { l.out.WriteString(marker + " " + name + "\n") }
 	arch := map[string]string{"arm64": "aarch64"}[s.Arch]
@@ -116,9 +117,16 @@ func render(s *disks.Survey, marker, mode, boot string, folders bool) (string, e
 		{"tools", "blkid", "lvs", "mdadm", "btrfs", "dumpe2fs", "xfs_db", "sha256sum", "timeout"}} {
 		l.line(f...)
 	}
+	if memory {
+		l.line("memory", "1")
+	}
 	section("devices")
 	if err := l.devices(); err != nil {
 		return "", err
+	}
+	if mode == disks.FromDisks {
+		section("end ok")
+		return l.out.String(), nil
 	}
 	if mode == disks.FromRunning {
 		section("mounts")
@@ -534,7 +542,7 @@ func (l *look) samples() {
 // see is what a look in a rescue system says of disks as s describes them.
 func see(s *disks.Survey, boot string) (*disks.Survey, error) {
 	marker := disks.NewMarker()
-	out, err := render(s, marker, disks.FromRescue, boot, false)
+	out, err := render(s, marker, disks.FromRescue, boot, false, false)
 	if err != nil {
 		return nil, err
 	}

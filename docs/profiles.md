@@ -512,7 +512,7 @@ installation:
 | `--user NAME:KEY[,KEY...]`, `--user NAME` | `users`, with these users in order (repeatable), each with sudo: with those key references, or as in `users.yaml` (below) |
 | `--userdata NAME[,NAME...]` | `userdata`, with these entries of `userdata.yaml` in order (repeatable) |
 | `--ssh-key REF` | adds the reference's keys to the administrator (repeatable) |
-| `--disks /dev/sda,/dev/sdb` | the disks the layout is applied to (default: every disk of the server) |
+| `--disks /dev/disk/by-id/...` | the disks the layout is applied to, separated by commas (default: every disk of the server). `/dev/sda` can be [another disk](disk-layouts.md#names-of-disks) after a restart |
 | `--hostname NAME` | the hostname (default: the server's name at the provider) |
 | `--private-network NAME[,NAME...]`, `none` | `network.private`, with these networks in order (repeatable) |
 | `--private-ip NETWORK=ADDR`, `--private-ip ADDR` | the server's address in that private network, or in its only one (repeatable; default: the one it has there, else the lowest free one; see [addresses](networks.md#addresses)) |

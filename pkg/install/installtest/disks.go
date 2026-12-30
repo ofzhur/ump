@@ -205,7 +205,7 @@ func newUUID() string {
 }
 
 // lookLine is the first line of the script of a look.
-var lookLine = regexp.MustCompile(`^m=([0-9a-f]{32}); mode=(running|rescue); folders=([01]); limit=[0-9]+\n$`)
+var lookLine = regexp.MustCompile(`^m=([0-9a-f]{32}); mode=(running|rescue|disks); folders=([01]); limit=[0-9]+\n$`)
 
 // lookAt answers the script of a look at the disks. Told that it runs in a
 // rescue system, the script refuses a system whose root is on a disk.
@@ -234,7 +234,7 @@ func (m *Machine) lookAt(c *Command) result {
 		}
 		s.Systems = nil
 	}
-	out, err := render(s, args[1], args[2], boot, args[3] == "1")
+	out, err := render(s, args[1], args[2], boot, args[3] == "1", !onDisk && args[2] != disks.FromRescue)
 	if err != nil {
 		fmt.Fprintln(c.Stderr, err)
 		return result{status: 1}

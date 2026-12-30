@@ -27,7 +27,7 @@ func Parse(marker string, out []byte) (*Survey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.from != FromRunning && r.from != FromRescue {
+	if r.from != FromRunning && r.from != FromRescue && r.from != FromDisks {
 		return nil, errors.New("disks: section about: an unknown mode")
 	}
 	b := newBuilder(r)
@@ -230,7 +230,7 @@ func (b *builder) note(code string, t *thing, d *disk, format string, args ...an
 
 func (b *builder) build() *Survey {
 	r := b.r
-	s := &Survey{Format: Format, From: r.from, Root: r.root, Boot: clean(r.boot, maxIdent), Uptime: max(0, r.uptime), Firmware: clean(r.firmware, maxIdent)}
+	s := &Survey{Format: Format, From: r.from, Root: r.root && r.from != FromDisks, InMemory: r.memory || r.from == FromRescue, Boot: clean(r.boot, maxIdent), Uptime: max(0, r.uptime), Firmware: clean(r.firmware, maxIdent)}
 	switch s.Arch = clean(r.arch, maxIdent); s.Arch {
 	case "x86_64":
 		s.Arch = "amd64"
@@ -245,10 +245,15 @@ func (b *builder) build() *Survey {
 	if r.limit {
 		b.note(NoteLimit, nil, nil, "the look did not end in its time")
 	}
-	if !r.root {
+	if !r.root && r.from != FromDisks {
 		b.note(NoteNotRoot, nil, nil, "the login is not root and has no sudo: what is on the disks was not read")
 	}
 	b.findDisks()
+	if r.from == FromDisks {
+		b.count()
+		b.finish(s)
+		return s
+	}
 	if len(r.many) == 0 {
 		b.findThings()
 		b.findVolumes()
@@ -339,6 +344,11 @@ func (b *builder) findDisks() {
 	if len(b.disks) > maxDisks {
 		return
 	}
+	b.findLinks()
+	numbers := map[string]int{}
+	for _, d := range b.disks {
+		numbers[d.number()]++
+	}
 	for i, d := range b.disks {
 		var as []string
 		for j, e := range b.disks {
@@ -346,7 +356,11 @@ func (b *builder) findDisks() {
 				as = append(as, e.Name)
 			}
 		}
+		number := d.number()
 		if d.SeenAs = as; as != nil {
+			if numbers[number] == 1 {
+				d.sole = number
+			}
 			d.Unusable = UnusableMultipath
 			if d.Name == slices.MinFunc(append(slices.Clone(as), d.Name), natural) {
 				b.note(NoteTwice, nil, d, "%s are the same disk under several names", list(append([]string{d.Name}, as...)))
@@ -355,6 +369,27 @@ func (b *builder) findDisks() {
 		if t := d.dev.sig["type"]; strings.HasSuffix(t, "_raid_member") && t != "linux_raid_member" {
 			d.Unusable = UnusableFirmware
 		}
+	}
+}
+
+// linkForm is a path below /dev/disk as udev has it, without /dev/disk/.
+var linkForm = regexp.MustCompile(`^by-(id|path)/[0-9A-Za-z#+.:=@_\\-]{1,200}$`)
+
+// findLinks gives the disks their paths. One that two disks have (two with
+// one serial number) leads to whichever came last, and names neither.
+func (b *builder) findLinks() {
+	has := map[string]int{}
+	for _, d := range b.disks {
+		for _, l := range strings.Fields(d.dev.f["links"]) {
+			if linkForm.MatchString(l) {
+				has[l]++
+				d.Links = append(d.Links, "/dev/disk/"+l)
+			}
+		}
+	}
+	for _, d := range b.disks {
+		d.Links = slices.DeleteFunc(d.Links, func(l string) bool { return has[strings.TrimPrefix(l, "/dev/disk/")] > 1 })
+		slices.Sort(d.Links)
 	}
 }
 

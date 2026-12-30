@@ -3023,6 +3023,8 @@ func TestInstallServer(t *testing.T) {
 	// the user's own public key goes along once chosen for rescue systems
 	resetFakePower()
 	e.directRoot = true
+	// (the two disks of --disks are the same ones after the restart)
+	e.disks.rescue = "debian-13-running"
 	sshDir := filepath.Join(os.Getenv("HOME"), ".ssh")
 	os.MkdirAll(sshDir, 0o700)
 	os.WriteFile(filepath.Join(sshDir, "id_ed25519"), []byte("private\n"), 0o600)

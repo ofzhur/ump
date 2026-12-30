@@ -64,6 +64,14 @@ type Options struct {
 	// btrfs or ZFS root these are the folders of its own subvolume or data
 	// set: another one that lies below the root is not in the list.
 	Folders bool
+	// DisksOnly asks only which disks there are (Survey.Disks: the kernel's
+	// names, the sizes, the identities), in the system that runs or in a
+	// rescue system: Rescue and Folders say nothing then. It takes a second,
+	// and nothing is read of a disk, so that one that does not answer holds
+	// nothing up. What is on the disks is not known then: the survey has
+	// From FromDisks and Root false, its word is not-looked, and no decision
+	// comes from it.
+	DisksOnly bool
 	// Limit is the time the script may take in all; 0 is LimitRunning,
 	// or LimitRescue in the rescue system.
 	Limit time.Duration
@@ -75,7 +83,7 @@ func (o Options) Time() time.Duration {
 	switch {
 	case o.Limit > 0:
 		return max(o.Limit, time.Second)
-	case o.Rescue:
+	case o.Rescue && !o.DisksOnly:
 		return LimitRescue
 	}
 	return LimitRunning
@@ -104,6 +112,9 @@ func Script(marker string, o Options) string {
 	}
 	if o.Folders {
 		folders = 1
+	}
+	if o.DisksOnly {
+		mode, folders = FromDisks, 0
 	}
 	return fmt.Sprintf("m=%s; mode=%s; folders=%d; limit=%d\n", marker, mode, folders, int(o.Time()/time.Second)) + install.Survey
 }
