@@ -877,6 +877,10 @@ tl_network() {
 			case "$g6" in ""|[Ff][Ee]80:*) ;; *) printf '  - destination: %s/128\n' "$g6" ;; esac
 			# (2001:db8::, the subnet's router, would be a key in YAML)
 			case "$g6" in "") ;; *:) printf '  - gateway: "%s"\n' "$g6" ;; *) printf '  - gateway: %s\n' "$g6" ;; esac
+			# (Talos also takes the default route that a router announces.
+			# That one has the metric 1024, as Talos's own without this
+			# line: where it is there first, the kernel refuses the second)
+			[ -z "$g6" ] || echo "    metric: 512"
 		fi
 	} > "$TL/added.yaml"
 	cat "$TL/added.yaml" >> "$TL/config.yaml"

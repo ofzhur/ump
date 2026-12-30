@@ -63,3 +63,4 @@ routes:
   - destination: 192.0.2.1/32
   - gateway: 192.0.2.1
   - gateway: fe80::1
+    metric: 512

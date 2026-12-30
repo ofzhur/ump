@@ -64,3 +64,4 @@ addresses:
   - address: 2001:db8:1::2/64
 routes:
   - gateway: FE80::1
+    metric: 512
