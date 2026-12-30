@@ -32,8 +32,8 @@ real server of any provider has been installed with FreeBSD yet.
 is its case as well, for a `rescue` and for every later `reinstall`. It
 goes on one disk and leaves the others alone. So where the provider would
 have to install its own Linux first, which erases them all, `reinstall`
-with Talos stops, unless `--erase-all` is given. No real server has been
-installed with Talos yet either.
+with Talos stops, unless `--erase-all` is given. Talos was tried on a real
+server at Hetzner Cloud alone ([what was tried](talos.md#what-was-tried)).
 
 ## Hetzner Robot (`hetzner-robot`)
 

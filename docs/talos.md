@@ -6,8 +6,8 @@ is a Linux system that runs Kubernetes and nothing else. One file, the
 reinstall` installs Talos 1.15 or 1.14 on a server and puts your file
 there. This page leads from an empty folder to a node that is Ready.
 
-It was tried in virtual machines, [not yet on a real
-server](#what-was-tried).
+It was tried in virtual machines and [on one server at Hetzner
+Cloud](#what-was-tried), not yet on a dedicated server.
 
 - [What Talos is, and what it is not](#what-talos-is-and-what-it-is-not)
 - [What you need](#what-you-need)
@@ -949,5 +949,21 @@ In virtual machines, with Talos 1.14.9 and 1.15.0:
 - a user volume that is kept over a new installation;
 - the refusals above, with the disks compared afterwards.
 
-Not tried yet: a real server of any provider, three control planes and an
-address in front of them, an upgrade on arm64, a server with IPv6 only.
+On a real server, a small one at Hetzner Cloud (amd64 with BIOS, one
+disk, 4 GB of memory):
+
+- from a running Debian 13 through Hetzner's rescue system to Talos
+  1.15.0, with the network from Hetzner's metadata service: two minutes
+  from the command to the last line. A dry run before it, after which
+  Debian started again, and two wrong files, refused;
+- `bootstrap` and a Ready node a good minute later, and the node Ready
+  again after `talosctl reboot` and after a reset by Hetzner;
+- Talos 1.14.9 over that, and the upgrade to 1.15.0 with
+  `hcloud-installer`, which kept what was in the cluster;
+- a worker whose control plane does not exist: installed and not
+  confirmed;
+- back to Debian 13.
+
+Not tried yet: a dedicated server, a real server with several disks,
+three control planes and an address in front of them, an upgrade on arm64,
+a server with IPv6 only.

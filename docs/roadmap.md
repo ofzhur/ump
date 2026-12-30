@@ -63,7 +63,7 @@ As of December 2026, ump does what the [README](../README.md) and the
   machine configuration that you bring, checked before the server is
   touched and again before a disk is written ([Talos](talos.md)); the
   same through the library ([Talos](library.md#talos)). Shown in QEMU
-  so far, on no real server yet.
+  and on one server at Hetzner Cloud, on no dedicated server yet.
 - **FreeBSD:** 15.1 and 14.5 from the release's distribution sets in
   the storage, with the root on ZFS (one disk, a stripe, a mirror, a
   raidz), installed in two steps through a second rescue system, the
@@ -173,9 +173,9 @@ As of December 2026, ump does what the [README](../README.md) and the
   storage (`ofzhur.ansible.facts`) and the server's own secrets, so
   that a server provisioned by ump stays configured
   ([provisioning](provisioning.md#servers-that-pull)).
-- **Talos, the rest.** Real servers: Hetzner Cloud's metadata service and
-  firmware, a dedicated server with several disks, a cluster of more than
-  one node ([what was tried](talos.md#what-was-tried)).
+- **Talos, the rest.** Real servers: a dedicated server with several
+  disks, a cluster of more than one node ([what was
+  tried](talos.md#what-was-tried)).
 - **More images.** Ubuntu, Debian, NixOS, Arch Linux, CachyOS and
   FreeBSD are there; cloud-init images may follow, with a userdata type
   of their own.
