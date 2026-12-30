@@ -430,7 +430,11 @@ func (a *app) provision(ctx context.Context, cfg *config.Config, repo *infraRepo
 		return nil, err
 	}
 	if run.pattern != "" {
-		if err := a.matchHosts(ctx, repo, inv.without(files.goneHosts()).with(refresh), run.pattern, fmt.Sprintf("--hosts %s matches no host of the inventory; nothing ran", run.pattern)); err != nil {
+		none := fmt.Sprintf("--hosts %s matches no host of the inventory", run.pattern)
+		if a.talosHost(run.pattern) {
+			none += ": " + run.pattern + " runs Talos, which has no SSH, and ump provision leaves it out"
+		}
+		if err := a.matchHosts(ctx, repo, inv.without(files.goneHosts()).with(refresh), run.pattern, none+"; nothing ran"); err != nil {
 			return nil, err
 		}
 	}
@@ -640,6 +644,7 @@ func (a *app) addToInventory(ctx context.Context, cfg *config.Config, repo *infr
 		if err != nil {
 			return err
 		}
+		a.doc = doc
 		files.forget(a.goneServer(ctx, cfg, doc))
 	}
 	for _, h := range hosts {

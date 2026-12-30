@@ -142,6 +142,11 @@ and `make upload` produces exactly that layout. Set `storage:` here, or
 `--storage URL` on `ump server reinstall` for one installation (the
 rescue image moves along unless `staging.image` pins it).
 
+An installation of [Talos](talos.md) refuses a storage, and a
+`staging.image`, over plain `http`: the installer from there reads the
+keys of the cluster. `http` is taken only at `localhost` or at a loopback,
+private or link-local address (`http://10.0.0.5/dl`), not at a name.
+
 ## UMP's key
 
 ump has an SSH key pair of its own, generated on first use (`ump config

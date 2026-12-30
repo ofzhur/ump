@@ -53,6 +53,7 @@ profiles, the listing cache), local or in the shared backend.
 | `server unrescue REF [--reboot] [--wait] [--yes]` | API; running system (`--reboot` resets) | disarms the provider's rescue system so the next boot is from disk; the way back after a rescue or a dry-run |
 | `server reinstall REF --dry-run [--no-provision]` | running system (stops); rescue boot | checks, prints the installer's plan and the playbooks, leaves the server in the UMP rescue system (`Dry run done; NAME stays in the UMP rescue system`); nothing erased or recorded |
 | `server reinstall REF [--yes]` | rescue boot; **disks** (all erased); state; repository (host file); Ansible on the fleet or `--hosts` | at OVHcloud VPS and Vultr the provider may first rebuild the server with its stock image; `--no-provision` installs only; `--no-reboot` leaves it in the rescue system |
+| `server reinstall REF --profile talos-... --machine-config FILE [--disks DISK\|--erase-all]` | rescue boot; **disks** (one, erased whole; all with `--erase-all`); state | Talos, below; no host file and no Ansible |
 | `server reinstall REF --unattended` | **disks** at the next network boot (PXE machines only) | arms the installation; `--no-wait` returns once armed |
 | `server multiinstall REF... \| --plan FILE [--parallel N]` | as `reinstall`, for every server named, then one provisioning run | every check comes before any server is touched; `--dry-run` brings every server into the rescue system |
 | `provision [--hosts PATTERN] [--playbook NAME] [-- ansible-args]` | repository (host files); Ansible on the hosts; state (records ended unattended installations) | without `--hosts` the whole fleet and a question; `-- --check --diff` still contacts every host; arguments after `--` may not be `--limit` or `--inventory` |
@@ -104,6 +105,43 @@ FreeBSD, running or rescue, no kexec leads into the UMP rescue system:
 and end with exit code 5 with `--via direct` or where the provider has
 none. Not with `--keep-data` or `--unattended` (exit code 2).
 
+## Talos
+
+Talos (`--profile talos-1.15`, `talos-1.14`; from ump v0.14.0 on) is the
+system for Kubernetes. docs/talos.md of the ump repository has the whole
+way.
+
+- **The file.** Each installation needs `--machine-config FILE`. A human
+  makes it (`talosctl gen config`). It holds the keys of the cluster: do
+  not read or print it. The lines ump prints about it hold no secret.
+- **The disk.** One disk is erased, the others stay. Without a terminal
+  nobody is asked, so name it where the server has several, by its path in
+  `ump ssh NAME -- ls -l /dev/disk/by-id` (with `--user root` where ump has
+  not installed the server): `--disks /dev/disk/by-id/...`.
+  `/dev/sda` is refused (exit code 2), since in the rescue system it may be
+  another disk. The dry-run's plan says `erased whole` and `stays as it is`
+  for each. A volume of the provider counts as a disk. A disk that the
+  rescue system does not show is not counted: compare the plan with `ump
+  server disks NAME`.
+- **After a dry-run** the installation goes through the provider's rescue
+  system: ump does not send the file to a rescue system that an earlier
+  run loaded. Where the provider has none, reboot the server into its own
+  system first.
+- **The end.** `NAME runs Talos ...: its certificate is the cluster's`, or
+  for a worker also `NAME is installed and not confirmed` (exit code 0,
+  `unconfirmed` in the JSON): it answers once its control plane does.
+- **`talosctl bootstrap`** is run once in the life of a cluster, on one
+  control plane. It is the human's: on a second one it makes a second
+  database.
+- **Afterwards** `ump ssh` and `ump provision` have nothing to do there
+  (`ump ssh NAME --user root` is for a server where the provider has put
+  another system in the place of Talos).
+  Every later `rescue` and `reinstall` goes through the provider's rescue
+  system. A reinstall erases the control plane's part of the cluster's
+  database: it is a server that holds data.
+- Not with `--keep-data`, `--unattended`, `--playbook` or `--hosts` (exit
+  code 2).
+
 ## JSON for scripts
 
 ```sh
@@ -127,7 +165,7 @@ Machine fields: `provider`, `account`, `id`, `name`, `kind`, `ipv4`,
 | 0 | success |
 | 1 | generic error, including a failed installation (the server stays in the rescue system) |
 | 2 | usage or validation error |
-| 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes` |
+| 3 | aborted: the question was answered no or left, an interrupt or the end of the terminal stopped the command, or there was no terminal and no `--yes` |
 | 4 | provider API error, or an account that could not be listed |
-| 5 | the server did not answer in time (rescue system, the FreeBSD rescue system of an installation of FreeBSD, reboot, new system), a rescue system showed another host key or word than expected (nothing was sent to it), or the server runs FreeBSD and the provider's rescue system is no way |
+| 5 | the server did not answer in time (rescue system, the FreeBSD rescue system of an installation of FreeBSD, reboot, new system, Talos on port 50000), a rescue system showed another host key or word than expected (nothing was sent to it), the server runs FreeBSD and the provider's rescue system is no way, or there is no way in that may carry Talos's machine configuration |
 | 6 | provisioning failed: Ansible did not complete; the hosts that failed or were unreachable are named (after a reinstall, the server is installed and recorded) |

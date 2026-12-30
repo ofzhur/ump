@@ -598,7 +598,7 @@ func Reboot(ctx context.Context, in *Installation, cp *Checkpoint) error {
 func (in *Installation) startedFromDisks(ctx context.Context, cp *Checkpoint, err error) bool {
 	if cp.Talos != nil {
 		if cas, err := cp.Talos.certificates(); err == nil {
-			if a, _ := in.askTalos(ctx, cp.Address, cas, time.Now().Add(iinst.TalosTry)); a == iinst.TalosConfirmed {
+			if a, _ := iinst.TryTalos(ctx, in.dialTalos(cp.Address), cas, time.Now().Add(iinst.TalosTry)); a == iinst.TalosConfirmed {
 				return true
 			}
 		}

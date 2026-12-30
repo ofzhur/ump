@@ -34,7 +34,10 @@
 #                                          late=1: it does not answer partx
 #                                          in time, and then it does;
 #                                          bad=first|last|open: its first or
-#                                          last MiB cannot be read, or nothing
+#                                          last MiB cannot be read, or nothing;
+#                                          links: what udev has for it below
+#                                          /dev/disk, with commas; from=N: it
+#                                          is there N s after the start
 #   dev NAME TYPE PARENT[,PARENT] [KEY=VALUE...]   what lies on it and runs:
 #                                          part, raid1, lvm (NAME VG-LV);
 #                                          table, partn, partlabel, parttype
@@ -58,6 +61,7 @@
 #   addresses, routes      lines of CARD inet|inet6 ADDRESS/PREFIX, and of
 #                          CARD 4|6 GATEWAY; the card eth0 has mac
 #   cmdline, cpu, memory, efi, secure_boot, machine   the rest of the machine
+#   uptime                 how long it runs, in seconds (default an hour)
 #   talos, change          (jq filters) what is different in the part talos
 #                          and in the specification
 #   config                 the machine configuration
@@ -108,7 +112,7 @@ done
 
 # They run inside install.sh, where M is the directory of the machine.
 # nodes has what lsblk shows, one device per line:
-# path|type|bytes|tran|rota|model|serial|parents|ro|sector|table|partn|partlabel|parttype|wwid|old|zero|late|bad
+# path|type|bytes|tran|rota|model|serial|parents|ro|sector|table|partn|partlabel|parttype|wwid|old|zero|late|bad|links|from
 cat > "$WORK/stubs.sh" <<'STUBS'
 # called WORD...: a command that changes something: into the output, and
 # it fails, or a signal comes, where the test wants that: at the command
@@ -141,7 +145,7 @@ lsblk() {
 	done
 	# (a disk with a link: /dev/disk/by-id/...)
 	case "$dev" in /dev/disk/by-id/*) dev="/dev/${dev##*-}" ;; esac
-	awk -F '|' -v flags="$flags" -v cols="$cols" -v dev="$dev" '
+	awk -F '|' -v flags="$flags" -v cols="$cols" -v dev="$dev" -v up="$(cut -d' ' -f1 "$M/proc/uptime")" '
 		function human(b) {return b >= 1099511627776 ? sprintf("%dT", b / 1099511627776) : sprintf("%dG", b / 1073741824)}
 		function show(p,   i, n, c, l, v, w) {
 			n = split(cols, c, ","); l = ""
@@ -154,14 +158,15 @@ lsblk() {
 			print l
 		}
 		function name(p) {sub(/^.*\//, "", p); return p}
-		function down(p,   i) {show(p); for (i = 1; i <= n_; i++) if (index(" " up[order[i]] " ", " " p " ")) down(order[i])}
-		function above(p,   i, n, a) {show(p); n = split(up[p], a, " "); for (i = 1; i <= n; i++) above(a[i])}
-		{order[++n_] = $1; node[$1] = $0; up[$1] = $8}
+		function down(p,   i) {show(p); for (i = 1; i <= n_; i++) if (index(" " on[order[i]] " ", " " p " ")) down(order[i])}
+		function above(p,   i, n, a) {show(p); n = split(on[p], a, " "); for (i = 1; i <= n; i++) above(a[i])}
+		$21 > up + 0 {next}
+		{order[++n_] = $1; node[$1] = $0; on[$1] = $8}
 		END {
 			if (dev != "") {
 				if (!(dev in node)) exit 32
 				if (flags ~ /d/) show(dev); else if (flags ~ /s/) above(dev); else down(dev)
-			} else for (i = 1; i <= n_; i++) if (up[order[i]] == "") {if (flags ~ /d/) show(order[i]); else down(order[i])}
+			} else for (i = 1; i <= n_; i++) if (on[order[i]] == "") {if (flags ~ /d/) show(order[i]); else down(order[i])}
 		}' "$M/nodes"
 }
 blockdev() {
@@ -452,9 +457,17 @@ id() { echo 0; }
 uname() { cat "$M/machine"; }
 nproc() { echo 16; }
 trap() { [ "${FUNCNAME[1]}" != the_end ] || [ ! -s "$M/signal-end" ] || kill -"$(cat "$M/signal-end")" "$$"; builtin trap "$@"; }
-# (the call that the case names comes to no rest)
-udevadm() { asked udevadm "$@"; [ "$(grep -c '^udevadm settle$' "$M/asked")" != "$(cat "$M/udev-busy")" ]; }
-sleep() { :; }; blkid() { :; }
+udevadm() {
+	asked udevadm "$@"
+	case "$*" in
+	"info -q symlink -n "*) field "$5" 20 | tr ',' '\n' | sed 's|^.|disk/&|' | paste -sd' ' - ;;
+	# (the call that the case names comes to no rest)
+	*) [ "$(grep -c '^udevadm settle$' "$M/asked")" != "$(cat "$M/udev-busy")" ] ;;
+	esac
+}
+# (time goes on where the installer waits, and nowhere else)
+sleep() { awk -v s="$1" '{printf "%.2f %s\n", $1 + s, $2}' "$M/proc/uptime" > "$M/uptime.new"; command mv "$M/uptime.new" "$M/proc/uptime"; }
+blkid() { :; }
 for c in partprobe pvcreate vgcreate lvcreate pvscan vgchange vgs swapoff mkfs.ext4 mkfs.vfat mkswap tar chroot dmsetup ln chown; do
 	eval "$c() { called $c \"\$@\"; }"
 done
@@ -477,10 +490,10 @@ copy() { # copy M [LATER]
 # --- the machine of a case -------------------------------------------------
 
 node() { # node PATH TYPE BYTES PARENTS [KEY=VALUE...]
-	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" wwid="" ro=0 sector=512 table="" partn="" partlabel="" parttype="" parts=0 old="" zero="" late="" bad=""
+	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" wwid="" ro=0 sector=512 table="" partn="" partlabel="" parttype="" parts=0 old="" zero="" late="" bad="" links="" from=""
 	shift 4
 	for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$parents|$ro|$sector|$table|$partn|$partlabel|$parttype|$wwid|$old|$zero|$late|$bad" >> "$M/nodes"
+	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$parents|$ro|$sector|$table|$partn|$partlabel|$parttype|$wwid|$old|$zero|$late|$bad|$links|$from" >> "$M/nodes"
 	[ "$type" != disk ] || { echo "an old table" > "$M/content/${path#/dev/}.first"; echo "an old table" > "$M/content/${path#/dev/}.last"; }
 	for ((kv = 1; kv <= parts; kv++)); do node "$path$([[ "$path" != *[0-9] ]] || echo p)$kv" part 1073741824 "$path" "partn=$kv"; done
 }
@@ -510,7 +523,7 @@ defaults() {
 	: > "$M/nodes"; : > "$M/volumes"; : > "$M/closed"; : > "$M/mounted"; : > "$M/out"; : > "$M/asked"; echo 0 > "$M/steps"
 	groups=""; copies=""; arrays=""; talos=.; change=.; manifest=.; checked=0; args=""; validate=0; warns=""; missing=""; wrong=""; later=""; udev_busy=0; signal=""; signal_end=""
 	addresses="eth0 inet 192.0.2.10/26"; routes="eth0 4 192.0.2.1"; mac=52:54:00:12:34:56
-	cmdline="console=ttyS0"; cpu="$GOOD_CPU"; memory=65738752; efi=1; secure_boot=0; machine=x86_64
+	cmdline="console=ttyS0"; cpu="$GOOD_CPU"; memory=65738752; uptime=3600; efi=1; secure_boot=0; machine=x86_64
 	config="version: v1alpha1
 machine:
   type: controlplane
@@ -524,14 +537,14 @@ prepare() {
 	local url ctl img
 	printf '%s' "${groups:+$groups$'\n'}" > "$M/groups"; printf '%s' "${copies:+$copies$'\n'}" > "$M/copies"; printf '%s' "${arrays:+$arrays$'\n'}" > "$M/arrays"
 	printf '%s\n' "$addresses" > "$M/addresses"; printf '%s\n' "$routes" > "$M/routes"
-	echo "$cmdline" > "$M/proc/cmdline"; echo "$machine" > "$M/machine"; echo "$missing" > "$M/missing"; echo "$udev_busy" > "$M/udev-busy"; printf '%s' "$signal" > "$M/signal"; printf '%s' "$signal_end" > "$M/signal-end"
+	echo "$cmdline" > "$M/proc/cmdline"; echo "$uptime 7200.00" > "$M/proc/uptime"; echo "$machine" > "$M/machine"; echo "$missing" > "$M/missing"; echo "$udev_busy" > "$M/udev-busy"; printf '%s' "$signal" > "$M/signal"; printf '%s' "$signal_end" > "$M/signal-end"
 	printf 'processor : 0\nflags\t\t: %s\n' "$cpu" > "$M/proc/cpuinfo"
 	printf 'MemTotal: %s kB\nMemAvailable: %s kB\n' 65738752 "$memory" > "$M/proc/meminfo"
 	mkdir -p "$M/proc/sys/kernel/random"; echo 3b241101-e2bb-4255-8caf-4136c566a962 > "$M/proc/sys/kernel/random/boot_id"
 	: > "$M/proc/mounts"; : > "$M/proc/swaps"; echo "Personalities :" > "$M/proc/mdstat"
 	[ "$efi" = 0 ] || { mkdir -p "$M/sys/firmware/efi/efivars"; printf '\006\000\000\000%b' "\\00$secure_boot" > "$M/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"; }
 	echo "$mac" > "$M/sys/class/net/eth0/address"; echo 1 > "$M/sys/class/net/eth0/type"
-	while IFS='|' read -r path type bytes _ _ _ serial _ _ _ _ _ _ _ wwid; do
+	while IFS='|' read -r path type bytes _ _ _ serial _ _ _ _ _ _ _ wwid _; do
 		[ "$type" = disk ] || continue
 		mkdir -p "$M/sys/block/${path#/dev/}/device"
 		echo $((bytes / 512)) > "$M/sys/block/${path#/dev/}/size"
@@ -616,6 +629,10 @@ holds_up() {
 	# (before the first write only what is started for the look)
 	line="$(awk '/^==> writing begins$/ {exit} /^    (wipefs|dd|mkfs|partprobe|sync|pvcreate|vgcreate|lvcreate)/ || /writes to its disks when it starts/ || /^    sgdisk .*\/dev\// || (/^    / && /which fails/)' "$M/out")"
 	[ -z "$line" ] || wrong_with "before the first write: $line"
+	# (the disks are listed when all of them are there, and not before)
+	if grep -q '^lsblk ' "$M/asked"; then
+		[ "$(grep -m 1 -E '^(lsblk|udevadm settle)' "$M/asked")" = "udevadm settle" ] && awk '{exit $1 < 30}' "$M/proc/uptime" || wrong_with "the disks are listed before all of them are there"
+	fi
 	# what was started is stopped
 	[ -z "$(ls "$M/sys/class/block" | grep -vxF -f "$M/ran-before" || true)" ] || wrong_with "still running: $(ls "$M/sys/class/block" | paste -sd' ' -)"
 	# nothing is written to what stays
@@ -644,7 +661,7 @@ holds_up() {
 }
 
 run_case() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system bad=0
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system bad=0
 	M="$WORK/m/$name"; mkdir -p "$M"
 	defaults
 	. "$CASE/case"
@@ -674,7 +691,7 @@ guard_machine() {
 # signal comes there: whatever it is, the disk has both tables and its
 # configuration, or neither table
 guard_steps() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system
 	local n steps how rows="$WORK/steps" bad=0
 	mkdir -p "$rows"
 	step() { # step N HOW
@@ -748,7 +765,7 @@ HOSTILE
 # each row a filter for the specification, and the refusal; nothing else is
 # looked at before it
 guard_part() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system
 	local row flags bad=0 n=0
 	while IFS='@' read -r row flags; do
 		n=$((n + 1)); M="$WORK/m/part-$n"; mkdir -p "$M"
@@ -806,7 +823,7 @@ ROWS
 # guard_file: how the specification comes: cut off in the middle, twice in
 # one file, through a pipe
 guard_file() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system
 	local what bad=0 n=0 rc spec
 	while IFS= read -r what; do
 		n=$((n + 1)); M="$WORK/m/file-$n"; mkdir -p "$M"
@@ -853,7 +870,7 @@ WHAT
 # text of the file, to the byte, wherever it comes from, and the file
 # stays; nothing of Talos is made for it
 guard_others() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory efi secure_boot machine system
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system
 	local f bad=0
 	M="$WORK/m/others"; mkdir -p "$M"
 	defaults

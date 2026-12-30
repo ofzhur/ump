@@ -271,7 +271,11 @@ data](keep-data.md) has `layout: keep-data`, the name no layout can
 have, and nothing else of its own: no key was added for it, and an ump
 from before `--keep-data` reads such a state as any other. The old
 root and the plan that was confirmed are on the server
-(`/etc/ump/install`, `/etc/ump/keep-data.json`).
+(`/etc/ump/install`, `/etc/ump/keep-data.json`). An installation of
+[Talos](talos.md) has no `admin` and no `kernel`, since nobody can log in
+to ask. It is written once Talos answers or the wait for it is over, but
+not when an old system answers in its place. The machine configuration,
+what is in it and where it lies are not in the state.
 `groups` are the server's Ansible groups besides `common`
 ([provisioning](provisioning.md)): set by `ump server reinstall
 --group`, changed by `ump server set --group` and `--ungroup`; the

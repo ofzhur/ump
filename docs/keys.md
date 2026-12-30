@@ -286,6 +286,17 @@ What this does not cover:
   installation](pxe.md#unattended-installations) reports the new
   system's, and that login checks it).
 
+An installation of [Talos](talos.md#who-can-read-the-machine-configuration)
+is stricter, since it carries the keys of a cluster. A rescue system that
+shows no word, or that an earlier run loaded, gets nothing. On the direct
+way your `ssh` has to know the running system's host key. A provider's
+rescue system whose key nothing reports (Hetzner Cloud) is believed for
+Talos too, and so is the provider's own installation (`--erase-all`), and a
+machine that [boots over the network](pxe.md#security) and reports its key
+itself; ump says what goes there. If Hetzner Robot ever reports no host key,
+nobody was told that before, so nothing goes there and ump ends with exit
+code 5.
+
 The provider library checks Robot's for programs ([host
 keys](library.md#host-keys)), and its installation checks the host key
 at every login, at the one for that shutdown where the program knows the

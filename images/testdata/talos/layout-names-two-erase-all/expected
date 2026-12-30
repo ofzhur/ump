@@ -1,4 +1,4 @@
     mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
-install.sh: this machine has 2 disks, and Talos takes one: name it (--disks /dev/nvme0n1): /dev/nvme0n1 (476G SSD EXAMPLE-1), /dev/nvme1n1 (476G SSD EXAMPLE-1)
+install.sh: this machine has 2 disks, and Talos takes one: name it (--disks PATH): /dev/nvme0n1 (476G SSD EXAMPLE-1), /dev/nvme1n1 (476G SSD EXAMPLE-1)
 install.sh: nothing was written to the disks
 (exit status 2)

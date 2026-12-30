@@ -466,6 +466,8 @@ type testEnv struct {
 	// hk plays the host keys and the word of the rescue systems
 	// (hostkey_test.go)
 	hk fakeHostKeys
+	// talos plays Talos and its installer (talos_test.go); nil: none
+	talos *fakeTalos
 
 	// repo is the infrastructure repository ump provisions from: a
 	// directory with ansible.cfg, inventory/ and playbooks/00-base.yml.
@@ -667,7 +669,7 @@ func (e *testEnv) run(stdin string, tty bool, args ...string) (stdout, stderr st
 			e.sshInteractive = append(e.sshInteractive, interactive)
 			return e.sshExit, nil
 		},
-		probe: func(ctx context.Context, addr string) bool { return !e.isDown() },
+		probe: func(ctx context.Context, addr string) bool { return !e.isDown() && !e.talos.runs(addr) },
 		refuses: func(ctx context.Context, addr string) bool {
 			if !e.isDown() {
 				return false
@@ -741,7 +743,11 @@ func (e *testEnv) run(stdin string, tty bool, args ...string) (stdout, stderr st
 			}
 			return e.fakeRun(limit, stdout), nil
 		},
+		dial: e.talos.dial,
 		sshExec: func(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+			if i := slices.Index(argv, "-W"); i >= 0 && strings.HasSuffix(argv[i+1], ":50000") {
+				return e.talos.through(ctx, argv[i+1], stdin, stdout)
+			}
 			in := ""
 			if stdin != nil {
 				b, _ := io.ReadAll(stdin)
@@ -967,6 +973,9 @@ func (e *testEnv) fakeRun(limit string, stdout io.Writer) int {
 func (e *testEnv) remote(argv []string) (stdout, stderr string, code int) {
 	cmd := argv[len(argv)-1]
 	if slices.Contains(argv, "-W") {
+		if e.talos != nil && e.booted && e.talos.after == "" {
+			return "", "channel 0: open failed: connect failed: Connection refused\n", 255
+		}
 		// the SSH port through a jump host answers
 		return "SSH-2.0-OpenSSH_9.9\r\n", "", 0
 	}
@@ -3221,7 +3230,7 @@ provision: {type: ansible-pull, repo: https://git.example.net/infra.git}
 	// local copy: the first run downloads them into the profiles directory
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/profiles/ubuntu-26.04.yaml", "/profiles/ubuntu-24.04.yaml", "/profiles/ubuntu-22.04.yaml", "/profiles/debian-13.yaml", "/profiles/debian-12.yaml", "/profiles/nixos-25.11.yaml", "/profiles/archlinux.yaml", "/profiles/cachyos.yaml", "/profiles/freebsd-15.1.yaml", "/profiles/freebsd-14.5.yaml", "/profiles/layouts.yaml", "/profiles/firewalls.yaml", "/profiles/networks.yaml", "/profiles/users.yaml", "/profiles/userdata.yaml":
+		case "/profiles/ubuntu-26.04.yaml", "/profiles/ubuntu-24.04.yaml", "/profiles/ubuntu-22.04.yaml", "/profiles/debian-13.yaml", "/profiles/debian-12.yaml", "/profiles/nixos-25.11.yaml", "/profiles/archlinux.yaml", "/profiles/cachyos.yaml", "/profiles/freebsd-15.1.yaml", "/profiles/freebsd-14.5.yaml", "/profiles/talos-1.15.yaml", "/profiles/talos-1.14.yaml", "/profiles/layouts.yaml", "/profiles/firewalls.yaml", "/profiles/networks.yaml", "/profiles/users.yaml", "/profiles/userdata.yaml":
 			data, _ := os.ReadFile(filepath.Join("..", "..", "profiles", filepath.Base(r.URL.Path)))
 			w.Write(data)
 		default:
@@ -3854,7 +3863,7 @@ func TestConfigOSUpdate(t *testing.T) {
 	if _, _, code := e.run("", false, "config", "os", "list"); code != 0 {
 		t.Fatal("first list failed")
 	}
-	if out, _, code := e.run("", false, "config", "os", "update"); code != 0 || !strings.Contains(out, "ubuntu-26.04.yaml: up to date\nubuntu-24.04.yaml: up to date\nubuntu-22.04.yaml: up to date\ndebian-13.yaml: up to date\ndebian-12.yaml: up to date\nnixos-25.11.yaml: up to date\narchlinux.yaml: up to date\ncachyos.yaml: up to date\nfreebsd-15.1.yaml: up to date\nfreebsd-14.5.yaml: up to date\nlayouts.yaml: updated\nfirewalls.yaml: updated\nnetworks.yaml: up to date\nusers.yaml: updated\n") {
+	if out, _, code := e.run("", false, "config", "os", "update"); code != 0 || !strings.Contains(out, "ubuntu-26.04.yaml: up to date\nubuntu-24.04.yaml: up to date\nubuntu-22.04.yaml: up to date\ndebian-13.yaml: up to date\ndebian-12.yaml: up to date\nnixos-25.11.yaml: up to date\narchlinux.yaml: up to date\ncachyos.yaml: up to date\nfreebsd-15.1.yaml: up to date\nfreebsd-14.5.yaml: up to date\ntalos-1.15.yaml: up to date\ntalos-1.14.yaml: up to date\nlayouts.yaml: updated\nfirewalls.yaml: updated\nnetworks.yaml: up to date\nusers.yaml: updated\n") {
 		t.Errorf("update when current: code %d\n%s", code, out)
 	}
 
@@ -3911,7 +3920,7 @@ func TestConfigOSUpdate(t *testing.T) {
 	if out, _, _ := e.run("", false, "config", "user", "list", "--no-headers"); !strings.Contains(out, "ops") || !strings.Contains(out, "ump") {
 		t.Errorf("users after update:\n%s", out)
 	}
-	if out, _, _ := e.run("", false, "config", "os", "list"); !strings.Contains(out, "mine") || strings.Contains(out, "users") {
+	if out, _, _ := e.run("", false, "config", "os", "list"); !strings.Contains(out, "mine") || strings.Contains(out, " users ") {
 		t.Errorf("list after update:\n%s", out)
 	}
 

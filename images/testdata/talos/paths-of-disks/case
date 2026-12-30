@@ -1,0 +1,15 @@
+# which path the refusal names, of the disks of many kinds: SATA; SAS, whose
+# paths have no serial number in them; SAS, where one of them has it, with a
+# blank; two namespaces of one NVMe drive, whose name without a number is the
+# first one's; a disk on SATA that has its link in common with one on USB; a
+# whole disk that belongs to LVM; one with no path at all
+disk sda 4000787030016 tran=sata rota=1 model=EXAMPLE-HDD serial=EXAMPLE-000A links=by-path/pci-0000:00:17.0-ata-1,by-id/wwn-0x5000c500a1b2c3d1,by-id/scsi-SATA_EXAMPLE-HDD_EXAMPLE-000A,by-id/ata-EXAMPLE-HDD_EXAMPLE-000A,by-path/pci-0000:00:17.0-ata-1.0
+disk sdb 4000787030016 tran=sas rota=1 model=EXAMPLE-SAS serial=EXAMPLE-000B links=by-path/pci-0000:03:00.0-sas-phy0-lun-0,by-id/wwn-0x5000c500a1b2c3d2,by-id/scsi-35000c500a1b2c3d2
+disk sdc 4000787030016 tran=sas rota=1 model=EXAMPLE-SAS "serial=EXAMPLE 000C" links=by-id/scsi-35000c500a1b2c3d3,by-id/scsi-SEXAMPLE_EXAMPLE-SAS_EXAMPLE_000C,by-id/wwn-0x5000c500a1b2c3d3,by-path/pci-0000:03:00.0-sas-phy1-lun-0
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE-1 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-1_EXAMPLE-0001,by-id/nvme-EXAMPLE-1_EXAMPLE-0001_1
+disk nvme0n2 512110190592 tran=nvme model=EXAMPLE-1 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-1_EXAMPLE-0001_2
+disk sdd 2000398934016 tran=sata model=EXAMPLE-BOX serial=0123456789ABCDEF links=by-id/ata-EXAMPLE-BOX_0123456789ABCDEF,by-path/pci-0000:00:17.0-ata-2
+disk sde 2000398934016 tran=usb model=EXAMPLE-BOX serial=0123456789ABCDEF links=by-id/ata-EXAMPLE-BOX_0123456789ABCDEF,by-path/pci-0000:00:14.0-usb-0:1
+disk vda 21474836480 tran=virtio links=by-id/lvm-pv-uuid-aaaaaa-0000-0000-0000-0000-0000-aaaaaa,by-path/virtio-pci-0000:00:05.0,by-path/pci-0000:00:05.0
+disk vdb 21474836480 tran=virtio links=by-diskseq/9
+change='.disks = []'

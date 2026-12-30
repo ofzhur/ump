@@ -12,7 +12,7 @@ images and its own way of doing networking. UMP hides all of that behind
 one CLI. `ump server list` shows the servers of every configured account;
 `ump server reinstall NAME` boots a server into UMP's own rescue system,
 erases its disks and installs an operating system (Ubuntu, Debian,
-NixOS, Arch Linux, CachyOS or FreeBSD) the way a profile says, or with
+NixOS, Arch Linux, CachyOS, FreeBSD or Talos) the way a profile says, or with
 `--keep-data` replaces the old system alone and keeps its data volumes
 where they were; `ump ssh NAME` logs in. The result is a homogeneous fleet: the same
 base system, disk layout, users and keys, firewall and interface names on
@@ -112,8 +112,11 @@ sets with the root on ZFS, the same users, keys, interface names and
 firewall rules (as pf), installed through a second rescue system that
 is FreeBSD itself; shown in QEMU so far, on no real server yet, and
 without some of what the others have
-([FreeBSD](docs/oses.md#freebsd)). See [operating
-systems](docs/oses.md).
+([FreeBSD](docs/oses.md#freebsd)). Talos 1.15 and 1.14, the system for
+Kubernetes, is new too and shown in QEMU so far: its own disk image on
+one disk, the others left alone, with a machine configuration that you
+bring in place of users, firewall and userdata
+([Talos](docs/talos.md)). See [operating systems](docs/oses.md).
 
 **Provisioning** follows the installation: run from the root of your
 infrastructure repository, `ump server reinstall` puts the new server
@@ -160,11 +163,13 @@ Linux from its mirrors, see [Arch Linux](docs/oses.md#arch-linux)) and
 `cachyos` (experimental: Arch with CachyOS's x86-64-v3 packages, see
 [CachyOS](docs/oses.md#cachyos)), `freebsd-15.1` and `freebsd-14.5`
 (FreeBSD with its root on ZFS, see [FreeBSD](docs/oses.md#freebsd)),
+`talos-1.15` and `talos-1.14` (Talos on one disk, see
+[Talos](docs/talos.md)),
 the layouts `lvm-linear`,
 `lvm-striped`, `lvm-raid1` and `lvm-example`, and for FreeBSD `zfs`,
 `zfs-mirror` and `zfs-raidz`, the firewalls `default`,
 `web` and `open`, the private network `default` (`10.0.0.0/24`, which
-every published profile but Talos's names) and the user `ump`. They are templates: make your own
+every published profile but those of Talos names) and the user `ump`. They are templates: make your own
 from them (`ump config os create`, `ump config user create`, ...), and
 `ump config os update` refreshes the published ones while keeping yours.
 
@@ -185,6 +190,9 @@ from them (`ump config os create`, `ump config user create`, ...), and
    loader for UEFI and BIOS).
 4. The server reboots into the new system; ump waits until it answers
    over SSH with UMP's key and reports what came up.
+
+[Talos](docs/talos.md) goes on one disk alone, and has no SSH: ump asks
+it for a certificate of its cluster instead.
 
 `--dry-run` stops after the plan. Everything the server fetches (the
 rescue image, the installer, the profiles, the OS image) comes from one
@@ -224,8 +232,8 @@ own](images/rescue/README.md#your-own-storage).
 | [Platforms](docs/platforms.md) | what ump works with: providers, operating systems, configuration management (Ansible) |
 | [ISPs](docs/isps.md) | what each provider type does in detail: IDs, prices, power, reverse DNS, the way into a rescue system, what reinstall needs |
 | [PXE serving](docs/pxe.md) | machines booted over the network on a private network: `pxe.yaml`, sites and jump hosts, unattended installations, `ump pxe serve`, the DHCP server's recipes (dnsmasq, ISC dhcpd, Kea), troubleshooting |
-| [Operating systems](docs/oses.md) | what ump installs out of the box: Ubuntu 26.04, 24.04, 22.04, Debian 13, 12, NixOS 25.11, Arch Linux and CachyOS (experimental), FreeBSD 15.1 and 14.5 (new, shown in QEMU), what every system gets, how each is installed, NixOS configuration and userdata as modules, FreeBSD's two rescue systems and what is not there yet |
-| [Talos](docs/talos.md) | the system for Kubernetes, which ump does not install yet: what it is and is not, the machine configuration and what ump checks and changes in it, from one server to a cluster of one, the network, upgrades |
+| [Operating systems](docs/oses.md) | what ump installs out of the box: Ubuntu 26.04, 24.04, 22.04, Debian 13, 12, NixOS 25.11, Arch Linux and CachyOS (experimental), FreeBSD 15.1 and 14.5 and Talos 1.15 and 1.14 (new, shown in QEMU), what every system gets, how each is installed, NixOS configuration and userdata as modules, FreeBSD's two rescue systems and what is not there yet |
+| [Talos](docs/talos.md) | the system for Kubernetes, from an empty folder to a Ready node: which disk is erased, who can read the machine configuration, what ump checks and changes in it, more control planes and workers, the network, upgrades, what to do when it goes wrong |
 | [Benchmarks](docs/benchmarks.md) | the eight systems on one bare-metal server: installation times, tuning, CPU, memory, disk, network and HTTP results |
 | [Base images](images/base/README.md) | the Ubuntu and Debian systems UMP builds, what they hold and their defaults |
 

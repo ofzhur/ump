@@ -285,7 +285,7 @@ func (a *app) readKeepPlan(ctx context.Context, p *installPlan, e *installEntry)
 // installation that stopped wrote nothing, where its server is and how
 // its old system starts again.
 func (a *app) keepUnwritten(ctx context.Context, p *installPlan) string {
-	return fmt.Sprintf("Nothing was written to the disks of %s, which stays in the UMP rescue system (%s); %s", p.m.Name, p.keep.entry.staging, lowerFirst(a.oldSystemBack(ctx, p)))
+	return a.unwritten(ctx, p, p.keep.entry)
 }
 
 // oldSystemBack says how the old system of a server in the rescue system

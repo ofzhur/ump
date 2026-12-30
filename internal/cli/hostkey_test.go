@@ -36,6 +36,7 @@ import (
 
 	inst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/provider"
+	"github.com/ofzhur/ump/pkg/disks"
 )
 
 // wordArg is what passes the word on in an entry script's command line.
@@ -64,6 +65,9 @@ type fakeHostKeys struct {
 	// shows, when set, is the system whose host key an address shows
 	// instead of the one that runs there
 	shows string
+	// unknown: the user's own known hosts do not have the running system's
+	// (or that of whatever answers there)
+	unknown bool
 }
 
 // reset is the start of a run of ump.
@@ -126,6 +130,9 @@ func sshOption(argv []string, name string) string {
 // writes when it refuses the system comes back.
 func (e *testEnv) checkHostKey(argv []string) (refused string) {
 	addr, file := sshAddr(argv), sshOption(argv, "UserKnownHostsFile")
+	if file == "" && sshOption(argv, "StrictHostKeyChecking") == "yes" && e.hk.unknown {
+		return "No ED25519 host key is known for " + addr + " and you have requested strict checking.\r\nHost key verification failed.\r\n"
+	}
 	if file == "" || file == "/dev/null" {
 		return ""
 	}
@@ -213,7 +220,9 @@ func resetFakeKeys() {
 // "new look", "pinned installer", "unchecked probe".
 func connection(argv []string) string {
 	how := "unchecked"
-	if file := sshOption(argv, "UserKnownHostsFile"); file != "/dev/null" {
+	if file := sshOption(argv, "UserKnownHostsFile"); file == "" && sshOption(argv, "StrictHostKeyChecking") == "yes" {
+		how = "checked"
+	} else if file != "/dev/null" {
 		how = map[string]string{"accept-new": "new", "yes": "pinned"}[sshOption(argv, "StrictHostKeyChecking")]
 	} else if sshOption(argv, "StrictHostKeyChecking") != "no" {
 		how = "odd"
@@ -224,10 +233,20 @@ func connection(argv []string) string {
 		cmd = "version"
 	case cmd == inst.RescueProbe:
 		cmd = "look"
+	case cmd == disks.Command:
+		cmd = "disks"
 	case strings.HasPrefix(cmd, "id -u;"):
 		cmd = "probe"
 	case strings.Contains(cmd, "/kexec-into-rescue.sh"):
 		cmd = "entry"
+	case strings.Contains(cmd, inst.TalosClean):
+		cmd = "clean"
+	case strings.HasSuffix(cmd, "cat > "+inst.SpecPath+")"):
+		cmd = "upload"
+	case cmd == inst.StartCommand(nil), strings.HasPrefix(cmd, inst.StartCommand(nil)+" "):
+		cmd = "start"
+	case cmd == inst.RecordCommand:
+		cmd = "record"
 	case strings.Contains(cmd, "/install/install.sh"):
 		cmd = "installer"
 	case strings.Contains(cmd, "reboot"):
@@ -1669,7 +1688,7 @@ func TestFirstLoginWithSSH(t *testing.T) {
 		t.Errorf("route %+v", r)
 	}
 	srv.commands()
-	if _, err := a.waitForImage(ctx, srv.addr, keyFile, word); err != nil {
+	if _, _, err := a.waitForImage(ctx, provider.Machine{Name: "web-01"}, srv.addr, keyFile, word, false); err != nil {
 		t.Fatalf("%v\n%s", err, errOut.String())
 	}
 	if got := srv.commands(); !slices.Equal(got, []string{inst.VersionCommand}) {
@@ -1748,7 +1767,7 @@ func TestJumpHostWithSSH(t *testing.T) {
 	srv := newSSHD(t, e.key, "2026.10.12\nword "+word+"\n", rsaKey, host)
 	e.port = srv.port
 	e.a.setRoute(srv.addr, sshRoute{jump: jump.hop})
-	if _, err := e.a.waitForImage(context.Background(), srv.addr, e.keyFile, word); err != nil {
+	if _, _, err := e.a.waitForImage(context.Background(), provider.Machine{Name: "web-01"}, srv.addr, e.keyFile, word, false); err != nil {
 		t.Fatalf("%v\n%s", err, e.errOut.String())
 	}
 	if code, msg := e.run(srv.addr); code != 0 || !slices.Equal(srv.commands(), []string{inst.VersionCommand, "uptime"}) {

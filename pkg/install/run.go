@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -458,7 +459,7 @@ func (r *runner) start(ctx context.Context) error {
 			return r.clean(ctx, iinst.TalosClean, err)
 		}
 		// (its answer says whose the file is now)
-		sctx, stop = outlasting(ctx)
+		sctx, stop = iinst.Outlasting(ctx, calledOff)
 	}
 	pctx, cancel := context.WithTimeout(sctx, probeTimeout)
 	out, status, err := r.c.Output(pctx, iinst.RunnerStartCommand(run.ID, in.installerArgs(cp.Disks)))
@@ -495,47 +496,22 @@ func (r *runner) start(ctx context.Context) error {
 }
 
 // send sends the keys and what the installer gets, and fetches the installer:
-// PrepareCommand's status and error. A command goes on in UMP's rescue system
-// when its call is called off, and writes the file it was sent even after a
-// later command removed it. So Talos's file has a command of its own, which
-// comes to its end also where ctx ends meanwhile; over is false where it did
-// not.
+// PrepareCommand's status and error. over is iinst.SendTalos's: false where
+// Talos's file may be written yet.
 func (r *runner) send(ctx context.Context, lw *lineWriter) (status int, over bool, err error) {
-	keys, data := r.in.keys(), bytes.NewReader(r.data)
-	if r.talos == nil {
-		status, err = r.c.Run(ctx, iinst.PrepareCommand(r.spec.Storage, keys), data, lw, lw)
-		return status, true, err
+	run := func(ctx context.Context, command string, stdin io.Reader) (int, error) {
+		return r.c.Run(ctx, command, stdin, lw, lw)
 	}
-	if err := ctx.Err(); err != nil {
-		return -1, true, err
+	if r.talos != nil {
+		return iinst.SendTalos(ctx, run, r.spec.Storage, r.in.keys(), r.data, calledOff)
 	}
-	octx, stop := outlasting(ctx)
-	defer stop()
-	status, err = r.c.Run(octx, iinst.UploadCommand(keys), data, lw, lw)
-	switch {
-	case octx.Err() != nil:
-		return -1, false, ctx.Err()
-	case err != nil && ctx.Err() != nil:
-		return -1, true, ctx.Err()
-	case err == nil && status == 0:
-		status, err = r.c.Run(ctx, iinst.FetchCommand(r.spec.Storage), nil, lw, lw)
-	}
+	status, err = run(ctx, iinst.PrepareCommand(r.spec.Storage, r.in.keys()), bytes.NewReader(r.data))
 	return status, true, err
 }
 
 // calledOff is how long a command goes on that has to come to its end where
-// the installation is called off (outlasting). It takes a moment.
+// the installation is called off (iinst.Outlasting). It takes a moment.
 var calledOff = iinst.TalosCleanTime / 2
-
-// outlasting is a context that ends calledOff after ctx.
-func outlasting(ctx context.Context) (context.Context, context.CancelFunc) {
-	octx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() {
-		sleep(octx, calledOff)
-		cancel()
-	})
-	return octx, func() { stop(); cancel() }
-}
 
 // unanswered is the end of a start that gave no answer. Where the runner has
 // no such run that goes on, no installer reads the machine configuration, and

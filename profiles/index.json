@@ -69,6 +69,22 @@
       "family": "freebsd",
       "archs": ["amd64", "arm64"],
       "description": "FreeBSD 14.5 on every disk as one ZFS pool; the sudo user ump with your keys, no root over SSH; ICMP and SSH open, nothing else."
+    },
+    {
+      "name": "talos-1.15",
+      "os": "talos-1.15",
+      "family": "talos",
+      "archs": ["amd64", "arm64"],
+      "needs": ["machine-config"],
+      "description": "Talos 1.15, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration."
+    },
+    {
+      "name": "talos-1.14",
+      "os": "talos-1.14",
+      "family": "talos",
+      "archs": ["amd64", "arm64"],
+      "needs": ["machine-config"],
+      "description": "Talos 1.14, the system for Kubernetes, on one disk; no SSH and no users. Each installation needs a machine configuration."
     }
   ],
   "sets": ["layouts.yaml", "firewalls.yaml", "networks.yaml", "users.yaml", "userdata.yaml"]

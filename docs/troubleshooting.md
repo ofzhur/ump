@@ -25,6 +25,7 @@ stopped:
 | FreeBSD: the second rescue system | `==> staged:`, `Rebooting ... into the UMP FreeBSD rescue system`, `Waiting for the UMP FreeBSD rescue system ... up after ...` | exit 5 after the wait: the disks hold that rescue system alone, see [the FreeBSD rescue system does not answer](#the-freebsd-rescue-system-does-not-answer) |
 | FreeBSD: the installation there | the `==>` lines of the installer for FreeBSD | exit 1 (5 when the connection ended); the server stays in the FreeBSD rescue system (`ump ssh NAME --staging`). The message says when that installer wrote nothing; after a failure a reboot finds no system. The same command again starts over through the provider's rescue system |
 | The first boot | `Waiting for ... the new system` | exit 5: see [the installed system does not boot](#the-installed-system-does-not-boot) |
+| Talos: the first boot | `Waiting for Talos ...` | exit 5: it is installed, and nothing answers on port 50000. A firewall in front of that port is the first thing to look at: [Talos does not answer](talos.md#talos-does-not-answer). Another system may answer in its place: [what the last line means](talos.md#what-the-last-line-means) |
 
 ## Getting a server back
 

@@ -3,7 +3,7 @@ name: ump
 description: Operate servers with UMP (ump, the Universal Machine Provisioner) - list the servers of every provider account, show one, install or reinstall an operating system on a bare-metal server, cloud VM or PXE machine, boot it into a rescue system, reboot, stop or start it, set its reverse DNS, provision it with the Ansible playbooks of an infrastructure repository after the installation, and keep the fleet inventory (what changed, prices, attributes, groups, the Ansible inventory). Use when asked to add, install, reinstall, rescue, power or inspect a server that ump manages, to run ump provision, or when a task mentions ump, ump.zhurko.de or a server at Hetzner, OVHcloud, Vultr, Linode or DigitalOcean that ump lists.
 license: Apache-2.0
 metadata:
-  ump-version: ">=0.8.0 <0.14"
+  ump-version: ">=0.8.0 <0.15"
 ---
 
 # Operating servers with UMP
@@ -23,7 +23,7 @@ https://github.com/ofzhur/ump/blob/main/docs/cli.md.
 Before the first action in a session:
 
 ```sh
-ump version                        # which ump; the skill is written for 0.8 to 0.11
+ump version                        # which ump; the skill is written for 0.8 to 0.14
 ump config isp list                # the provider accounts, where their secrets come from (never the values)
 ump config state view              # where the state lives: ~/.config/ump, or a shared backend
 ump server list                    # every server of every account; exit 4 = an account could not be listed
@@ -52,7 +52,10 @@ and need `ansible.cfg`, `inventory/` and `playbooks/` there
    `--unattended` and `ump config pxe apply` arm the same for the next
    boot. Run them only for servers the human approved by name, after
    showing the plan (section 4), one server at a time unless the
-   approval names a batch.
+   approval names a batch. A Talos profile (ump 0.14) erases one disk and
+   leaves the others: name that disk with `--disks` and in the plan.
+   `--erase-all` erases them all and is the human's decision, never your
+   answer to a refusal.
 4. **`--dry-run` is not harmless.** It brings the server into the UMP
    rescue system (a kexec from the running system, or a reset into the
    provider's rescue system), so the running system stops serving; the
@@ -74,7 +77,10 @@ and need `ansible.cfg`, `inventory/` and `playbooks/` there
    those files; use ump commands, which show where a secret comes from,
    not its value. `ump server rescue -o json` prints a provider's rescue
    password where the provider issues one: do not use `-o json` there
-   unless you need it, and never repeat the password.
+   unless you need it, and never repeat the password. A Talos machine
+   configuration (`controlplane.yaml`, `worker.yaml`), a `talosconfig` and
+   a `kubeconfig` hold the keys of a cluster: pass their paths to ump and
+   `talosctl`, never read, print or copy them.
 7. **No improvisation on servers.** Change a server through ump, the
    repository's playbooks or a runbook, not with hand-written commands
    over `ump ssh`. Diagnostic commands over `ump ssh` and in the rescue
@@ -135,7 +141,8 @@ End with:
 - what was verified: `ump server list NAME` shows the OS and
   `installed_at`, `ump ssh NAME -- hostnamectl` answers, the
   provisioning recap (`Provisioned N hosts, M changed`, nothing failed
-  or unreachable);
+  or unreachable); a Talos server has no SSH and is not provisioned:
+  ump's last line says whether it showed its certificate;
 - what changed in the repository (host files written; committing them
   is the repository owner's step unless the task says otherwise);
 - what is left for a human: servers left in the rescue system, failed or

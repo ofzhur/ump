@@ -69,12 +69,13 @@ server (--profile, --layout, --group and the others), or in a plan file
 The keys are the flags' names (profile, layout, firewall, os, hostname,
 private-network, private-ip, timezone, disks, ssh-key, set, user,
 userdata, group, ipv6, mitigations, via, storage, keep-data, root,
-keep-root, format), with a list for a repeatable one; a server's value
-replaces that of defaults. Any other key, a key without a value and a
-second YAML document are refused, and so is one of these flags on the
-command line with --plan; private-ip (NETWORK=ADDRESS, or ADDRESS alone
-in the server's only network) goes with one server alone (not in
-defaults, not with several on the command line).
+keep-root, format, machine-config, network-from-config, erase-all), with
+a list for a repeatable one; a server's value replaces that of defaults.
+Any other key, a key without a value and a second YAML document are
+refused, and so is one of these flags on the command line with --plan;
+private-ip (NETWORK=ADDRESS, or ADDRESS alone in the server's only
+network) goes with one server alone (not in defaults, not with several on
+the command line).
 
 Every check comes first, and a failure stops ump (exit status 2) before
 any server is touched: each server is resolved, once; its profile,
@@ -120,6 +121,12 @@ installations of all servers start, the ones that wipe their disks
 too; a no ends the run with nothing written anywhere (exit status 3).
 A server whose plan the installer refused is a failed installation;
 the others go on.
+
+A server that gets Talos (--machine-config, as with reinstall) has one
+disk erased, and nobody is asked which: --disks names it, --erase-all
+takes them all, or the server has one. Several workers take one file,
+where it names no host. Talos has no SSH, so ump provision leaves these
+servers out.
 
 --unattended installs every server as reinstall --unattended installs
 one (PXE machines): one question for all, all armed under their locks
@@ -195,8 +202,10 @@ type multiServer struct {
 	installResult `yaml:",inline"`
 	Installed     bool   `json:"installed" yaml:"installed"`
 	Reason        string `json:"reason,omitempty" yaml:"reason,omitempty"`
-	// ref is the server as named
-	ref string
+	// ref is the server as named; talos: it gets Talos, which nothing
+	// provisions
+	ref   string
+	talos bool
 }
 
 // multiResult is what multiinstall reports: the servers in order, and
@@ -260,6 +269,16 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 			return e.inPlan(err)
 		}
 	}
+	allTalos, err := a.machineConfigs(cmd, entries, o.yes)
+	if err != nil {
+		return err
+	}
+	if allTalos {
+		if pattern != "" || len(named) > 0 {
+			return usageErrorf(cmd, talosHosts)
+		}
+		o.noProvision = true
+	}
 	ctx := cmd.Context()
 	repo, run, inv, unchecked, err := a.installRepo(ctx, o.noProvision || noWait, named, pattern)
 	if err != nil {
@@ -289,26 +308,31 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 	}()
 
 	// one table, one question
-	// noBack are those of them that get FreeBSD, which no reinstall by
-	// ump leaves again there
-	var noRescue, noBack []string
+	// noBack are those of them that get FreeBSD or Talos, which no
+	// reinstall by ump leaves again there
+	var noRescue []string
+	noBack := map[string][]string{}
 	for _, p := range plans {
 		a.warnNoRescue(p.m, p.prov)
 		a.warnPreflight(ctx, p.m, p.prov)
 		if noRescueWarning(p.m, p.prov) != "" {
 			noRescue = append(noRescue, p.ref)
-			if profile.Family(p.spec.OS) == "freebsd" {
-				noBack = append(noBack, p.ref)
-			}
+			family := profile.Family(p.spec.OS)
+			noBack[family] = append(noBack[family], p.ref)
 		}
 	}
 	if !unattended {
-		// once per provider
-		noted := map[string]bool{}
+		// once per provider; keys: a machine configuration goes there too
+		noted, keys := map[string]bool{}, map[string]string{}
+		for _, p := range plans {
+			if p.talos != nil {
+				keys[believedNote(p.m, p.prov, p.via)] = believedKeys
+			}
+		}
 		for _, p := range plans {
 			if n := believedNote(p.m, p.prov, p.via); n != "" && !noted[n] {
 				noted[n] = true
-				fmt.Fprintln(a.stderr, n)
+				fmt.Fprintln(a.stderr, n+keys[n])
 			}
 		}
 	}
@@ -328,22 +352,41 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 	}
 	voids := ""
 	for _, p := range plans {
+		if p.talos != nil {
+			for _, line := range append(p.talos.says(p), p.talos.erased(p, false)) {
+				fmt.Fprintf(a.stderr, "%s: %s\n", p.ref, line)
+			}
+		}
 		if p.disks != nil {
 			fmt.Fprintf(a.stderr, "The installation on %s may erase %s.\n", p.m.Name, p.disks.Words)
 		}
 		voids += a.voids(p.armed, p.ref)
 	}
 	question := fmt.Sprintf("Install on these %s? Every disk of each is erased.", plural(len(plans), "server"))
+	// the servers where Talos takes one disk
+	but, ones := "", oneDiskNames(plans)
+	if len(ones) > 0 {
+		but = strings.Join(ones, ", ") + " (Talos), where one disk is and the others stay as they are"
+		question = fmt.Sprintf("Install on these %s? Every disk of each is erased, but for %s.", plural(len(plans), "server"), but)
+		but += ", and "
+	}
 	// the servers that keep their data: nothing is written there before
 	// the second question, about their plans
 	keeps := keepNames(plans)
 	switch {
 	case unattended:
 		question = fmt.Sprintf("Erase these %s at their next boot and install them unattended?", plural(len(plans), "server"))
+	case len(ones) == len(plans):
+		question = fmt.Sprintf("Install on these %s? One disk of each is erased; the others stay as they are.", plural(len(plans), "server"))
 	case len(keeps) == len(plans):
 		question = fmt.Sprintf("Reinstall these %s? Their data is kept: no disk is wiped. Each is shut down (not always cleanly: services that write to the volumes that are kept are best stopped first) and boots the rescue system, where the installer finds the old system and plans what it formats and what it keeps; nothing is written to a disk until you confirm the plans.", plural(len(plans), "server"))
 	case len(keeps) > 0:
-		question = fmt.Sprintf("Install on these %s? Every disk of each is erased, but for %s (keep-data): there the running system is shut down (not always cleanly: services that write to the volumes that are kept are best stopped first), the installer plans in the rescue system, and nothing is written to a disk until you confirm the plans; the other installations start after that.", plural(len(plans), "server"), strings.Join(keeps, ", "))
+		question = fmt.Sprintf("Install on these %s? Every disk of each is erased, but for %s%s (keep-data): there the running system is shut down (not always cleanly: services that write to the volumes that are kept are best stopped first), the installer plans in the rescue system, and nothing is written to a disk until you confirm the plans; the other installations start after that.", plural(len(plans), "server"), but, strings.Join(keeps, ", "))
+	}
+	for _, p := range plans {
+		if p.talos != nil {
+			question += p.talos.stockWords(p, p.ref)
+		}
 	}
 	question += voids
 	switch len(noRescue) {
@@ -353,12 +396,14 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 	default:
 		question += " " + strings.Join(noRescue, ", ") + " have no rescue system to fall back on: a failed installation is yours to recover."
 	}
-	switch len(noBack) {
-	case 0:
-	case 1:
-		question += " FreeBSD cannot be left again from " + noBack[0] + ": the next reinstall of this server is the provider's."
-	default:
-		question += " FreeBSD cannot be left again from " + strings.Join(noBack, ", ") + ": the next reinstall of these servers is the provider's."
+	for _, of := range [][2]string{{"freebsd", "FreeBSD"}, {"talos", "Talos"}} {
+		switch from := noBack[of[0]]; len(from) {
+		case 0:
+		case 1:
+			question += " " + of[1] + " cannot be left again from " + from[0] + ": the next reinstall of this server is the provider's."
+		default:
+			question += " " + of[1] + " cannot be left again from " + strings.Join(from, ", ") + ": the next reinstall of these servers is the provider's."
+		}
 	}
 	switch {
 	case noWait:
@@ -488,20 +533,33 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 	}()
 
 	res := multiResult{Servers: make([]multiServer, len(plans))}
+	// done are the servers to record, and hosts those of them that have a
+	// part in the provisioning, records by name
 	var failed, records []string
-	var done []serverRecord
+	var done, hosts []serverRecord
 	for i, p := range plans {
 		oc := outcomes[i]
-		s := multiServer{installResult: oc.result, Installed: oc.err == nil && !o.dryRun, ref: p.ref}
-		s.Playbooks = run.playbooks
+		s := multiServer{installResult: oc.result, Installed: oc.err == nil && !o.dryRun, ref: p.ref, talos: p.talos != nil}
+		if p.talos == nil {
+			s.Playbooks = run.playbooks
+		}
 		if oc.err != nil {
 			s.Reason = oc.err.Error()
 			if errors.Is(oc.err, context.Canceled) {
 				s.Reason = "interrupted"
 			}
 			failed = append(failed, p.ref)
-		} else if oc.record != nil {
+		}
+		switch {
+		case oc.record == nil:
+		case p.talos != nil:
+			// (also beside an error: startTalos)
 			done = append(done, *oc.record)
+			if oc.err != nil {
+				s.Reason += "; " + p.spec.OS + onItsDisk
+			}
+		default:
+			done, hosts = append(done, *oc.record), append(hosts, *oc.record)
 			records = append(records, p.ref)
 		}
 		res.Servers[i] = s
@@ -517,22 +575,34 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 	// what was installed is recorded, also after an interrupt
 	case !a.recordInstallations(context.WithoutCancel(ctx), done):
 		for i, s := range res.Servers {
-			if s.Installed {
+			switch {
+			case !s.Installed:
+				res.Servers[i].Reason = strings.Replace(s.Reason, onItsDisk, " is on its disk and not recorded; record it (see above)", 1)
+			case plans[i].talos != nil:
+				res.Servers[i].Reason = "installed but not recorded; record it (see above)"
+			default:
 				res.Servers[i].Reason = "installed but not recorded, and the inventory comes from the record; record it (see above)"
 			}
+		}
+		if len(hosts) == 0 {
+			break
 		}
 		if o.noProvision {
 			fmt.Fprintln(a.stderr, "Not provisioned (--no-provision), nor in the inventory as installed: the inventory comes from the record; record it.")
 			break
 		}
 		provErr = withExit(exitProvision, fmt.Errorf("provisioning failed: %s installed but not recorded, and the inventory comes from the record; record it and run ump provision", namesAre(records)))
+	case len(hosts) == 0:
+		if !o.noProvision {
+			fmt.Fprintln(a.stderr, "Not provisioned: of these servers only Talos is installed, which has no SSH.")
+		}
 	case interrupted != nil:
 		why := "interrupted before the provisioning; run ump provision"
 		if o.noProvision {
 			why = "interrupted; the host files are not written"
 		}
 		for i, s := range res.Servers {
-			if s.Installed {
+			if s.Installed && plans[i].talos == nil {
 				res.Servers[i].Reason = why
 			}
 		}
@@ -542,11 +612,11 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 		}
 		fmt.Fprintf(a.stderr, "Interrupted: %s installed and recorded; the next ump provision includes %s.\n", namesAre(records), them)
 	case o.noProvision && repo != nil:
-		hosts := make([]hostEntry, len(done))
-		for i, r := range done {
-			hosts[i] = hostEntry{r.record.Hostname, append([]string{commonGroup}, r.groups...), a.inventoryVars(cfg, r.m, r.record, r.private)}
+		written := make([]hostEntry, len(hosts))
+		for i, r := range hosts {
+			written[i] = hostEntry{r.record.Hostname, append([]string{commonGroup}, r.groups...), a.inventoryVars(cfg, r.m, r.record, r.private)}
 		}
-		if err := a.addToInventory(ctx, cfg, repo, "installing "+strings.Join(records, ", "), hosts); err != nil {
+		if err := a.addToInventory(ctx, cfg, repo, "installing "+strings.Join(records, ", "), written); err != nil {
 			provErr = withExit(exitCodeFor(err), fmt.Errorf("%s installed and recorded, but not all written into the inventory: %w", namesAre(records), err))
 			break
 		}
@@ -558,15 +628,15 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 		}
 		fmt.Fprintf(a.stderr, "Not provisioned (--no-provision), and no host files (%s): ump provision, run from the infrastructure repository, writes them and includes the servers; where ump is the inventory, they are in it already.\n", why)
 	default:
-		known := make([]provider.Machine, len(done))
-		for i, r := range done {
+		known := make([]provider.Machine, len(hosts))
+		for i, r := range hosts {
 			known[i] = r.m
 		}
 		prov, err := a.provision(ctx, cfg, repo, run, "provision after installing "+strings.Join(records, ", "), known)
 		res.Provision = prov
 		all := true
 		for i, s := range res.Servers {
-			if !s.Installed {
+			if !s.Installed || plans[i].talos != nil {
 				continue
 			}
 			own, ran := recapOf(prov, s.Hostname)
@@ -644,10 +714,14 @@ func recapOf(res *provisionResult, host string) (hostRecap, bool) {
 	return r, ok
 }
 
+// onItsDisk ends the reason of a server whose installation ended with an error
+// once the disk held Talos: INSTALLED says no, and the old system is gone.
+const onItsDisk = " is on its disk and recorded"
+
 // multiSummary prints the result as a table: per server whether it was
 // installed (dry-run for a plan alone, armed for an unattended
-// installation not waited for) and provisioned (- where nothing ran),
-// and why not.
+// installation not waited for) and provisioned (- where nothing ran, and
+// for Talos), and why not.
 func (a *app) multiSummary(res multiResult, dryRun, provisioning bool) error {
 	rows := make([][]string, 0, len(res.Servers))
 	for _, s := range res.Servers {
@@ -660,13 +734,17 @@ func (a *app) multiSummary(res multiResult, dryRun, provisioning bool) error {
 		case dryRun && s.Reason == "":
 			installed = "dry-run"
 		}
-		if s.Installed && provisioning {
+		reason := s.Reason
+		if reason == "" {
+			reason = s.Unconfirmed
+		}
+		if s.Installed && provisioning && !s.talos {
 			provisioned = "no"
 			if s.Provisioned {
 				provisioned = "yes"
 			}
 		}
-		rows = append(rows, []string{s.ref, s.Hostname, installed, provisioned, s.Reason})
+		rows = append(rows, []string{s.ref, s.Hostname, installed, provisioned, reason})
 	}
 	return writeTable(a.stdout, []string{"SERVER", "HOSTNAME", "INSTALLED", "PROVISIONED", "REASON"}, rows, false)
 }
@@ -841,6 +919,9 @@ func (a *app) planInstalls(cmd *cobra.Command, cfg *config.Config, repo *infraRe
 		hosts := map[string]inventoryHost{}
 		var with []string
 		for _, p := range plans {
+			if p.talos != nil {
+				continue
+			}
 			hosts[p.hostname] = inventoryHost{m: p.m, groups: p.inGroups()}
 			with = append(with, p.hostname+" in "+strings.Join(p.inGroups(), ", "))
 		}
@@ -950,7 +1031,8 @@ func (a *app) installAll(cmd *cobra.Command, cfg *config.Config, plans []*instal
 
 // installOne runs one installation of multiinstall under its server's
 // lock, which unlock releases: a completed installation keeps it, for its
-// provisioning; one whose installer did not write the disks gives its
+// provisioning, and so does one of Talos that is on the disk but ended with
+// an error (startTalos), for its record; one whose installer did not write the disks gives its
 // private address back before it lets the lock go.
 func (a *app) installOne(cmd *cobra.Command, p *installPlan, r installRun, unlock func()) installOutcome {
 	result, record, err := a.runInstall(cmd, p, r)
@@ -1072,6 +1154,7 @@ func planOptions(v plan.Values) installOptions {
 		disks: strings.Join(v.Disks, ","), keyFiles: v.SSHKey, sets: v.Set, users: v.User, userdata: v.Userdata,
 		groups: groupFlags(v.Group), ipv6: v.IPv6 != nil && *v.IPv6, mitigations: v.Mitigations != nil && *v.Mitigations,
 		keepData: v.KeepData != nil && *v.KeepData, root: str(v.Root), keepRoot: v.KeepRoot != nil && *v.KeepRoot, format: v.Format,
+		machineConfig: str(v.MachineConfig), networkFromConfig: v.NetworkFromConfig != nil && *v.NetworkFromConfig, eraseAll: v.EraseAll != nil && *v.EraseAll,
 	}
 	if o.via == "" {
 		o.via = "auto"

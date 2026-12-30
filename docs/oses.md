@@ -10,7 +10,9 @@ a rolling release, from its mirrors with the packages of the day, as is
 CachyOS, Arch with packages built for newer CPUs (experimental).
 FreeBSD is its release's own distribution sets, from UMP's storage,
 with its root on ZFS ([FreeBSD](#freebsd): new, and shown in QEMU
-only so far). They work on amd64 and
+only so far). [Talos](#talos), the system for Kubernetes, is its own
+disk image, and is configured by a file of its own (new as well, and
+shown in QEMU only so far). They work on amd64 and
 arm64 (Arch Linux and CachyOS on amd64 only), boot from UEFI and,
 on amd64, from BIOS, and are meant to be used as they are: pick one, and
 the machine is a well-kept server a few minutes later.
@@ -24,6 +26,7 @@ $ ump server reinstall web-01 --profile nixos-25.11 --no-provision   # NixOS
 $ ump server reinstall web-01 --profile archlinux                    # Arch Linux
 $ ump server reinstall web-01 --profile cachyos                      # CachyOS
 $ ump server reinstall web-01 --profile freebsd-15.1                 # FreeBSD
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml   # Talos
 $ ump server reinstall web-01 --os ubuntu-24.04                      # another Ubuntu, same profile
 ```
 
@@ -39,6 +42,8 @@ $ ump server reinstall web-01 --os ubuntu-24.04                      # another U
 | `cachyos` | CachyOS, experimental: Arch Linux with packages built for x86-64-v3 and CachyOS's server kernel, rolling, amd64 only | `cachyos` | the same as Arch Linux, with CachyOS's repositories in front |
 | `freebsd-15.1` | FreeBSD 15.1-RELEASE, with its root on ZFS | `freebsd-15.1` | the release's distribution sets and a pinned set of packages from the storage, by FreeBSD's own tools in a second rescue system, [the UMP FreeBSD rescue system](#two-rescue-systems-on-the-way) |
 | `freebsd-14.5` | FreeBSD 14.5-RELEASE, the same | `freebsd-14.5` | the same |
+| `talos-1.15` | Talos 1.15, the system for Kubernetes: no SSH, no users, on one disk | `talos-1.15` | Talos's own disk image, fetched from its makers and checked against the storage's manifest, with your [machine configuration](talos.md) |
+| `talos-1.14` | Talos 1.14, the same | `talos-1.14` | the same |
 
 `ump config os create` lists what the storage offers (its
 `os/index.json`), and [profiles](profiles.md#choosing-the-operating-system) says how a
@@ -49,7 +54,8 @@ profile, a server's own setting or `--os` picks one.
 Whichever system it is, ump installs it the same way, from the same
 [profile](profiles.md), from UMP's own rescue system (the Linux
 systems below; [FreeBSD](#freebsd) has the same profile, what is
-FreeBSD's in place of each, and not all of it yet):
+FreeBSD's in place of each, and not all of it yet; [Talos](#talos) has
+none of this but the way to the server):
 
 - **Disks** as the [layout](disk-layouts.md) says: partitions, md
   arrays, LVM with linear, striped or mirrored volumes, on whatever
@@ -676,11 +682,30 @@ asks for its source, and what the storage has for it, is in
 host; `images/test-install.sh freebsd-15.1` runs the chain in QEMU
 without ump, `make freebsd-install-test` the installer for FreeBSD.
 
+## Talos
+
+`talos-1.15` and `talos-1.14` install [Talos](talos.md), the Linux
+system that runs Kubernetes and nothing else. It is unlike the others:
+
+- **It takes one disk**, erased whole, and leaves the others as they
+  are. With several disks you name the one.
+- **It has no SSH, no users, no shell.** A certificate and the program
+  `talosctl` are the way in.
+- **A file of yours, the machine configuration, says everything else**
+  (`--machine-config`). It holds the keys of the cluster, and ump keeps
+  it nowhere.
+- **Ansible has no part in it**: ump leaves such a server out of the
+  inventory.
+
+[Talos](talos.md) has the way from an empty folder to a Ready node, and
+what to know before a disk is erased. The disk image and `talosctl` come
+from Talos's own servers. The storage holds a [manifest with their
+sums](../images/talos/README.md).
+
 ## More systems
 
-[Talos](talos.md), the system for Kubernetes, has a profile with its disk
-layout; this version of ump does not install it yet. cloud-init images
-may follow, with a userdata type of their own. An image of your own
-works too: the [storage layout](../images/rescue/README.md#your-own-storage)
-says what an `os/<name>/<arch>/` directory must hold, and any `os` name
-that follows it can be installed.
+cloud-init images may follow, with a userdata type of their own. An image
+of your own works too: the [storage
+layout](../images/rescue/README.md#your-own-storage) says what an
+`os/<name>/<arch>/` directory must hold, and any `os` name that follows
+it can be installed.

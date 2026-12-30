@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"net/url"
 	"regexp"
@@ -247,11 +248,7 @@ func (in *Installation) planTalos() (*iinst.TalosPlan, error) {
 	o := iinst.TalosOptions{Provider: in.Machine.Provider, Hostname: in.Spec.Hostname, OwnHostname: true, NetworkFromConfig: in.NetworkFromConfig}
 	o.Address, _ = netip.ParseAddr(in.address())
 	if u := in.Spec.Network.Uplink; u != nil {
-		for _, s := range u.DNS {
-			if a, err := netip.ParseAddr(s); err == nil { // (ValidateUplink refuses others)
-				o.Nameservers = append(o.Nameservers, a)
-			}
-		}
+		o.Nameservers = iinst.Resolvers(u.DNS)
 	}
 	plan, err := iinst.PlanTalos(c, o)
 	if refused := (*iinst.TalosNetworkError)(nil); errors.As(err, &refused) {
@@ -476,21 +473,18 @@ func (r *runner) remove(ctx context.Context, command string) error {
 }
 
 // still runs f, which asks UMP's rescue system, where ctx ended too, and once
-// more over a new connection where it fails. It takes TalosCleanTime at most.
+// more over a new connection where it fails (iinst.Still).
 func (r *runner) still(ctx context.Context, f func(context.Context) error) error {
-	var err error
-	for range 2 {
-		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iinst.TalosCleanTime/2)
-		if err = r.connect(tctx); err == nil {
-			err = f(tctx)
-		}
-		cancel()
+	return iinst.Still(ctx, func(ctx context.Context) error {
+		err := r.connect(ctx)
 		if err == nil {
-			return nil
+			err = f(ctx)
 		}
-		r.drop()
-	}
-	return err
+		if err != nil {
+			r.drop()
+		}
+		return err
+	})
 }
 
 // verifyTalos is Verify for Talos, which has no SSH: its API shows a
@@ -508,47 +502,25 @@ func (in *Installation) verifyTalos(ctx context.Context, cp *Checkpoint) error {
 	}
 	in.say(step, "Waiting for Talos on %s to show a certificate of its cluster on port %d (up to %s)%s.", cp.Address, iinst.TalosPort, fmtWait(w.System), also)
 	start := time.Now()
-	deadline := start.Add(w.System)
-	var last iinst.TalosAnswer
-	for {
-		answer, whole := in.askTalos(ctx, cp.Address, cas, deadline)
-		if whole || last == iinst.TalosNothing {
-			// (a try that the end of the wait cut short says less than the
-			// one before it)
-			last = answer
-		}
-		switch answer {
-		case iinst.TalosConfirmed:
-			cp.takeTalos("")
-			in.say(step, "%s is up after %s: %s, hostname %s; its certificate is the cluster's.", name, time.Since(start).Round(time.Second), cp.System.Name, in.Spec.Hostname)
-			return in.next(ctx, cp, StepDone)
-		case iinst.TalosOpen:
-			return &worded{name + " runs Talos without a configuration and can be taken over by anyone who reaches port 50000: switch it off or install it again", []error{ErrTalosOpen}}
-		}
-		if err := sleep(ctx, max(0, min(w.Poll, time.Until(deadline)))); err != nil {
-			return err
-		}
-		if !time.Now().Before(deadline) {
-			return in.noTalos(ctx, cp, last)
-		}
+	answer, err := iinst.AwaitTalos(ctx, in.dialTalos(cp.Address), cas, start.Add(w.System), w.Poll)
+	switch {
+	case err != nil:
+		return err
+	case answer == iinst.TalosConfirmed:
+		cp.takeTalos("")
+		in.say(step, "%s is up after %s: %s, hostname %s; its certificate is the cluster's.", name, time.Since(start).Round(time.Second), cp.System.Name, in.Spec.Hostname)
+		return in.next(ctx, cp, StepDone)
+	case answer == iinst.TalosOpen:
+		return &worded{iinst.TalosIsOpen(name), []error{ErrTalosOpen}}
 	}
+	return in.noTalos(ctx, cp, answer)
 }
 
-// askTalos is one try to ask the server at addr. It ends at the deadline
-// at the latest; whole says that it did not have to.
-func (in *Installation) askTalos(ctx context.Context, addr string, cas []*x509.Certificate, deadline time.Time) (answer iinst.TalosAnswer, whole bool) {
-	end := time.Now().Add(iinst.TalosTry)
-	short := end.After(deadline)
-	if short {
-		end = deadline
+// dialTalos makes the connections on which the server at addr is asked.
+func (in *Installation) dialTalos(addr string) func(context.Context) (net.Conn, error) {
+	return func(ctx context.Context) (net.Conn, error) {
+		return in.RescueEntry().dialer()(ctx, "tcp", hostPort(addr, iinst.TalosPort))
 	}
-	ctx, cancel := context.WithDeadline(ctx, end)
-	defer cancel()
-	if conn, err := in.RescueEntry().dialer()(ctx, "tcp", hostPort(addr, iinst.TalosPort)); err == nil {
-		answer = iinst.AskTalos(ctx, conn, cas)
-	}
-	// (a dial that ran into the deadline may be back before ctx notices it)
-	return answer, !short || ctx.Err() == nil && time.Now().Before(end)
 }
 
 // noTalos is the error of a wait in which Talos did not show itself:
@@ -567,7 +539,7 @@ func (in *Installation) noTalos(ctx context.Context, cp *Checkpoint, answer iins
 	}
 	switch {
 	case answer == iinst.TalosOtherCluster:
-		return &worded{"another cluster's Talos answers at " + cp.Address, []error{ErrWaited}}
+		return &worded{iinst.TalosIsOther(cp.Address), []error{ErrWaited}}
 	case key != nil && port == sshPort && in.stillShows(ctx, cp.Address, port, cp.HostKeys.Image):
 		// the reboot did not take: a resume reboots again
 		cp.Step, cp.Started = StepReboot, false
@@ -581,7 +553,7 @@ func (in *Installation) noTalos(ctx context.Context, cp *Checkpoint, answer iins
 		errors.As(refusing(map[string]string{sysRescue: cp.HostKeys.Rescue}, cp.Rescue, nil)("", nil, key), &gone)
 		switch {
 		case gone == nil:
-			return &worded{fmt.Sprintf("the new system is installed, but %s runs another one: SSH answers on port %d, and Talos has none; an old system on a disk that stays may start first", name, port), []error{ErrWaited}}
+			return &worded{iinst.TalosIsNot(name, port), []error{ErrWaited}}
 		case gone.system == sysRunning:
 			return in.oldSystem()
 		}
@@ -589,21 +561,11 @@ func (in *Installation) noTalos(ctx context.Context, cp *Checkpoint, answer iins
 	case cp.Talos.Machine == talos.Worker:
 		return &worded{name + " is installed; " + cp.Talos.waitsFor(), []error{ErrUnconfirmed, ErrWaited}}
 	}
-	also := ""
-	if answer == iinst.TalosElse {
-		also = "; something answers there that is no Talos with a certificate"
-	}
-	return &worded{fmt.Sprintf("Talos does not answer on port %d of %s within %s: look at the server's console; a firewall in front of that port and the network in the machine configuration are the usual causes%s", iinst.TalosPort, cp.Address, wait, also), []error{ErrWaited}}
+	return &worded{iinst.TalosIsSilent(cp.Address, wait, answer), []error{ErrWaited}}
 }
 
 // waitsFor says why nobody can ask a worker yet.
-func (t *TalosCheckpoint) waitsFor() string {
-	where := ""
-	if t.Endpoint != "" {
-		where = " at " + t.Endpoint
-	}
-	return "a worker answers once it reaches its control plane" + where
-}
+func (t *TalosCheckpoint) waitsFor() string { return iinst.TalosWaits(t.Endpoint) }
 
 // takeTalos puts what is known of the new system into the checkpoint; the
 // facts are the installer's record, which nobody can read again.

@@ -524,12 +524,12 @@ func TestTalosTryCutShort(t *testing.T) {
 		return nil, refused
 	}}
 	for range 50 {
-		if answer, whole := in.askTalos(context.Background(), "192.0.2.10", nil, time.Now().Add(2*time.Millisecond)); answer != iinst.TalosNothing || whole {
+		if answer, whole := iinst.TryTalos(context.Background(), in.dialTalos("192.0.2.10"), nil, time.Now().Add(2*time.Millisecond)); answer != iinst.TalosNothing || whole {
 			t.Fatalf("cut short: %v, whole %v", answer, whole)
 		}
 	}
 	in.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, refused }
-	if answer, whole := in.askTalos(context.Background(), "192.0.2.10", nil, time.Now().Add(time.Minute)); answer != iinst.TalosNothing || !whole {
+	if answer, whole := iinst.TryTalos(context.Background(), in.dialTalos("192.0.2.10"), nil, time.Now().Add(time.Minute)); answer != iinst.TalosNothing || !whole {
 		t.Errorf("refused: %v, whole %v", answer, whole)
 	}
 }

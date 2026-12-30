@@ -1,0 +1,8 @@
+# what tells two equal disks apart in the plan: the serial number, the WWID
+# of one that has none or a made-up one, and nothing where there is neither
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE-1 serial=EXAMPLE-0001
+disk nvme1n1 512110190592 tran=nvme model=EXAMPLE-1 serial=EXAMPLE-0002 parts=1
+disk sda 4000787030016 tran=sata rota=1 model=EXAMPLE-HDD wwid=naa.5000c500a1b2c3d4
+disk sdb 4000787030016 tran=sata rota=1 model=EXAMPLE-HDD serial=0123456789ABCDEF wwid=naa.5000c500a1b2c3d5
+disk sdc 4000787030016 tran=sata rota=1 model=EXAMPLE-HDD serial=00000000 wwid=naa.0000000000000000
+checked=1; change='.disks = ["/dev/nvme1n1"] | .erase = ["/dev/sda"]'

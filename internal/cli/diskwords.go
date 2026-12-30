@@ -33,10 +33,12 @@ const disksEnd = 3 * time.Second
 // the question whether it may. It is empty where nobody is asked, where
 // nothing is erased (--dry-run, --keep-data), and where no look at the
 // running system came to an end in time: the question is then the one it
-// is without.
+// is without. A dry run of Talos looks all the same: it leaves the server in
+// the rescue system, and no later run can see that a disk is missing there
+// (talosInstall.missing).
 func (a *app) diskWords(cmd *cobra.Command, p *installPlan, o installOptions) (string, error) {
 	addr := primaryAddress(p.m)
-	if o.yes || o.dryRun || p.keep != nil || addr == "" || a.isTTY == nil || !a.isTTY() {
+	if o.yes || o.dryRun && p.talos == nil || p.keep != nil || addr == "" || a.isTTY == nil || !a.isTTY() {
 		return "", nil
 	}
 	whole := cmd.Context()
@@ -65,6 +67,12 @@ func (a *app) diskWords(cmd *cobra.Command, p *installPlan, o installOptions) (s
 	if s.Word() == disks.NotLooked {
 		return "", nil
 	}
+	if p.talos != nil {
+		p.talos.seen = s
+	}
+	if o.dryRun {
+		return "", nil
+	}
 	words := diskSentence(p.m.Name, s) + " "
 	volumes := p.volumesErased(s)
 	for _, v := range volumes {
@@ -72,7 +80,11 @@ func (a *app) diskWords(cmd *cobra.Command, p *installPlan, o installOptions) (s
 	}
 	// --disks leaves the others alone, and an unattended installation
 	// says by itself what it may erase
-	if len(p.spec.Disks) == 0 && !o.unattended && (s.Word() != disks.Blank || len(volumes) > 0) {
+	all := len(p.spec.Disks) == 0
+	if p.talos != nil {
+		all = p.talos.eraseAll
+	}
+	if all && !o.unattended && (s.Word() != disks.Blank || len(volumes) > 0) {
 		words += "Erase all of it? "
 	}
 	return words, nil
@@ -85,12 +97,13 @@ const maxVolumesNamed = 3
 // erased by the installation of p. A volume does not count for the word and
 // the sentence of a server, since a decision about the disks leaves it
 // alone, but an installer that is told no disks takes every one that is
-// neither USB nor read-only.
+// neither USB nor read-only. Talos takes one, and is said to erase a volume
+// only where it is certain to.
 func (p *installPlan) volumesErased(s *disks.Survey) []string {
 	var said []string
 	for i := range s.Disks {
 		d := &s.Disks[i]
-		if d.Kind != disks.DiskVolume || d.ReadOnly || !p.mayErase(d) {
+		if d.Kind != disks.DiskVolume || d.ReadOnly || !p.mayErase(s, d) {
 			continue
 		}
 		if text := s.DiskSentence(d.Key); text != "" {
@@ -110,9 +123,11 @@ func (p *installPlan) volumesErased(s *disks.Survey) []string {
 // mayErase says whether the installation may erase a disk that nobody named
 // (--disks): an unattended one has a rule of its own, and takes blank disks
 // alone, or those that the machine's last boot reported, by their WWN or
-// serial number.
-func (p *installPlan) mayErase(d *disks.Disk) bool {
+// serial number; and Talos erases one disk (talosInstall.known).
+func (p *installPlan) mayErase(s *disks.Survey, d *disks.Disk) bool {
 	switch {
+	case p.talos != nil:
+		return p.talos.known(p, s, d.Key)
 	case len(p.spec.Disks) > 0:
 		return false
 	case p.disks == nil:

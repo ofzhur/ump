@@ -37,7 +37,7 @@ ump
 │   │                                                  the Ansible inventory of the servers ump installed
 │   ├── show (v, view) <ref>... [-o text|json|yaml]    everything the provider knows about a server
 │   ├── disks        <ref> [--rescue [--yes]] [--folders] [-o table|json|yaml]   what is on a server's disks, without writing to them
-│   ├── reinstall (install) <ref> [--profile <name|file>] [--layout <name>] [--firewall <name>] [--os <name>] [--hostname <name>] [--private-network <list>|none]... [--private-ip [<network>=]<addr>]... [--user <name>[:<key>,...]]... [--userdata <list>]... [--ssh-key <ref>]... [--set <field>=<value>]... [--ipv6] [--mitigations] [--disks <list>] [--timezone <zone>] [--storage <url>] [--group <list>]... [--hosts <pattern>] [--playbook <list>]... [--no-provision] [--via auto|direct|provider] [--keep-data [--root <device>] [--keep-root] [--format <mountpoint>]...] [--unattended [--no-wait [--armed-for <d>]]] [--dry-run] [--no-reboot] [--yes] [-o json|yaml]
+│   ├── reinstall (install) <ref> [--profile <name|file>] [--layout <name>] [--firewall <name>] [--os <name>] [--hostname <name>] [--private-network <list>|none]... [--private-ip [<network>=]<addr>]... [--user <name>[:<key>,...]]... [--userdata <list>]... [--ssh-key <ref>]... [--set <field>=<value>]... [--ipv6] [--mitigations] [--disks <list>] [--timezone <zone>] [--storage <url>] [--group <list>]... [--hosts <pattern>] [--playbook <list>]... [--no-provision] [--via auto|direct|provider] [--keep-data [--root <device>] [--keep-root] [--format <mountpoint>]...] [--machine-config <file> [--network-from-config] [--erase-all]] [--unattended [--no-wait [--armed-for <d>]]] [--dry-run] [--no-reboot] [--yes] [-o json|yaml]
 │   ├── multiinstall (parallel-install) <ref>... | --plan <file> [reinstall's flags of a server] [--parallel <n>] [--hosts <pattern>] [--playbook <list>]... [--no-provision] [--unattended [--no-wait [--armed-for <d>]]] [--dry-run] [--yes] [-o json|yaml]
 │   │                                                  several servers at once, each as reinstall does, then one provisioning run
 │   ├── rescue       <ref> [--image <url>] [--via auto|direct|provider] [--no-image] [--ssh-key <ref>]... [--no-reboot] [--no-wait] [--no-connect] [--force] [--yes] [-- command]
@@ -210,7 +210,9 @@ variables of its host file (`ansible_host`, `ump_admin`, `ump_ref`,
 `ump_os`, `ump_private_networks`, ...;
 [provisioning](provisioning.md#ump-as-the-inventory)).
 `--account`, references and `--cached` select as for the other
-formats, and the exit code is the same. A server without an address or
+formats, and the exit code is the same. A server with
+[Talos](talos.md) is not in it: Ansible has nothing to log in to there.
+A server without an address or
 a valid hostname, or whose hostname a later installation took, is left
 out with a note on stderr; nothing else goes there but a server ump
 forgot or kept although no listing has it, and what is wrong (the
@@ -674,6 +676,7 @@ is not in it: it has the word of each disk, and disks of the kinds
 ump server reinstall REF [--profile NAME|FILE] [--layout NAME] [--firewall NAME] [--os NAME] [--hostname NAME] [--private-network LIST|none]... [--private-ip [NETWORK=]ADDR]... [--user NAME[:KEY,...]]... [--userdata LIST]... [--ssh-key REF]... [--set FIELD=VALUE]... [--ipv6] [--mitigations] [--disks LIST] [--timezone ZONE] [--storage URL] [--group LIST]... [--hosts PATTERN] [--playbook LIST]... [--no-provision] [--via auto|direct|provider] [--dry-run] [--no-reboot] [--yes] [-o json|yaml]
 ump server reinstall REF --keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]... [reinstall's other flags but --layout, --disks and --unattended]
 ump server reinstall REF --unattended [--no-wait [--armed-for DURATION]] [reinstall's other flags but --via and --no-reboot]
+ump server reinstall REF --profile talos-1.15 --machine-config FILE|- [--network-from-config] [--disks DISK | --erase-all] [reinstall's flags that Talos takes, below]
 ```
 
 Puts an operating system on the server's disks from a [UMP base
@@ -1024,11 +1027,80 @@ that means (`There is no rescue system to fall back on: a failed
 installation is yours to recover. FreeBSD cannot be left again from
 here: the next reinstall of this server is the provider's.`).
 
-**Talos** (`--profile talos-1.14`, or a profile of yours with `os:
-talos-...`) is refused before the server is touched (exit status 2):
-this version of ump does not install [Talos](talos.md) yet. A flag that
-sets a field [Talos refuses](profiles.md#talos), such as `--user` or
-`--timezone`, is refused with the reason (exit status 1).
+**Talos** (`--profile talos-1.15` or `talos-1.14`, or a profile of yours
+with `os: talos-...`; [Talos](talos.md) has the whole way) goes on **one
+disk**, which is erased whole. The other disks stay as they are. It needs a
+machine configuration, a file that holds the keys of the cluster:
+
+| Flag | With Talos |
+|---|---|
+| `--machine-config FILE` | the machine configuration, required. `-` reads it from standard input, and needs `--yes`, since the question cannot be answered then |
+| `--network-from-config` | the network that the file sets up is right as it is, although ump cannot see the server's address in it ([the network](talos.md#a-configuration-with-a-network-of-its-own)) |
+| `--erase-all` | erases every disk of the server. Talos goes on the first one, or on that of `--disks` |
+| `--disks DISK` | the disk that Talos gets, by a path that does not change: `/dev/disk/by-id/...` or `/dev/disk/by-path/...`. `/dev/sda` is refused, since in the rescue system it may be [another disk](talos.md#which-disk), and so is more than one |
+| `--hostname NAME` | the host name. Without it the one in the file, else the server's. One that differs from the file's is refused |
+| `--dry-run` | the installer's plan. The machine configuration is checked and removed again, no disk is touched, and the server stays in the rescue system |
+| `--no-reboot` | installed and recorded; the server stays in the rescue system, and its next start is Talos |
+| `--keep-data`, `--unattended` | refused before the server is touched (exit status 2) |
+| `--playbook`, `--hosts` | refused (exit status 2): Talos is never provisioned, as with `--no-provision` |
+| `--user`, `--ssh-key`, `--userdata`, `--firewall`, `--timezone`, `--ipv6`, `--mitigations` | refused with the reason: [Talos has none of these](profiles.md#talos) |
+
+`--machine-config`, `--network-from-config` and `--erase-all` are refused
+with another system than Talos.
+
+Before the server restarts, ump reads the file and [checks
+it](talos.md#what-ump-checks), and asks the storage for the version and for
+an installer that knows Talos. It says what the file is, in lines without a
+secret, and asks:
+
+```console
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001
+machine configuration: control plane of the cluster "example", https://192.0.2.10:6443, CA 2884e4c04ba73eb7, 21 KB
+host name: web-01, added
+way in: the rescue system of Hetzner Robot
+Install talos-1.15 (profile talos-1.15 from ~/.config/ump/profiles/talos-1.15.yaml, layout inline) on hetzner-robot/2345 (web-01, 192.0.2.10) as web-01? Its disk /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001 is erased; the other disks stay as they are. Control plane of the cluster "example", https://192.0.2.10:6443. [y/N]:
+```
+
+Without `--disks` and `--erase-all` the question says `One disk is erased:
+the only one, or the one you name once the rescue system runs; the others
+stay as they are.` Once the rescue system runs, ump shows the disks of a
+server that has several, with size, model, serial number and what is on
+each, and asks `Which disk is Talos installed on? It is erased, and the
+others stay as they are.` There is no default, and leaving the question
+writes nothing (exit status 3). `--dry-run` asks as well. With `--yes` and
+with `multiinstall` nobody is asked: the installation ends there, with
+nothing written (exit status 1). A layout of
+yours that finds the disk by its name answers the question too ([which
+disk](talos.md#the-disk-in-the-profile)). Of a server with one disk ump says
+which one it is, and goes on. It asks there too when the running system had
+more disks than the rescue system [shows](talos.md#which-disk).
+
+The way into the rescue system is stricter than for other systems, since the
+file goes there: [who can read it](talos.md#who-can-read-the-machine-configuration).
+`--via auto` takes the provider's rescue system where there is one, and the
+running system only where there is none. These end with exit status 5 and
+leave the server as it was:
+
+- on the direct way, a running system whose host key your `ssh` does not
+  know;
+- a UMP rescue system that an earlier run loaded, where the provider has no
+  rescue system or `--via direct` is given;
+- a server whose only way in is the provider's own installation, which
+  erases every disk. `--erase-all` allows it.
+
+A rescue system that does not prove that it is the one this run loaded gets
+nothing of the file either (exit status 5). Nor does that of Hetzner Robot, if
+Robot ever reports no host key for it. The server stays in it.
+
+After the reboot ump asks port 50000 for a certificate of the cluster, for
+as long as it waits for other systems over SSH (`wait`, 15 minutes). The
+last line and the exit status say what it found ([what the last line
+means](talos.md#what-the-last-line-means)): 0 for a certificate of the
+cluster, and for a worker that nobody can ask yet (`unconfirmed` in `-o
+json`); 5 when nothing answers, or a rescue system or the old system does;
+1 for a Talos without a configuration, or another cluster's; 3 when Ctrl-C
+ended the waiting. The installation is recorded in all of these but where
+the old system answers.
 
 On a machine of `pxe.yaml`, the new system configures the network the
 machine's entry gives (`network`: a static address or DHCP, its DNS),
@@ -1069,7 +1141,7 @@ claimed within the wait is disarmed and gives them back (exit status
 ## Install several: `ump server multiinstall`
 
 ```
-ump server multiinstall REF... [--profile NAME|FILE] [--layout NAME] [--firewall NAME] [--os NAME] [--hostname NAME] [--private-network LIST|none]... [--private-ip [NETWORK=]ADDR]... [--user NAME[:KEY,...]]... [--userdata LIST]... [--ssh-key REF]... [--set FIELD=VALUE]... [--ipv6] [--mitigations] [--disks LIST] [--timezone ZONE] [--storage URL] [--group LIST]... [--via auto|direct|provider] [--keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]...] [--parallel N] [--hosts PATTERN] [--playbook LIST]... [--no-provision] [--unattended [--no-wait [--armed-for DURATION]]] [--dry-run] [--yes] [-o json|yaml]
+ump server multiinstall REF... [--profile NAME|FILE] [--layout NAME] [--firewall NAME] [--os NAME] [--hostname NAME] [--private-network LIST|none]... [--private-ip [NETWORK=]ADDR]... [--user NAME[:KEY,...]]... [--userdata LIST]... [--ssh-key REF]... [--set FIELD=VALUE]... [--ipv6] [--mitigations] [--disks LIST] [--timezone ZONE] [--storage URL] [--group LIST]... [--via auto|direct|provider] [--keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]...] [--machine-config FILE [--network-from-config] [--erase-all]] [--parallel N] [--hosts PATTERN] [--playbook LIST]... [--no-provision] [--unattended [--no-wait [--armed-for DURATION]]] [--dry-run] [--yes] [-o json|yaml]
 ump server multiinstall --plan FILE [--parallel N] [--hosts PATTERN] [--playbook LIST]... [--no-provision] [--unattended [--no-wait [--armed-for DURATION]]] [--dry-run] [--yes] [-o json|yaml]
 ```
 
@@ -1101,9 +1173,11 @@ servers:                     # each over the defaults
 The keys are the flags' names: `profile`, `layout`, `firewall`, `os`,
 `hostname`, `private-network`, `private-ip`, `timezone`, `disks`,
 `ssh-key`, `set`, `user`, `userdata`, `group`, `ipv6`, `mitigations`,
-`via`, `storage`, `keep-data`, `root`, `keep-root` and `format`; a
+`via`, `storage`, `keep-data`, `root`, `keep-root`, `format`,
+`machine-config`, `network-from-config` and `erase-all`; a
 repeatable flag (and `disks`) takes a list or one value, `ipv6`,
-`mitigations`, `keep-data` and `keep-root` take `true` or `false`. A
+`mitigations`, `keep-data`, `keep-root`, `network-from-config` and
+`erase-all` take `true` or `false`. A
 server is named as on the command line (name, ID, IP address,
 `provider/id`); its value of a key replaces that of `defaults`, a list
 as a whole (`group: []`: none but `common`). The file is read
@@ -1134,6 +1208,16 @@ every new host in it; and no server is locked. Then one table and one question; 
 `--yes` is required. The question does not say what is on the disks, as
 that of `reinstall` does: look at each server with [`ump server disks
 REF`](#what-is-on-the-disks-ump-server-disks) first.
+
+[Talos](talos.md) goes on several servers with one file, where that names
+no host. Nobody is asked which disk of a server is erased: give `--disks`
+or `--erase-all` (in the plan `disks` or `erase-all`), or install servers
+with one disk. Before the question ump says of each server what the file
+is, the way in and which disk goes. The ones with Talos are left out of the
+provisioning (`-` in the table), and `REASON` has the words for a worker
+that is not confirmed yet. A server that ended with an error, or was
+interrupted, once its disk held Talos has `no` under `INSTALLED`: `REASON`
+says that Talos is on its disk, and whether that is recorded.
 
 ```console
 $ ump server multiinstall --plan fleet.yaml
@@ -1344,6 +1428,11 @@ knows only UMP's key is reachable too; your SSH configuration applies.
 UMP's key alone and without host key checks, because those systems have
 a fresh host key every boot (a rescue system seen through a known address
 needs `--staging` for that reason).
+
+A server on which ump installed [Talos](talos.md) has no SSH: `ump ssh`
+ends with the `talosctl` command to use instead (exit status 1).
+`--staging` still reaches its rescue system, and `--user root` another
+system that its provider has put there since.
 
 A machine behind a jump host, a PXE site's `jump`, is reached through it
 as ssh's `ProxyJump`, by ump's own SSH (`ump ssh`, the rescue system,
@@ -1674,6 +1763,9 @@ $ ump server set web-01 --profile web              # from now on without --profi
 $ ump server multiinstall web-01 web-02 --group web --dry-run
 $ ump server multiinstall --plan fleet.yaml --parallel 4
 
+# Talos (docs/talos.md)
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001
+
 # without a terminal (CI, agents): --yes, and -o json for the result
 $ ump server reinstall hetzner-cloud/234567 --yes -o json
 $ ump server rescue web-01 --yes -- lsblk
@@ -1692,7 +1784,7 @@ $ ump config firewall create mail --from default
 | 0 | success |
 | 1 | generic error, including a failed installation (the server stays in the rescue system; with FreeBSD that is the UMP FreeBSD rescue system once the first step staged it, and the message says what the disks hold). The message says when the installer stopped before anything was written to the disks (its own status 2). With `--keep-data` it says whether the installer began to write: after it did, the old root is gone or moved aside and the volumes the plan keeps hold their data; nothing was written when the installer could not be fetched, the plan file could not be read back, was a refusal, or had no hash or not the hash the installer printed, or an older installer failed with another status than 2 before its line `==> keep-data: writing begins` |
 | 2 | usage or validation error |
-| 3 | aborted: the question was answered no or left, or there was no terminal and no `--yes`; with `--keep-data` also an installer that stopped before anything was written (its status 2: it refused the machine or the plan, or failed before its first write), and a plan `--yes` does not accept: nothing failed, nothing was written; with `disks --rescue` also a server without a provider's rescue system, and with `disks` in the rescue system one that another ump works on |
+| 3 | aborted: the question was answered no or left, Ctrl-C or the end of the terminal stopped the command (under `nohup` it goes on), or there was no terminal and no `--yes`; with `--keep-data` also an installer that stopped before anything was written (its status 2: it refused the machine or the plan, or failed before its first write), and a plan `--yes` does not accept: nothing failed, nothing was written; with `disks --rescue` also a server without a provider's rescue system, and with `disks` in the rescue system one that another ump works on |
 | 4 | provider API error, or an account that could not be listed |
-| 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system), or the connection to it ended while the installer ran, or a rescue system showed another host key or another word than ump expects, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write; with `disks` no login got in, or the connection ended during the look |
+| 5 | the server did not answer in time (rescue system, the UMP FreeBSD rescue system of an installation of FreeBSD, reboot, new system, Talos on port 50000), or there is no way in that may carry the machine configuration of Talos, or the connection to it ended while the installer ran, or a rescue system showed another host key or another word than ump expects, or it runs FreeBSD and the provider's rescue system is no way (`--via direct`, no such system); with `--keep-data` the message says whether the installer had begun to write; with `disks` no login got in, or the connection ended during the look |
 | 6 | provisioning failed: Ansible did not complete; the hosts that failed or were unreachable are named (after a reinstall, the server is installed and recorded) |

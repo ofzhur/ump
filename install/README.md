@@ -719,7 +719,22 @@ partition named `STATE`, where Talos looks for it at its first start.
 2. **Chooses one disk**: the one of `disks`; without it the only disk
    there is. With several disks and none named it refuses, unless
    `erase_others` is `true`: then Talos goes to the first, and every
-   other disk is erased. All other disks stay as they are.
+   other disk is erased. All other disks stay as they are. The plan has
+   the serial number of each disk, or its WWID, so that two equal ones can
+   be told apart.
+
+   Some controllers show their disks seconds after SSH answers. A disk
+   that is there before them would count as the only one, and an older
+   Talos on a later one would not be seen. So the installer lists the
+   disks 30 seconds after the start of the rescue system at the earliest,
+   once udev is at rest.
+
+   The refusal has a path for each disk, for `--disks` or `disks`: the
+   one below `/dev/disk/by-id` with the serial number in it, or another
+   one there, or else the one below `/dev/disk/by-path`. It leaves out a
+   path that two disks share, since that may lead to either. The kernel
+   gives a name such as `/dev/sda` anew at every start. It stands there
+   only for a disk that has no path.
 3. **Looks at the machine**: a processor of the level x86-64-v2, or an
    arm64 machine with UEFI; no Secure Boot; a disk of 10 GB or more with
    sectors of 512 bytes; enough memory for the larger of the two files

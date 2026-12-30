@@ -117,8 +117,9 @@ The **OS image** is a complete root file system as a `tar.zst` with a
 manifest that pins its checksum, built by this project from Ubuntu
 (26.04, 24.04, 22.04) or Debian (13, 12) for amd64 and arm64 ([the base
 images](../images/base/README.md)); NixOS is installed from its own
-channel instead, and FreeBSD from its release's distribution sets in
-the storage ([operating systems](oses.md)).
+channel instead, FreeBSD from its release's distribution sets in the
+storage, and Talos as the disk image of its makers ([operating
+systems](oses.md)).
 The **installer** is a script fetched from the storage and run in the
 rescue system with the resolved profile as a JSON **specification**: it
 plans the layout against the disks, wipes them, builds partitions, md and
@@ -158,14 +159,17 @@ No passwords are set anywhere. See [keys](keys.md) and
    UMP's key, and report the system that came up.
 
 Steps 3 and 4 are identical at every provider; that is where the
-homogeneity comes from. Programs run steps 2 to 4 through ump's
+homogeneity comes from. For [Talos](talos.md) step 3 writes its disk image
+and your machine configuration to one disk, and step 4 asks Talos for its
+certificate in place of the login. Programs run steps 2 to 4 through ump's
 library, step by step with a checkpoint to resume from; the library
 asks nothing, so the program asks for the confirmation ([the
 installation](library.md#the-installation)).
 
 ## Safety
 
-Installing erases every disk of a server. ump makes that hard to do by
+Installing erases every disk of a server; Talos takes one, and `--disks`
+and `--keep-data` leave some or all of the data alone. ump makes that hard to do by
 accident: `--dry-run` shows the plan without touching a disk; the
 question of `ump server reinstall` says what is on the disks, where the
 running system lets ump look; a reinstall, a reboot, a stop and a rescue

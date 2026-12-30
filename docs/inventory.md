@@ -155,6 +155,11 @@ ump itself is the inventory of the repository and no host file is
 needed ([ump as the inventory](provisioning.md#ump-as-the-inventory)).
 `--account`, references and `--cached` select as for the other formats.
 
+[Talos](talos.md) servers are recorded and listed like all others, without
+an administrator, and are in no Ansible inventory: no host file is written
+for them, and `-o ansible` leaves them out. Ansible has nothing to log in
+to there.
+
 What ump can do with a manual server is what SSH allows. `ump server
 rescue` and `ump server reinstall` work when the running system lets UMP
 in (UMP's key or yours, as root or a sudo user; `ump config key get`

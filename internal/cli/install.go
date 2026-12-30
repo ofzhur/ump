@@ -25,6 +25,7 @@ import (
 	"github.com/ofzhur/ump/internal/provider"
 	"github.com/ofzhur/ump/internal/sshkey"
 	"github.com/ofzhur/ump/internal/state"
+	"github.com/ofzhur/ump/internal/talos"
 )
 
 type installOptions struct {
@@ -73,12 +74,23 @@ type installOptions struct {
 	root     string
 	keepRoot bool
 	format   []string
+
+	// machineConfig is --machine-config, the file with Talos's machine
+	// configuration (- is standard input), networkFromConfig
+	// --network-from-config (the network in it is right as it is) and
+	// eraseAll --erase-all (the other disks are erased as well)
+	machineConfig     string
+	networkFromConfig bool
+	eraseAll          bool
+	// standing says that the installation is one of pxe.yaml (mode:
+	// install), which a machine runs unattended whenever it boots
+	standing bool
 }
 
 // serverFlags are the flags of reinstall that concern the installation
 // on one server, by name: multiinstall takes them for every server, and
 // its plan file per server, under these names.
-var serverFlags = []string{"profile", "layout", "firewall", "os", "hostname", "private-network", "private-ip", "timezone", "disks", "ssh-key", "set", "user", "userdata", "group", "ipv6", "mitigations", "via", "storage", "keep-data", "root", "keep-root", "format"}
+var serverFlags = []string{"profile", "layout", "firewall", "os", "hostname", "private-network", "private-ip", "timezone", "disks", "ssh-key", "set", "user", "userdata", "group", "ipv6", "mitigations", "via", "storage", "keep-data", "root", "keep-root", "format", "machine-config", "network-from-config", "erase-all"}
 
 // addServerFlags adds the flags of serverFlags.
 func addServerFlags(sub *cobra.Command, o *installOptions) {
@@ -91,7 +103,7 @@ func addServerFlags(sub *cobra.Command, o *installOptions) {
 	sub.Flags().StringArrayVar(&o.privateIPs, "private-ip", nil, "the server's address in a private network, NETWORK=ADDRESS, or ADDRESS alone in its only one (repeatable, or comma-separated; default: the one it has there, else the lowest free one)")
 	sub.Flags().StringVar(&o.storage, "storage", "", "base URL of the storage with the installer and the images (default: storage in the configuration)")
 	sub.Flags().StringVar(&o.timezone, "timezone", "", "time zone of the new system (default: the profile's)")
-	sub.Flags().StringVar(&o.disks, "disks", "", "the disks to use, comma-separated (default: every disk)")
+	sub.Flags().StringVar(&o.disks, "disks", "", "the disks to use, comma-separated (default: every disk); Talos takes one, by its path under /dev/disk/by-id (default: the only one)")
 	sub.Flags().StringArrayVar(&o.keyFiles, "ssh-key", nil, "another key for the administrator of the new system and the rescue system on the way: a named key, local, agent, a file or a key line (repeatable)")
 	sub.Flags().StringArrayVar(&o.users, "user", nil, "a user of the new system, with sudo, instead of the profile's: NAME:KEY[,KEY...] with key references (ump, local, agent, a named key, a file, a key line), or NAME from users.yaml; the first, root aside, is the administrator and gets UMP's key (repeatable)")
 	sub.Flags().StringArrayVar(&o.userdata, "userdata", nil, "the userdata instead of the profile's, by name from userdata.yaml, in order (repeatable, or comma-separated)")
@@ -104,6 +116,9 @@ func addServerFlags(sub *cobra.Command, o *installOptions) {
 	sub.Flags().StringVar(&o.root, "root", "", "with --keep-data: the old root, where several old systems are found or none (a device, UUID=..., DEVICE:SUBVOLUME on btrfs)")
 	sub.Flags().BoolVar(&o.keepRoot, "keep-root", false, "with --keep-data: do not format the root: the old system moves into /old-root-DATE on its file system (a separate /boot is formatted all the same)")
 	sub.Flags().StringArrayVar(&o.format, "format", nil, "with --keep-data: a mountpoint of the old fstab whose volume is formatted too and mounted there again (repeatable; /var: the new /var)")
+	sub.Flags().StringVar(&o.machineConfig, "machine-config", "", "Talos: the file with its machine configuration, which every installation of it needs; - is standard input, and needs --yes")
+	sub.Flags().BoolVar(&o.networkFromConfig, "network-from-config", false, "Talos: the network that the machine configuration sets up is right as it is: do not check it against the server's address")
+	sub.Flags().BoolVar(&o.eraseAll, "erase-all", false, "Talos: erase the other disks as well (otherwise one disk is erased, and the others stay as they are)")
 }
 
 func (a *app) newServerReinstallCmd() *cobra.Command {
@@ -242,6 +257,21 @@ system, and ump server rescue go through the provider's rescue system
 cannot put a stock Linux on the server): on such a provider the
 question says that FreeBSD cannot be left again from there.
 
+Talos (--profile talos-1.15 or talos-1.14; docs/talos.md) needs a machine
+configuration, --machine-config FILE (- is standard input, with --yes),
+which holds the keys of its cluster: ump reads and checks it before
+anything restarts, sends it to the rescue system alone, once that has
+proved to be this server's, and removes it there. One disk is erased, the
+one of --disks, or the only one, or the one you name when ump asks in the
+rescue system; the others stay as they are, and --erase-all erases them
+as well. ump then waits until Talos shows a certificate of the cluster on
+port 50000. A worker whose control plane it cannot reach yet shows none,
+which is no failure: ump says that it is not confirmed (exit status 0).
+Nothing provisions Talos, which has no SSH. Exit status 5 also means that
+no way into the rescue system proved itself, and nothing of the machine
+configuration left this computer. Not with --keep-data, --unattended,
+--hosts or --playbook (exit status 2).
+
 --unattended has the machine install by itself at its next boot,
 without UMP's SSH session (a PXE machine's network boot; docs/pxe.md):
 the installation is rendered and checked as above, the disks it may
@@ -273,6 +303,7 @@ disarmed and gives them back (exit status 5).`,
   ump server reinstall db-01 --keep-data --format /var
   ump server reinstall db-01 --keep-data --root /dev/vg0/root --keep-root
   ump server reinstall bsd-01 --profile freebsd-15.1 --layout zfs-mirror
+  ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --disks /dev/disk/by-id/nvme-eui.0025388b91c0a1b2
   ump server reinstall pxe/web-07 --unattended
   ump server reinstall pxe/web-07 --unattended --no-wait --disks nvme-eui.0025388b91c0a1b2`,
 		Args: usageArgs(cobra.ExactArgs(1)),
@@ -309,6 +340,9 @@ type installResult struct {
 	Admin string `json:"admin,omitempty" yaml:"admin,omitempty"`
 	// System is what answered after the reboot.
 	System *installedSystem `json:"system,omitempty" yaml:"system,omitempty"`
+	// Unconfirmed says of a Talos that is installed why it did not show that
+	// it is the cluster's.
+	Unconfirmed string `json:"unconfirmed,omitempty" yaml:"unconfirmed,omitempty"`
 	// Armed is the unattended installation armed for the machine's next
 	// boot, which ump did not wait for (--no-wait).
 	Armed string `json:"armed,omitempty" yaml:"armed,omitempty"`
@@ -339,6 +373,9 @@ type installFlags struct {
 	private  privateFlags
 	// keep is the keep-data installation of --keep-data (nil: none)
 	keep *keepData
+	// machine is the machine configuration of --machine-config, as read
+	// (nil: none given)
+	machine *talos.MachineConfig
 }
 
 // checkServerFlags checks what the flags of one installation say by
@@ -460,16 +497,23 @@ type installPlan struct {
 	// keep is the keep-data installation (nil: the disks are wiped and
 	// the layout applied), with the installer's plan once it made one
 	keep *keepData
+	// talos is what an installation of Talos has besides (nil: another
+	// system)
+	talos *talosInstall
 }
 
 // newInstallPlan starts the plan of an installation on m: the server
 // needs an address, and the new system's hostname is --hostname, else
-// the provider's (provider.Hostnamer), else the server's name.
+// that of Talos's machine configuration, else the provider's
+// (provider.Hostnamer), else the server's name.
 func newInstallPlan(ref string, m provider.Machine, prov provider.Provider, o installOptions, f installFlags) (*installPlan, error) {
 	if m.IPv4 == "" && m.IPv6 == "" {
 		return nil, noAddress(m)
 	}
 	hostname := o.hostname
+	if hostname == "" && f.machine != nil {
+		hostname = strings.ToLower(f.machine.Info().Hostname)
+	}
 	if hn, ok := prov.(provider.Hostnamer); ok && hostname == "" {
 		hostname = rescueHostname(hn.Hostname(m))
 	}
@@ -656,6 +700,9 @@ func (a *app) resolveInstall(ctx context.Context, cmd *cobra.Command, cfg *confi
 			}
 		}
 	}
+	if err := talosFlags(cmd, prof.OS, o, f); err != nil {
+		return err
+	}
 	// a keep-data installation is one of the systems unpacked from an
 	// image, which the installer checks too, in the rescue system
 	if p.keep != nil {
@@ -683,11 +730,6 @@ func (a *app) resolveInstall(ctx context.Context, cmd *cobra.Command, cfg *confi
 	spec, err := prof.Resolve(layouts, firewalls, users, userdata, a.keyResolver(cfg))
 	if err != nil {
 		return err
-	}
-	// the profile of Talos is there to be read and checked; the installer
-	// knows neither the system nor its layout
-	if profile.Family(spec.OS) == "talos" {
-		return withExit(exitUsage, fmt.Errorf("profile %s: this version of ump does not install Talos yet (%s). %s was not touched", prof.Name, spec.OS, p.m.Name))
 	}
 	// FreeBSD is installed in two steps, the second from the UMP FreeBSD
 	// rescue system (installStaged), and ump drives both over SSH: a
@@ -735,6 +777,9 @@ func (a *app) resolveInstall(ctx context.Context, cmd *cobra.Command, cfg *confi
 		logins = append([]string{"root", u}, logins[1:]...)
 	}
 	p.logins = dedupe(logins)
+	if f.machine != nil {
+		return a.planTalos(ctx, p, o, f.machine)
+	}
 	return nil
 }
 
@@ -761,6 +806,21 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	}
 	if err := checkUnattendedFlags(cmd, o, pattern, named); err != nil {
 		return err
+	}
+	if f.machine, err = a.readMachineConfig(cmd, o.machineConfig, o.yes); err != nil {
+		return err
+	}
+	if namesTalos(o) {
+		// (else what is missing first would be the repository, say)
+		if err := talosFlags(cmd, nonEmpty(o.os, o.profile), o, f); err != nil {
+			return err
+		}
+	}
+	if f.machine != nil {
+		if pattern != "" || len(named) > 0 {
+			return usageErrorf(cmd, talosHosts)
+		}
+		o.noProvision = true
 	}
 	ctx := cmd.Context()
 	// provisioning needs the infrastructure repository, checked before
@@ -839,7 +899,7 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	}
 	a.warnNoRescue(m, prov)
 	a.warnPreflight(ctx, m, prov)
-	if !o.unattended {
+	if !o.unattended && f.machine == nil {
 		a.noteBelieved(m, prov, o.via)
 	}
 	// the hostname is no group of another server in the state
@@ -858,13 +918,25 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 		return a.reinstallUnattended(cmd, cfg, p, o, tail)
 	}
 	question := fmt.Sprintf("Install %s on %s as %s? Every disk of the server is erased.", p.what(), describeRef(m), hostname) + a.voids(armed, "it")
+	if p.talos != nil {
+		if n := believedNote(m, prov, o.via); n != "" {
+			fmt.Fprintln(a.stderr, n+believedKeys)
+		}
+		for _, line := range p.talos.says(p) {
+			fmt.Fprintln(a.stderr, line)
+		}
+		question = p.talos.question(p) + a.voids(armed, "it")
+	}
 	if p.keep != nil {
 		question = fmt.Sprintf("Reinstall %s with %s as %s? %s", describeRef(m), p.what(), hostname, keepFirst) + a.voids(armed, "it")
 	}
 	if noRescueWarning(m, prov) != "" {
 		question += " There is no rescue system to fall back on: a failed installation is yours to recover."
-		if profile.Family(p.spec.OS) == "freebsd" {
+		switch profile.Family(p.spec.OS) {
+		case "freebsd":
 			question += " " + noWayBack
+		case "talos":
+			question += " " + strings.Replace(noWayBack, "FreeBSD", "Talos", 1)
 		}
 	}
 	if !o.noProvision {
@@ -908,7 +980,7 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 			return err
 		}
 	}
-	r := installRun{dryRun: o.dryRun, noReboot: o.noReboot}
+	r := installRun{dryRun: o.dryRun, noReboot: o.noReboot, choose: !o.yes}
 	if !o.noProvision {
 		r.after = run.String()
 	}
@@ -933,10 +1005,16 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 		if !result.written {
 			a.releasePrivate(ctx, []*installPlan{p})
 		}
+		a.recordTalos(ctx, p, record)
 		return err
 	}
 	result.Playbooks = run.playbooks
 	if o.dryRun {
+		return a.installReport(result, format)
+	}
+	if p.talos != nil {
+		// Talos is in no inventory, and nothing provisions it
+		a.recordInstallation(ctx, m, *record, p.groups)
 		return a.installReport(result, format)
 	}
 	return a.finishInstall(ctx, cfg, p, *record, result, tail)
@@ -1046,11 +1124,13 @@ func ownRecap(res *provisionResult, host string) bool {
 // installRun is how runInstall runs a plan: as a dry run (the
 // installer's plan alone), without the reboot (the new system stays on
 // the disks), and with the provisioning to announce for after the first
-// boot (empty: none).
+// boot (empty: none). choose says that a person may be asked which disk Talos
+// goes on (chooseDisk).
 type installRun struct {
 	dryRun   bool
 	noReboot bool
 	after    string
+	choose   bool
 }
 
 // runInstall runs a planned installation, without a question, on a
@@ -1060,7 +1140,8 @@ type installRun struct {
 // stderr. It records nothing: the record of a completed installation
 // comes back with the result, and an error says where the installation
 // stopped (after a failed installer the server stays in the rescue
-// system); the result says whether the disks were written, also with an
+// system), but for a Talos, whose record comes with an error as well
+// (startTalos); the result says whether the disks were written, also with an
 // error.
 func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (installResult, *state.Install, error) {
 	ctx := cmd.Context()
@@ -1085,6 +1166,11 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 		return result, nil, err
 	}
 	result.Via = e.via
+	if p.talos != nil {
+		if err := a.chooseDisk(cmd, p, e, r.choose); err != nil {
+			return result, nil, err
+		}
+	}
 
 	// the installer, from the storage, in the rescue system, with the
 	// specification on its stdin
@@ -1117,9 +1203,17 @@ func (a *app) runInstall(cmd *cobra.Command, p *installPlan, r installRun) (inst
 	case inst.InstallerLost:
 		return result, nil, withExit(exitUnreachable, fmt.Errorf("the connection to %s ended during the installation; the server is in the UMP rescue system, look there (%s)", e.addr, e.staging))
 	case inst.InstallerMissing:
-		return result, nil, a.noInstaller(p, e, code)
+		err := a.noInstaller(p, e, code)
+		if p.talos != nil {
+			err = fmt.Errorf("%w. %s", err, a.unwritten(ctx, p, e))
+		}
+		return result, nil, err
 	case inst.InstallerRefused:
-		return result, nil, fmt.Errorf("the installer stopped before anything was written to the disks of %s (exit status 2, see above); the server stays in the UMP rescue system (%s)", m.Name, e.staging)
+		err := fmt.Errorf("the installer stopped before anything was written to the disks of %s (exit status 2, see above); the server stays in the UMP rescue system (%s)", m.Name, e.staging)
+		if p.talos != nil && e.via != "stock" {
+			err = fmt.Errorf("%w. %s", err, a.oldSystemBack(ctx, p))
+		}
+		return result, nil, err
 	case inst.InstallerFailed:
 		return result, nil, fmt.Errorf("the installation on %s failed (exit status %d, see above); the server stays in the UMP rescue system (%s)", m.Name, code, e.staging)
 	}
@@ -1153,6 +1247,8 @@ type installEntry struct {
 	freebsd  bool
 	prepared bool
 	diskBoot bool
+	// facts are what the installer recorded of a Talos (runTalos)
+	facts map[string]string
 }
 
 // rescue is the rescue system the server is in, by name.
@@ -1176,7 +1272,11 @@ func (e *installEntry) stagingRun(command string) string {
 // rescue system; stock allows the provider's stock installation as the
 // way in, which erases the machine.
 func (a *app) enterInstall(cmd *cobra.Command, p *installPlan, stock bool) (*installEntry, error) {
-	entry, err := a.bringToImage(cmd, p.m, p.prov, p.keys, p.keyPath, p.keyPaths, p.rescueURL, entryOptions{via: p.via, confirmed: true, quiet: true, stock: stock, unguarded: true, users: p.logins, keepData: p.keep != nil})
+	o := entryOptions{via: p.via, confirmed: true, quiet: true, stock: stock, unguarded: true, users: p.logins, keepData: p.keep != nil}
+	if t := p.talos; t != nil {
+		o.via, o.proved, o.stock, o.oneDisk = t.via(p), true, stock && t.eraseAll, !t.eraseAll
+	}
+	entry, err := a.bringToImage(cmd, p.m, p.prov, p.keys, p.keyPath, p.keyPaths, p.rescueURL, o)
 	if err != nil {
 		return nil, err
 	}
@@ -1204,6 +1304,9 @@ const installerSpec = inst.SpecPath
 // connection that ssh refused, since another system answers than the one
 // that is pinned, is an error (otherSystem).
 func (a *app) runInstaller(ctx context.Context, p *installPlan, e *installEntry, args []string, first string) (int, string, error) {
+	if p.talos != nil {
+		return a.runTalos(ctx, p, e, args)
+	}
 	// the keys go into the rescue system too, so that it stays reachable
 	// with them while the installation runs
 	remote := inst.InstallerCommand(p.storage, p.keys, first, args)
@@ -1236,6 +1339,9 @@ func (a *app) noInstaller(p *installPlan, e *installEntry, code int) error {
 // system answers as its administrator. The record of the installation
 // comes back with the result.
 func (a *app) startInstalled(cmd *cobra.Command, p *installPlan, r installRun, e *installEntry, result installResult) (installResult, *state.Install, error) {
+	if p.talos != nil {
+		return a.startTalos(cmd, p, r, e, result)
+	}
 	ctx := cmd.Context()
 	m, prov, ref, spec := p.m, p.prov, p.ref, p.spec
 	entry, system := e.imageEntry, e.system

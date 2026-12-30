@@ -37,7 +37,8 @@ $ ump server reinstall lab-01 --no-provision            # install only
 
 Every `ump server reinstall` provisions, unless `--no-provision`: the
 server is then the operating system plus the userdata, nothing more,
-until the next `ump provision`, which includes it (below).
+until the next `ump provision`, which includes it (below). [Talos](#talos)
+is never provisioned.
 
 Every server ump installs also gets an address in each [private
 network](networks.md) of its profile (the published profiles name
@@ -206,8 +207,9 @@ the playbooks with the plan and writes nothing.
 
 ## The inventory: three forms
 
-Every server ump installed is in the inventory, one of three ways, with
-the same hosts, groups and variables in each:
+Every server ump installed but those with [Talos](#talos) is in the
+inventory, one of three ways, with the same hosts, groups and variables in
+each:
 
 1. **Host files in the repository**, the default: ump writes one file
    per server into `inventory/hosts/`, read by the collection's
@@ -849,6 +851,23 @@ apply to it. Keep the modules of each group in the repository and
 deploy them with `nixos-rebuild --target-host`, `deploy-rs` or
 `colmena`. ump puts a NixOS server into the inventory all the same:
 give it a group the plays leave out ([above](#groups-and-playbooks)).
+
+## Talos
+
+A [Talos](talos.md) server takes no part in any of this: it has no SSH and
+no Python, and its machine configuration says what it does.
+
+- It is in no inventory, whichever form that has. A host file that ump
+  wrote for the server's old system goes at the next `ump provision`
+  (`Removed ...: hetzner-cloud/234567 runs Talos, which is in no
+  inventory.`).
+- Its installation runs no playbook, as with `--no-provision`, and needs
+  no repository. `--playbook` and `--hosts` are refused with it. A
+  `multiinstall` with other systems provisions those alone.
+- `ump provision` goes on with the other servers. `--hosts` with the name
+  of a Talos server says why it finds none.
+- What runs in the cluster comes over Kubernetes: `kubectl`, Helm, or a
+  playbook of yours that runs on your machine and talks to its API.
 
 ## See also
 
