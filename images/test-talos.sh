@@ -17,7 +17,8 @@
 #                 service
 #   documents     every form of the uplink's documents, judged by talosctl
 #                 on a dry run
-#   dhcp, ipv6    the uplink by DHCP; with a static IPv6 address
+#   dhcp, ipv6    the uplink by DHCP; with a static IPv6 address, where another
+#                 router has announced itself before Talos sets its own route
 #   nvme          the system disk is an NVMe one
 #   which-disk    several disks and none named: refused with a path for each
 #                 (NVMe, SATA, SCSI, one without a serial number, two with
@@ -409,7 +410,9 @@ FORMS
 	rescue_off
 }
 
-# one NAME FILTER DISKS DEVICE ADDRESS: installed and started once
+# one NAME FILTER DISKS DEVICE ADDRESS [KERNEL ARGUMENTS [QEMU ARGUMENT...]]:
+# installed and started once; the arguments are the rescue system's and the
+# started disk's
 one() {
 	disk system
 	config "$1" controlplane web-01 < /dev/null
@@ -417,19 +420,54 @@ one() {
 	install "$1" "$2"
 	if done_well; then
 		state_of "$4" "$1"; clean "$1"; rescue_off
-		start "$1" uefi "$BOOT_MEM" "$3"
+		start "$1" uefi "$BOOT_MEM" "$3" "${@:7}"
 		talos "$1" "$1" web-01 "$5" || true
 	else rescue_off; return 1; fi
+}
+# announce PORT: the router fe80::99 announces itself a hundred times a second
+# to the machine whose network takes frames on this UDP port of 127.0.0.1,
+# until stop announce. (Talos 1.14 sets its routes 0.2 s after the card is up)
+announce() {
+	mkdir -p "$WORK/run/announce"
+	python3 -I - "$PORT" "$1" <<'PY' &
+import ipaddress, socket, struct, sys, time
+here, there = ('127.0.0.1', int(sys.argv[1])), ('127.0.0.1', int(sys.argv[2]))
+mac = bytes.fromhex('525400000099')
+source, all_nodes = ipaddress.ip_address('fe80::99').packed, ipaddress.ip_address('ff02::1').packed
+def icmp(checksum):
+    # a router for 1800 s, and its MAC address
+    return struct.pack('!BBHBBHII', 134, 0, checksum, 64, 0, 1800, 0, 0) + b'\x01\x01' + mac
+data = source + all_nodes + struct.pack('!II', len(icmp(0)), 58) + icmp(0)
+n = sum(struct.unpack('!%dH' % (len(data) // 2), data))
+while n >> 16:
+    n = (n & 0xffff) + (n >> 16)
+frame = bytes.fromhex('333300000001') + mac + b'\x86\xdd' + struct.pack('!IHBB', 6 << 28, len(icmp(0)), 58, 255) + source + all_nodes + icmp(~n & 0xffff)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(here)
+while True:
+    try:
+        s.sendto(frame, there)
+    except OSError:
+        pass
+    time.sleep(0.01)
+PY
+	echo $! > "$WORK/run/announce/pid"
 }
 case_dhcp() {
 	one dhcp "$UPLINK_BASE | .network.uplink.ipv4 = {mode: \"dhcp\"}" "$WORK/system.img" /dev/vda 10.0.2.15/24 "" || return 0
 	talos_off dhcp dhcp
 }
 case_ipv6() {
-	one ipv6 "$UPLINK_BASE | .network.uplink.ipv4 = {mode: \"static\", address: \"10.0.2.15/24\", gateway: \"10.0.2.2\"} | .network.uplink.ipv6 = {mode: \"static\", address: \"fec0::15/64\", gateway: \"fec0::2\"}" "$WORK/system.img" /dev/vda 10.0.2.15/32 || return 0
+	# (QEMU's own network, and beside it the port for the announcements)
+	local port=$((next_port + 1))
+	local -a net=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:$port-:50000" -netdev "socket,id=a0,udp=127.0.0.1:$PORT,localaddr=127.0.0.1:$port"
+		-netdev hubport,id=h0,hubid=1,netdev=u0 -netdev hubport,id=h1,hubid=1,netdev=a0 -netdev hubport,id=n0,hubid=1)
+	announce "$port"
+	one ipv6 "$UPLINK_BASE | .network.uplink.ipv4 = {mode: \"static\", address: \"10.0.2.15/24\", gateway: \"10.0.2.2\"} | .network.uplink.ipv6 = {mode: \"static\", address: \"fec0::15/64\", gateway: \"fec0::2\"}" "$WORK/system.img" /dev/vda 10.0.2.15/32 "$ADDRESS" "${net[@]}" || { stop announce; return 0; }
 	ok "and the address fec0::15/64" soon 30 says ipv6 ipv6 '/fec0::15/64 ' get addresses || true
-	ok "and the route over fec0::2" soon 30 says ipv6 ipv6 'fec0::2 ' get routes || true
-	talos_off ipv6 ipv6
+	ok "a router announced itself, fe80::99, and Talos has a default route over it" soon 30 says ipv6 ipv6 ' fe80::99 .* 1024$' get routes || true
+	ok "and all the same the one over fec0::2, which goes first" soon 30 says ipv6 ipv6 ' fec0::2 .* 512$' get routes || true
+	talos_off ipv6 ipv6; stop announce
 }
 case_nvme() {
 	one nvme '.disks = ["/dev/nvme0n1"]' "$WORK/system.img:nvme" /dev/nvme0n1 10.0.2.15/32 || return 0

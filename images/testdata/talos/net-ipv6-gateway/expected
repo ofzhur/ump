@@ -64,3 +64,4 @@ routes:
   - gateway: 192.0.2.1
   - destination: 2001:db8:1::/128
   - gateway: "2001:db8:1::"
+    metric: 512

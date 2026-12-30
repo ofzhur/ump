@@ -763,7 +763,11 @@ partition named `STATE`, where Talos looks for it at its first start.
    commands that take that table away and nothing else.
 5. **Adds the network** to the configuration where the specification
    says so: the uplink, matched by its MAC address, with the address that
-   the rescue system has or that `network.uplink` gives.
+   the rescue system has or that `network.uplink` gives. The default route
+   of a fixed IPv6 address has the metric 512. Talos also takes the one
+   that a router announces, with the metric 1024. Two of the same metric
+   do not go together: where the router's is there first, Linux refuses
+   Talos's own.
 6. **Fetches `talosctl`** of the version that is installed, checks its
    sum, and lets it judge the configuration (`talosctl validate`). What
    `talosctl` says may repeat a value of the file, so the installer passes

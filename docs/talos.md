@@ -589,8 +589,9 @@ At Hetzner Robot the address is a `/32` with a route to the gateway, as
 above. Elsewhere it has the size that the rescue system has.
 
 **IPv6** is added too, when the rescue system has a fixed address of that
-kind. What a router announces needs nothing. Talos has IPv6 on, and the
-profile has no switch for it.
+kind. Its default route has the metric 512 and goes before one that a
+router announces, which Talos takes as well. What a router announces needs
+nothing. Talos has IPv6 on, and the profile has no switch for it.
 
 **Resolvers** (`dns` of `network` in `pxe.yaml`) go into the file's
 `ResolverConfig`, into `machine.network.nameservers` of an older file,
