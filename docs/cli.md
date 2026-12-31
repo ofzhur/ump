@@ -591,8 +591,8 @@ that is not mounted now. WRITTEN is when an ext file system that is not
 mounted was last written to. For a mounted one it only says whether
 something was written during the look; `-` means not known, not never.
 "Cannot tell" and "Note" lines say what is missing or odd: a locked
-container, an array without one of its disks, one disk under two names,
-bytes beside an empty partition table.
+container, an array without one of its disks, a mirror whose disks are not
+in step, one disk under two names, bytes beside an empty partition table.
 
 **From the running system** (the default) ump logs in as root or as a
 sudo user, as `rescue` does, and runs a script there that takes a
@@ -676,7 +676,7 @@ is not in it: it has the word of each disk, and disks of the kinds
 ump server reinstall REF [--profile NAME|FILE] [--layout NAME] [--firewall NAME] [--os NAME] [--hostname NAME] [--private-network LIST|none]... [--private-ip [NETWORK=]ADDR]... [--user NAME[:KEY,...]]... [--userdata LIST]... [--ssh-key REF]... [--set FIELD=VALUE]... [--ipv6] [--mitigations] [--disks LIST] [--timezone ZONE] [--storage URL] [--group LIST]... [--hosts PATTERN] [--playbook LIST]... [--no-provision] [--via auto|direct|provider] [--dry-run] [--no-reboot] [--yes] [-o json|yaml]
 ump server reinstall REF --keep-data [--root DEVICE] [--keep-root] [--format MOUNTPOINT]... [reinstall's other flags but --layout, --disks and --unattended]
 ump server reinstall REF --unattended [--no-wait [--armed-for DURATION]] [reinstall's other flags but --via and --no-reboot]
-ump server reinstall REF --profile talos-1.15 --machine-config FILE|- [--network-from-config] [--disks DISK | --erase-all] [reinstall's flags that Talos takes, below]
+ump server reinstall REF --profile talos-1.15 --machine-config FILE|- [--network-from-config] [--disks DISK[,DISK]] [--erase-all] [reinstall's flags that Talos takes, below]
 ```
 
 Puts an operating system on the server's disks from a [UMP base
@@ -1054,15 +1054,18 @@ here: the next reinstall of this server is the provider's.`).
 
 **Talos** (`--profile talos-1.15` or `talos-1.14`, or a profile of yours
 with `os: talos-...`; [Talos](talos.md) has the whole way) goes on **one
-disk**, which is erased whole. The other disks stay as they are. It needs a
-machine configuration, a file that holds the keys of the cluster:
+disk**, which is erased whole, or on two of one size as [a
+mirror](talos.md#two-disks-as-a-mirror), which are both erased. The other
+disks stay as they are. It needs a machine configuration, a file that holds
+the keys of the cluster:
 
 | Flag | With Talos |
 |---|---|
 | `--machine-config FILE` | the machine configuration, required. `-` reads it from standard input, and needs `--yes`, since the question cannot be answered then |
 | `--network-from-config` | the network that the file sets up is right as it is, although ump cannot see the server's address in it ([the network](talos.md#a-configuration-with-a-network-of-its-own)) |
-| `--erase-all` | erases every disk of the server. Talos goes on the first one, or on that of `--disks` |
-| `--disks DISK` | the disk that Talos gets, by a path that does not change: `/dev/disk/by-id/...` or `/dev/disk/by-path/...`. `/dev/sda` is refused, since in the rescue system it may be [another disk](talos.md#which-disk), and so is more than one |
+| `--erase-all` | erases every disk of the server. Talos goes on the first one, or on that of `--disks`, or on the two of `--disks` as a mirror |
+| `--disks DISK` | the disk that Talos gets, by a path that does not change: `/dev/disk/by-id/...` or `/dev/disk/by-path/...`. `/dev/sda` is refused, since in the rescue system it may be [another disk](talos.md#which-disk) |
+| `--disks DISK,DISK` | two disks of one size, by such paths, which become [a mirror](talos.md#two-disks-as-a-mirror): each gets all of Talos, and one may die. Write both paths in full, with nothing but a comma between them. Three are refused, and one disk named twice |
 | `--hostname NAME` | the host name. Without it the one in the file, else the server's. One that differs from the file's is refused |
 | `--dry-run` | the installer's plan. The machine configuration is checked and removed again, no disk is touched, and the server stays in the rescue system |
 | `--no-reboot` | installed and recorded; the server stays in the rescue system, and its next start is Talos |
@@ -1086,19 +1089,46 @@ way in: the rescue system of Hetzner Robot
 Install talos-1.15 (profile talos-1.15 from ~/.config/ump/profiles/talos-1.15.yaml, layout inline) on hetzner-robot/2345 (web-01, 192.0.2.10) as web-01? Its disk /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001 is erased; the other disks stay as they are. Control plane of the cluster "example", https://192.0.2.10:6443. [y/N]:
 ```
 
-Without `--disks` and `--erase-all` the question says `One disk is erased:
-the only one, or the one you name once the rescue system runs; the others
-stay as they are.` Once the rescue system runs, ump shows the disks of a
-server that has several, with size, model, serial number and what is on
-each, and asks `Which disk is Talos installed on? It is erased, and the
-others stay as they are.` There is no default, and leaving the question
-writes nothing (exit status 3). `--dry-run` asks as well. With `--yes` and
-with `multiinstall` nobody is asked: the installation ends there, with
-nothing written (exit status 1). A layout of
-yours that finds the disk by its name answers the question too ([which
-disk](talos.md#the-disk-in-the-profile)). Of a server with one disk ump says
-which one it is, and goes on. It asks there too when the running system had
-more disks than the rescue system [shows](talos.md#which-disk).
+With two disks it says `Its disks ... and ... are erased and become a
+mirror; the other disks stay as they are.` For a mirror the storage has to
+have an installer that makes one, and Talos 1.14.5 or newer. The file may have
+no `RAIDArrayConfig`, but for the one named `boot` that an earlier mirror left
+in it. Else ump ends before the server restarts (exit status 2). The rest the
+installer checks [in the rescue system](talos.md#two-disks-as-a-mirror).
+
+Without `--disks` and `--erase-all` the question says `One disk is erased,
+the only one or the one you name once the rescue system runs, or two that you
+choose there for a mirror; the others stay as they are.` Where the storage or
+the file rules a mirror out, it says `One disk is erased: the only one, or the
+one you name once the rescue system runs; the others stay as they are.` Once
+the rescue system runs, ump shows the disks of a server that has several, with
+size, model, serial number and what is on each, and asks:
+
+```console
+Which disk is Talos installed on? What you choose is erased, and the others stay as they are.
+  1+2) a mirror of 1 and 2: both are erased with all that is on them, each gets all of Talos, and one may die
+  1) /dev/nvme0n1  512.11 GB NVMe   EXAMPLE SSD 512, serial number EXAMPLE-0001: holds Debian 13, 1.4 GB used
+  2) /dev/nvme1n1  512.11 GB NVMe   EXAMPLE SSD 512, serial number EXAMPLE-0002: looks empty
+  q) quit
+Choice:
+```
+
+`1+2` is the mirror, and `1` alone is one disk. There is no default, and
+leaving the question writes nothing (exit status 3). `--dry-run` asks as well.
+A mirror is offered where two disks have one size (within 64 MiB), 10 GB or
+more and a serial number each, and are no volumes of the provider. Four disks
+of one size could be six mirrors: then ump offers none, and says that
+`--disks` names the two. Where no two disks fit, or two would and the storage
+or the file rules a mirror out, ump says why and asks for one disk. A storage
+that did not answer about the mirror before the restart is asked once more.
+
+Without these two flags nobody is asked with `--yes` and with `multiinstall`:
+on a server with several disks the installation ends there, with nothing
+written (exit status 1). A layout of yours that finds the disk by its name
+answers the question too ([which disk](talos.md#the-disk-in-the-profile)). Of
+a server with one disk ump says which one it is, and goes on. It asks there
+too when the running system had more disks than the rescue system
+[shows](talos.md#which-disk).
 
 The way into the rescue system is stricter than for other systems, since the
 file goes there: [who can read it](talos.md#who-can-read-the-machine-configuration).
@@ -1125,7 +1155,9 @@ cluster, and for a worker that nobody can ask yet (`unconfirmed` in `-o
 json`); 5 when nothing answers, or a rescue system or the old system does;
 1 for a Talos without a configuration, or another cluster's; 3 when Ctrl-C
 ended the waiting. The installation is recorded in all of these but where
-the old system answers.
+the old system answers. After a mirror a line says how you see whether both
+disks are there, since nothing tells you when one dies. It is missing where
+the old system answers, or a Talos that is not this one.
 
 On a machine of `pxe.yaml`, the new system configures the network the
 machine's entry gives (`network`: a static address or DHCP, its DNS),
@@ -1236,15 +1268,16 @@ REF`](#what-is-on-the-disks-ump-server-disks) first. A name such as `/dev/sda`
 in `--disks`, or in the plan's `disks`, is [compared](disk-layouts.md#names-of-disks)
 for each server. One that is refused does not stop the others.
 
-[Talos](talos.md) goes on several servers with one file, where that names
-no host. Nobody is asked which disk of a server is erased: give `--disks`
-or `--erase-all` (in the plan `disks` or `erase-all`), or install servers
-with one disk. Before the question ump says of each server what the file
-is, the way in and which disk goes. The ones with Talos are left out of the
-provisioning (`-` in the table), and `REASON` has the words for a worker
-that is not confirmed yet. A server that ended with an error, or was
-interrupted, once its disk held Talos has `no` under `INSTALLED`: `REASON`
-says that Talos is on its disk, and whether that is recorded.
+[Talos](talos.md) goes on several servers with one file, where that names no
+host. Nobody is asked which disk of a server is erased: give `--disks` or
+`--erase-all` (in the plan `disks` or `erase-all`), or install servers with
+one disk. Two in `disks` become a mirror. Before the question ump says of
+each server what the file is, the way in and which disk goes, or which two.
+The ones with Talos are left out of the provisioning (`-` in the table), and
+`REASON` has the words for a worker that is not confirmed yet. A server that
+ended with an error, or was interrupted, once its disk held Talos has `no`
+under `INSTALLED`: `REASON` says that Talos is on its disk, or on both, and
+whether that is recorded.
 
 ```console
 $ ump server multiinstall --plan fleet.yaml
@@ -1792,6 +1825,7 @@ $ ump server multiinstall --plan fleet.yaml --parallel 4
 
 # Talos (docs/talos.md)
 $ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001,/dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0002   # a mirror
 
 # without a terminal (CI, agents): --yes, and -o json for the result
 $ ump server reinstall hetzner-cloud/234567 --yes -o json

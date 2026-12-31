@@ -123,10 +123,10 @@ A server whose plan the installer refused is a failed installation;
 the others go on.
 
 A server that gets Talos (--machine-config, as with reinstall) has one
-disk erased, and nobody is asked which: --disks names it, --erase-all
-takes them all, or the server has one. Several workers take one file,
-where it names no host. Talos has no SSH, so ump provision leaves these
-servers out.
+disk erased, or two that become a mirror, and nobody is asked which:
+--disks names it, or both, --erase-all takes them all, or the server has
+one. Several workers take one file, where it names no host. Talos has no
+SSH, so ump provision leaves these servers out.
 
 --unattended installs every server as reinstall --unattended installs
 one (PXE machines): one question for all, all armed under their locks
@@ -363,10 +363,19 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 		voids += a.voids(p.armed, p.ref)
 	}
 	question := fmt.Sprintf("Install on these %s? Every disk of each is erased.", plural(len(plans), "server"))
-	// the servers where Talos takes one disk
-	but, ones := "", oneDiskNames(plans)
+	// the servers where Talos takes one disk, or two as a mirror
+	but := ""
+	ones, twos := someDisksNames(plans)
 	if len(ones) > 0 {
 		but = strings.Join(ones, ", ") + " (Talos), where one disk is and the others stay as they are"
+	}
+	if len(twos) > 0 {
+		if but != "" {
+			but += ", and "
+		}
+		but += strings.Join(twos, ", ") + " (Talos), where two disks are and the others stay as they are"
+	}
+	if but != "" {
 		question = fmt.Sprintf("Install on these %s? Every disk of each is erased, but for %s.", plural(len(plans), "server"), but)
 		but += ", and "
 	}
@@ -378,6 +387,10 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 		question = fmt.Sprintf("Erase these %s at their next boot and install them unattended?", plural(len(plans), "server"))
 	case len(ones) == len(plans):
 		question = fmt.Sprintf("Install on these %s? One disk of each is erased; the others stay as they are.", plural(len(plans), "server"))
+	case len(twos) == len(plans):
+		question = fmt.Sprintf("Install on these %s? Two disks of each are erased; the others stay as they are.", plural(len(plans), "server"))
+	case len(ones)+len(twos) == len(plans):
+		question = fmt.Sprintf("Install on these %s? One disk each is erased on %s, and two each on %s; the others stay as they are.", plural(len(plans), "server"), strings.Join(ones, ", "), strings.Join(twos, ", "))
 	case len(keeps) == len(plans):
 		question = fmt.Sprintf("Reinstall these %s? Their data is kept: no disk is wiped. Each is shut down (not always cleanly: services that write to the volumes that are kept are best stopped first) and boots the rescue system, where the installer finds the old system and plans what it formats and what it keeps; nothing is written to a disk until you confirm the plans.", plural(len(plans), "server"))
 	case len(keeps) > 0:
@@ -563,7 +576,7 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 			// (also beside an error: startTalos)
 			done = append(done, *oc.record)
 			if oc.err != nil {
-				s.Reason += "; " + p.spec.OS + onItsDisk
+				s.Reason += "; " + p.spec.OS + " " + p.onDisks() + andRecorded
 			}
 		default:
 			done, hosts = append(done, *oc.record), append(hosts, *oc.record)
@@ -584,7 +597,7 @@ func (a *app) multiInstall(cmd *cobra.Command, refs []string, o multiOptions) er
 		for i, s := range res.Servers {
 			switch {
 			case !s.Installed:
-				res.Servers[i].Reason = strings.Replace(s.Reason, onItsDisk, " is on its disk and not recorded; record it (see above)", 1)
+				res.Servers[i].Reason = strings.Replace(s.Reason, plans[i].onDisks()+andRecorded, plans[i].onDisks()+" and not recorded; record it (see above)", 1)
 			case plans[i].talos != nil:
 				res.Servers[i].Reason = "installed but not recorded; record it (see above)"
 			default:
@@ -721,9 +734,10 @@ func recapOf(res *provisionResult, host string) (hostRecap, bool) {
 	return r, ok
 }
 
-// onItsDisk ends the reason of a server whose installation ended with an error
-// once the disk held Talos: INSTALLED says no, and the old system is gone.
-const onItsDisk = " is on its disk and recorded"
+// andRecorded ends the reason of a server whose installation ended with an
+// error once the disk held Talos (installPlan.onDisks): INSTALLED says no, and
+// the old system is gone.
+const andRecorded = " and recorded"
 
 // multiSummary prints the result as a table: per server whether it was
 // installed (dry-run for a plan alone, armed for an unattended

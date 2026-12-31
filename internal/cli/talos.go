@@ -36,8 +36,9 @@ import (
 // Talos is installed like the other systems, but for three things. The
 // installer gets the machine configuration (--machine-config), with the keys
 // of a cluster in it, so it goes only to a rescue system that has proved
-// itself, and is removed from there. One disk is erased, and the others stay.
-// And the new system has no SSH: ump asks its API who it is.
+// itself, and is removed from there. One disk is erased, or two that become a
+// mirror, and the others stay. And the new system has no SSH: ump asks its API
+// who it is.
 
 // talosInstall is what an installation of Talos has beside the others.
 type talosInstall struct {
@@ -45,7 +46,15 @@ type talosInstall struct {
 	plan *inst.TalosPlan
 	// eraseAll is --erase-all: the other disks are erased as well
 	eraseAll bool
+	// offer says that ump's question offers two disks as a mirror
+	// (chooseDisk), and noOffer why it does not. Neither is set where ump
+	// did not ask the storage about it (offerMirror).
+	offer   bool
+	noOffer error
 }
+
+// mirror says that the installation of p puts Talos on two disks as a mirror.
+func (p *installPlan) mirror() bool { return p.talos != nil && len(p.spec.Disks) == 2 }
 
 // theKeys are what an error calls the machine configuration that did not go
 // anywhere.
@@ -171,11 +180,25 @@ func talosFlags(cmd *cobra.Command, os string, o installOptions, f installFlags)
 	case f.machine == nil:
 		return withExit(exitUsage, errors.New("Talos needs a machine configuration: --machine-config FILE (docs/talos.md)"))
 	}
-	if n := len(strings.Split(o.disks, ",")); n > 1 {
-		return usageErrorf(cmd, "--disks names %d disks, and Talos takes one", n)
+	if o.disks == "" {
+		return nil
 	}
-	if o.disks != "" && !stableDisk.MatchString(o.disks) {
-		return withExit(exitUsage, fmt.Errorf("--disks %s: name the disk by its path under /dev/disk/by-id. The kernel gives names such as /dev/sda anew at every start, so in the rescue system this one may be another disk, which would be erased. Without --disks ump server reinstall asks there which disk it is", o.disks))
+	named := strings.Split(o.disks, ",")
+	if len(named) > 2 {
+		return usageErrorf(cmd, "--disks names %d disks, and Talos takes one, or two as a mirror", len(named))
+	}
+	for _, d := range named {
+		// (a name that the installer's shell takes for several, or fills in
+		// as a pattern, does not say which two disks a mirror is on)
+		if len(named) == 2 && strings.ContainsAny(d, " \t\n*?[") {
+			return usageErrorf(cmd, "--disks: %q has a blank or a pattern in it: write the paths of both disks of a mirror in full, with nothing but a comma between them", d)
+		}
+		if !stableDisk.MatchString(d) {
+			return withExit(exitUsage, fmt.Errorf("--disks %s: name the disk by its path under /dev/disk/by-id. The kernel gives names such as /dev/sda anew at every start, so in the rescue system this one may be another disk, which would be erased. Without --disks ump server reinstall asks there which disk it is", nonEmpty(d, o.disks)))
+		}
+	}
+	if len(named) == 2 && named[0] == named[1] {
+		return usageErrorf(cmd, "--disks names one disk twice")
 	}
 	return nil
 }
@@ -199,8 +222,13 @@ func (a *app) planTalos(ctx context.Context, p *installPlan, o installOptions, c
 			return withExit(exitUsage, fmt.Errorf("%w. %s was not touched", err, p.m.Name))
 		}
 	}
-	in := install.Installation{Machine: p.m, Spec: p.spec, Storage: p.storage, StorageClient: a.httpClient}
-	if err := in.CheckStorage(ctx); err != nil {
+	if p.mirror() {
+		if err := p.talos.otherArray(); err != nil {
+			return withExit(exitUsage, fmt.Errorf("%w. %s was not touched", err, p.m.Name))
+		}
+	}
+	p.talos.plan.SetMirror(p.mirror())
+	if err := a.checkTalosStorage(ctx, p, p.mirror()); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -211,6 +239,54 @@ func (a *app) planTalos(ctx context.Context, p *installPlan, o installOptions, c
 		return withExit(code, fmt.Errorf("%w. %s was not touched", err, p.m.Name))
 	}
 	return nil
+}
+
+// checkTalosStorage asks the storage of p whether it has the Talos that p
+// installs, and an installer that can put it on one disk, or on two as a
+// mirror.
+func (a *app) checkTalosStorage(ctx context.Context, p *installPlan, mirror bool) error {
+	in := install.Installation{Machine: p.m, Spec: p.spec, Storage: p.storage, StorageClient: a.httpClient, TalosMirror: mirror}
+	return in.CheckStorage(ctx)
+}
+
+// otherArray is the error of a machine configuration with a RAIDArrayConfig
+// that is not the mirror's: the installer refuses it, in the rescue system.
+// Whether one of the mirror's name is this mirror's, the installer alone sees.
+func (t *talosInstall) otherArray() error {
+	if arrays := t.plan.Info().Arrays; len(arrays) > 0 && !slices.Equal(arrays, []string{"boot"}) {
+		return errors.New("the machine configuration has a RAIDArrayConfig that is not the one of this mirror: take it out, and add it after the first start")
+	}
+	return nil
+}
+
+// asks says that neither the flags nor the layout of p say which disk Talos
+// goes on: ump asks a person in the rescue system (chooseDisk).
+func (t *talosInstall) asks(p *installPlan) bool {
+	return !t.eraseAll && len(p.spec.Disks) == 0 && slices.Contains(p.spec.Layout.Parts[0].Target, "first")
+}
+
+// offerMirror finds out, before anything restarts, whether that question may
+// offer a mirror. What speaks against it ends nothing: ump says it with the
+// question, where two disks could be one.
+func (a *app) offerMirror(ctx context.Context, p *installPlan) error {
+	t := p.talos
+	if !t.asks(p) {
+		return nil
+	}
+	if t.noOffer = t.otherArray(); t.noOffer == nil {
+		t.noOffer = a.checkTalosStorage(ctx, p, true)
+	}
+	t.offer = t.noOffer == nil
+	return ctx.Err()
+}
+
+// notOffered is what ump says where two disks could be a mirror and its
+// question offers none.
+func (t *talosInstall) notOffered() string {
+	if errors.Is(t.noOffer, install.ErrNotCovered) && !errors.Is(t.noOffer, install.ErrNotInStorage) {
+		return "The installer in the storage makes no mirror for Talos yet: publish the installer of this version of ump."
+	}
+	return fmt.Sprintf("No mirror is offered: %v.", t.noOffer)
 }
 
 // says are the plan's lines for the person who installs.
@@ -290,16 +366,19 @@ func (t *talosInstall) cluster() string {
 	return s + "."
 }
 
-// erased says which disk of the server of p the installation erases; asks says
-// that a person can be asked for it in the rescue system (chooseDisk).
+// erased says which disk of the server of p the installation erases, or which
+// two; asks says that a person can be asked for it in the rescue system
+// (chooseDisk).
 func (t *talosInstall) erased(p *installPlan, asks bool) string {
-	disk, pattern := "", ""
-	if len(p.spec.Disks) == 1 {
-		disk = p.spec.Disks[0]
-	} else if target := p.spec.Layout.Parts[0].Target; !slices.Contains(target, "first") {
+	disk, pattern := strings.Join(p.spec.Disks, " and "), ""
+	if target := p.spec.Layout.Parts[0].Target; disk == "" && !slices.Contains(target, "first") {
 		pattern = strings.Join(target, ", ")
 	}
 	switch {
+	case t.eraseAll && p.mirror():
+		return "Every disk of the server is erased; Talos goes on " + disk + " as a mirror."
+	case p.mirror():
+		return "Its disks " + disk + " are erased and become a mirror; the other disks stay as they are."
 	case t.eraseAll && disk != "":
 		return "Every disk of the server is erased; Talos goes on " + disk + "."
 	case t.eraseAll && pattern != "":
@@ -313,6 +392,9 @@ func (t *talosInstall) erased(p *installPlan, asks bool) string {
 	}
 	if !asks {
 		return "Its one disk is erased. Where it has several, the installer stops in the rescue system and writes nothing: --disks names one, --erase-all erases them all."
+	}
+	if t.offer {
+		return "One disk is erased, the only one or the one you name once the rescue system runs, or two that you choose there for a mirror; the others stay as they are."
 	}
 	return "One disk is erased: the only one, or the one you name once the rescue system runs; the others stay as they are."
 }
@@ -337,15 +419,19 @@ func (t *talosInstall) stockWords(p *installPlan, name string) string {
 	return ""
 }
 
-// oneDiskNames are the servers of plans where Talos takes one disk.
-func oneDiskNames(plans []*installPlan) []string {
-	var names []string
+// someDisksNames are the servers of plans where Talos takes one disk, and those
+// where it takes two, and the others stay.
+func someDisksNames(plans []*installPlan) (one, two []string) {
 	for _, p := range plans {
-		if p.talos != nil && !p.talos.eraseAll {
-			names = append(names, p.ref)
+		switch {
+		case p.talos == nil || p.talos.eraseAll:
+		case p.mirror():
+			two = append(two, p.ref)
+		default:
+			one = append(one, p.ref)
 		}
 	}
-	return names
+	return one, two
 }
 
 // known says that an installation is certain to erase the disk with the key.
@@ -357,8 +443,10 @@ func (t *talosInstall) known(p *installPlan, s *disks.Survey, key string) bool {
 	if len(p.spec.Disks) == 0 {
 		return len(takes) == 1 && takes[0].Key == key
 	}
-	d := byID(takes, p.spec.Disks[0])
-	return d != nil && d.Key == key
+	return slices.ContainsFunc(p.spec.Disks, func(path string) bool {
+		d := byID(takes, path)
+		return d != nil && d.Key == key
+	})
 }
 
 // byID is the disk that a path under /dev/disk/by-id names, by the serial
@@ -430,13 +518,14 @@ func (t *talosInstall) missing(seen, s *disks.Survey) string {
 // chooseDisk looks at the disks in the UMP rescue system where the
 // installation is about to run (e), where neither the flags nor the layout say
 // which one Talos goes on. The only one is said before it is erased. Of
-// several a person is asked for one (ask), and the installer refuses to choose
-// where nobody is asked. A disk that the running system had and that is not
-// there makes a question too, for the one that is left may be the wrong one;
-// and one disk alone is looked at again where others may come late
-// (disksRest). Where the disks cannot be looked at, the installer decides.
+// several a person is asked for one, or for two as a mirror (ask), and the
+// installer refuses to choose where nobody is asked. A disk that the running
+// system had and that is not there makes a question too, for the one that is
+// left may be the wrong one; and one disk alone is looked at again where
+// others may come late (disksRest). Where the disks cannot be looked at, the
+// installer decides.
 func (a *app) chooseDisk(cmd *cobra.Command, p *installPlan, e *installEntry, ask bool) error {
-	if p.talos.eraseAll || len(p.spec.Disks) > 0 || !slices.Contains(p.spec.Layout.Parts[0].Target, "first") {
+	if !p.talos.asks(p) {
 		return nil
 	}
 	ctx, missing := cmd.Context(), ""
@@ -478,7 +567,15 @@ func (a *app) chooseDisk(cmd *cobra.Command, p *installPlan, e *installEntry, as
 		for i, d := range found {
 			items[i] = diskLine(s, d)
 		}
-		i, err := ui.Choose("Which disk is Talos installed on? It is erased, and the others stay as they are.", items, -1)
+		pairs := a.pairsOffered(ctx, p, s, found)
+		question := "Which disk is Talos installed on? It is erased, and the others stay as they are."
+		var mirrors []menuLine
+		for _, m := range pairs {
+			question = "Which disk is Talos installed on? What you choose is erased, and the others stay as they are."
+			mirrors = append(mirrors, menuLine{fmt.Sprintf("%d+%d", m[0]+1, m[1]+1),
+				fmt.Sprintf("a mirror of %d and %d: both are erased with all that is on them, each gets all of Talos, and one may die", m[0]+1, m[1]+1)})
+		}
+		i, err := ui.chooseWith(question, mirrors, items, -1)
 		if err != nil {
 			fmt.Fprintf(a.stderr, "%s.\n", a.unwritten(ctx, p, e))
 			if errors.Is(err, errQuit) {
@@ -486,11 +583,59 @@ func (a *app) chooseDisk(cmd *cobra.Command, p *installPlan, e *installEntry, as
 			}
 			return err
 		}
-		p.spec.Disks = []string{"/dev/" + found[i].Name}
+		if i < len(pairs) {
+			p.spec.Disks = []string{"/dev/" + found[pairs[i][0]].Name, "/dev/" + found[pairs[i][1]].Name}
+		} else {
+			p.spec.Disks = []string{"/dev/" + found[i-len(pairs)].Name}
+		}
+		p.talos.plan.SetMirror(p.mirror())
 		p.specJSON, err = p.spec.JSON()
 		return err
 	}
 	return nil
+}
+
+// maxPairsOffered is how many mirrors the question offers at most: four disks
+// of one size can be six.
+const maxPairsOffered = 3
+
+// pairsOffered are the mirrors that the question offers of the disks of s:
+// the places in found, two and two. Where two disks could be one and none is
+// offered, or none could and the question before the restart spoke of two, it
+// says why.
+func (a *app) pairsOffered(ctx context.Context, p *installPlan, s *disks.Survey, found []*disks.Disk) [][2]int {
+	pairs, t := s.MirrorPairs(), p.talos
+	if len(pairs) > 0 && errors.Is(t.noOffer, install.ErrStorage) {
+		// (it did not answer before the restart, minutes ago)
+		t.noOffer = a.checkTalosStorage(ctx, p, true)
+		t.offer = t.noOffer == nil
+	}
+	switch {
+	case ctx.Err() != nil:
+		return nil
+	case len(pairs) == 0:
+		if t.offer && len(found) > 1 {
+			fmt.Fprintln(a.stderr, "No two of these disks are offered as a mirror: that takes two of one size (within 64 MiB) and of 10 GB or more, each with a serial number of its own, and no volume of the provider.")
+		}
+		return nil
+	case t.noOffer != nil:
+		fmt.Fprintln(a.stderr, t.notOffered())
+		return nil
+	case !t.offer:
+		return nil
+	case len(pairs) > maxPairsOffered:
+		fmt.Fprintln(a.stderr, "Two disks of one size can be a mirror: --disks A,B names them. To make one, answer q and run this again with the paths of both under /dev/disk/by-id.")
+		return nil
+	}
+	// (found has every disk of a pair: MirrorPairs leaves out more of them)
+	place := func(key string) int {
+		return slices.IndexFunc(found, func(d *disks.Disk) bool { return d.Key == key })
+	}
+	offered := make([][2]int, len(pairs))
+	for i, keys := range pairs {
+		offered[i] = [2]int{place(keys[0]), place(keys[1])}
+	}
+	return offered
 }
 
 // unwritten says of a server whose disks an installation left as they were
@@ -664,9 +809,22 @@ func (a *app) startTalos(cmd *cobra.Command, p *installPlan, r installRun, e *in
 	if record.ImageVersion != "" {
 		runs = "Talos " + record.ImageVersion
 	}
+	// how says what is certain by then: Talos runs, or is on the disks alone
+	mirrored := func(how string) {
+		if p.mirror() {
+			fmt.Fprintf(a.stderr, "Talos %s both disks. Nothing tells you when one dies: [UU] in \"talosctl -n %s read /proc/mdstat\" means both (docs/talos.md).\n", how, e.system)
+		}
+	}
+	// failed ends with an error, and with the same words about a mirror: not
+	// where a Talos answers that is not this one, which would tell of its own
+	// disks
+	failed := func(err error) (installResult, *state.Install, error) {
+		mirrored("is on")
+		return result, &record, err
+	}
 	diskBoot, err := bootFromDisks(ctx, m, p.prov, p.spec.OS+" is installed")
 	if err != nil {
-		return result, &record, err
+		return failed(err)
 	}
 	if r.noReboot {
 		how := "a reboot"
@@ -674,11 +832,12 @@ func (a *app) startTalos(cmd *cobra.Command, p *installPlan, r installRun, e *in
 			how = "a reboot through the provider (ump server reboot " + p.ref + ")"
 		}
 		fmt.Fprintf(a.stderr, "Installed; %s stays in the %s, %s starts %s.\n", m.Name, e.rescue(), how, runs)
+		mirrored("is on")
 		return result, &record, nil
 	}
 	fmt.Fprintf(a.stderr, "Rebooting %s into %s ...\n", m.Name, runs)
 	if err := a.rebootEntry(ctx, p, e, inst.RebootCommand, diskBoot, m.Name+" is installed"); err != nil {
-		return result, &record, err
+		return failed(err)
 	}
 	result.Rebooted = true
 	a.unpin(e.addr)
@@ -698,11 +857,12 @@ func (a *app) startTalos(cmd *cobra.Command, p *installPlan, r installRun, e *in
 	switch {
 	case err != nil:
 		fmt.Fprintln(a.stderr)
-		return result, &record, err
+		return failed(err)
 	case answer == inst.TalosConfirmed:
 		fmt.Fprintf(a.stderr, " up after %s.\n", time.Since(start).Round(time.Second))
 		result.System = &installedSystem{Name: strings.TrimSuffix("Talos (v"+record.ImageVersion+")", " (v)")}
 		fmt.Fprintf(a.stderr, "%s runs %s: its certificate is the cluster's.\n", m.Name, runs)
+		mirrored("runs from")
 		if !worker {
 			fmt.Fprintf(a.stderr, "The first control plane of a new cluster needs, once and on no other: talosctl --talosconfig talosconfig -e %s -n %s bootstrap (docs/talos.md).\n", addr, addr)
 		}
@@ -718,29 +878,38 @@ func (a *app) startTalos(cmd *cobra.Command, p *installPlan, r installRun, e *in
 		// Talos has no SSH: this is the rescue system still, or an old system
 		l, err := a.loginFirst(ctx, "root", addr, []string{p.keyPath}, true, nil, 10*time.Second, inst.RescueProbe)
 		if err != nil {
-			return result, &record, err
+			return failed(err)
 		}
 		l.drop()
 		if inst.ParseRescueProbe(l.out).Root == inst.RootMemory {
-			return result, &record, withExit(exitUnreachable, fmt.Errorf("%s is installed, but a rescue system still answers at %s after %s: the reboot did not take. Reboot it once more: ump server reboot %s --hard", m.Name, addr, fmtWait(limit), p.ref))
+			return failed(withExit(exitUnreachable, fmt.Errorf("%s is installed, but a rescue system still answers at %s after %s: the reboot did not take. Reboot it once more: ump server reboot %s --hard", m.Name, addr, fmtWait(limit), p.ref)))
 		}
 		return result, nil, withExit(exitUnreachable, fmt.Errorf("%s. Choose Talos's disk in the firmware's boot order (the server's console); the state was left as it is", inst.TalosIsNot(m.Name, sshPort)))
 	case worker:
 		result.Unconfirmed = m.Name + " is installed and not confirmed: " + waits
 		fmt.Fprintf(a.stderr, "%s.\n", result.Unconfirmed)
+		mirrored("is on")
 		return result, &record, nil
 	}
 	if answer == inst.TalosElse && dial.refused() {
 		answer = inst.TalosNothing
 	}
-	return result, &record, withExit(exitUnreachable, errors.New(inst.TalosIsSilent(addr, fmtWait(limit), answer)))
+	return failed(withExit(exitUnreachable, errors.New(inst.TalosIsSilent(addr, fmtWait(limit), answer))))
+}
+
+// onDisks says where Talos is once the installation of p has written it.
+func (p *installPlan) onDisks() string {
+	if p.mirror() {
+		return "is on both its disks"
+	}
+	return "is on its disk"
 }
 
 // recordTalos records an installation of Talos that ended with an error once
 // the disk held it (startTalos).
 func (a *app) recordTalos(ctx context.Context, p *installPlan, record *state.Install) {
 	if record != nil && a.recordInstallation(context.WithoutCancel(ctx), p.m, *record, p.groups) {
-		fmt.Fprintf(a.stderr, "%s is recorded with %s, which is on its disk.\n", p.m.Name, record.OS)
+		fmt.Fprintf(a.stderr, "%s is recorded with %s, which %s.\n", p.m.Name, record.OS, p.onDisks())
 	}
 }
 
@@ -787,9 +956,9 @@ func (a *app) talosHost(name string) bool {
 }
 
 // oneDiskNoWay is the refusal of an installation of Talos that erases one disk
-// alone on a server that ump could reach only through its provider's stock
-// installation, which erases all of them (first and why say what stands in the
-// other ways, as for keepNoWay).
+// alone, or the two of a mirror, on a server that ump could reach only through
+// its provider's stock installation, which erases all of them (first and why
+// say what stands in the other ways, as for keepNoWay).
 func oneDiskNoWay(first, why string) error {
 	return fmt.Errorf("%s, and %s: the only way in is the provider's own installation, which erases every disk: --erase-all allows it. Nothing was changed", first, why)
 }
