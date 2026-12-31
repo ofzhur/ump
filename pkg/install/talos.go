@@ -103,8 +103,9 @@ var (
 // secret.
 type TalosCheckpoint struct {
 	// Config is the SHA-256 of Installation.MachineConfig as it was given,
-	// in hexadecimal digits. Up to the end of the installer a step refuses
-	// another one.
+	// in hexadecimal digits; with a ProviderID, of the file, a zero byte and
+	// the ID. Up to the end of the installer a step refuses another one, and
+	// so does a version of ump that would leave the ID out.
 	Config string `json:"config"`
 	// Platform is metal or hcloud: which of Talos's images the server got.
 	// It and the rest are there once the installer is done.
@@ -201,6 +202,11 @@ func (in *Installation) checkTalos(installed bool) error {
 			return fmt.Errorf("%w: Talos takes one disk: %s and %s are %s chosen for it", ErrNotCovered, strings.Join(on[:len(on)-1], ", "), on[len(on)-1], what)
 		}
 	}
+	if in.ProviderID != "" && !installed {
+		if err := talos.CheckProviderID(in.ProviderID); err != nil {
+			return fmt.Errorf("install: %w (ProviderID)", err)
+		}
+	}
 	switch {
 	case installed:
 		return nil
@@ -245,7 +251,7 @@ func (in *Installation) planTalos() (*iinst.TalosPlan, error) {
 		return nil, fmt.Errorf("install: %w", err)
 	}
 	// (the specification's host name is the caller's own)
-	o := iinst.TalosOptions{Provider: in.Machine.Provider, Hostname: in.Spec.Hostname, OwnHostname: true, NetworkFromConfig: in.NetworkFromConfig}
+	o := iinst.TalosOptions{Provider: in.Machine.Provider, Hostname: in.Spec.Hostname, OwnHostname: true, NetworkFromConfig: in.NetworkFromConfig, ProviderID: in.ProviderID}
 	o.Address, _ = netip.ParseAddr(in.address())
 	if u := in.Spec.Network.Uplink; u != nil {
 		o.Nameservers = iinst.Resolvers(u.DNS)
@@ -277,16 +283,21 @@ func encodedCAs(plan *iinst.TalosPlan) []string {
 	return all
 }
 
-// configSum is TalosCheckpoint.Config.
-func configSum(c MachineConfig) string {
-	sum := sha256.Sum256(c)
+// configSum is TalosCheckpoint.Config. (No machine configuration has a zero
+// byte: talos.Parse.)
+func (in *Installation) configSum() string {
+	text := []byte(in.MachineConfig)
+	if in.ProviderID != "" {
+		text = slices.Concat(text, []byte{0}, []byte(in.ProviderID))
+	}
+	sum := sha256.Sum256(text)
 	return hex.EncodeToString(sum[:])
 }
 
 // sameTalos refuses a checkpoint of another system than the
 // installation's, and until the installer is done one that was started
-// with another machine configuration: the server would become another
-// machine than the one that was agreed to.
+// with another machine configuration or provider ID: the server would become
+// another machine than the one that was agreed to.
 func (in *Installation) sameTalos(cp *Checkpoint) error {
 	switch {
 	case in.isTalos() != (cp.Talos != nil):
@@ -295,8 +306,12 @@ func (in *Installation) sameTalos(cp *Checkpoint) error {
 			what = "is not"
 		}
 		return fmt.Errorf("%w: it %s of an installation of Talos, and the Installation's system is %s", ErrCheckpoint, what, in.Spec.OS)
-	case cp.Talos != nil && !cp.installed() && cp.Talos.Config != configSum(in.MachineConfig):
-		return fmt.Errorf("%w: it was started with another machine configuration", ErrCheckpoint)
+	case cp.Talos != nil && !cp.installed() && cp.Talos.Config != in.configSum():
+		what := "another machine configuration"
+		if in.ProviderID != "" {
+			what += " or provider ID"
+		}
+		return fmt.Errorf("%w: it was started with %s", ErrCheckpoint, what)
 	}
 	return nil
 }
