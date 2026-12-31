@@ -2538,6 +2538,12 @@ mounted something of it. `Check` and `Targets` take an array over whole disks
 for what an earlier attempt left, where its UUID is one of `Written.Tables` and
 the disks hold nothing else.
 
+[Erasing disks](#erasing-disks). In `pkg/install`: `Erase` and `StopErase`, with
+`EraseJob`, `EraseState`, `ErasedDisk`, `ErasePhase` and its values, and
+`MaxEraseRecord`. In `pkg/install/installtest`: `Options.Erase` with
+`EraseAnswer`. `Wipe` is as it was, no format changed, and the storage needs
+nothing new for it.
+
 New in v0.14.0. Nothing that was there changed its name.
 
 In `pkg/install`, [Talos](#talos): `Installation.MachineConfig` with the type
