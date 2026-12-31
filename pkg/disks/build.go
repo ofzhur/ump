@@ -103,6 +103,8 @@ type group struct {
 	Group
 	members []*thing
 	disks   []*disk
+	// apart are the disks of a mirror that are all here and not in step.
+	apart []string
 }
 
 type note struct {
@@ -935,6 +937,9 @@ func (b *builder) findArrays() {
 			t.Contents = append([]Identity{{IDArray, uuid}}, t.Contents...)
 		}
 		g.Missing = int(min(max(0, t.dev.f.num("mdmissing")), math.MaxInt16))
+		if g.Missing > 0 && g.Level == "raid1" {
+			g.apart = apart(t.on, members[uuid], max(f.num("devices"), info[uuid].num("devices")))
+		}
 		b.groups = append(b.groups, g)
 	}
 	for _, m := range slices.Clone(b.things) {
@@ -959,6 +964,27 @@ func (b *builder) findArrays() {
 		}
 		b.groups = append(b.groups, g)
 	}
+}
+
+// apart are the names of a mirror's disks where the kernel says that some
+// are missing and all are here: they were written to apart from each other,
+// or one is still being copied. on are the parts that the array runs with,
+// all those that have its UUID, and n is how many it is made of. There are
+// none where a part is a partition: such a mirror is not ump's.
+func apart(on, all []*thing, n int64) []string {
+	var names []string
+	for _, t := range slices.Concat(on, all) {
+		if t.Kind != KindWholeDisk || t.disk == nil {
+			return nil
+		}
+		if name := bare(t.disk.Name); !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	if n < 2 || int64(len(names)) < n {
+		return nil
+	}
+	return names
 }
 
 // arrayName is the name that an array's members give it, without the host
@@ -1686,7 +1712,13 @@ func (b *builder) remarks() {
 		}
 	}
 	for _, g := range b.groups {
-		if g.Missing > 0 {
+		switch {
+		case len(g.apart) > 0 && !b.inUse(g.members[0]):
+			// (longer than any other note: what a mount does here cannot be undone)
+			b.notes = append(b.notes, note{code: NoteApart, text: cut(fmt.Sprintf("the disks of the array %s, %s, are not in step: one ran alone, or was away, or is still being copied. "+
+				"Each may hold what the other has not, and the first write copies one over the other: mount nothing of it before you have saved what you need (docs/talos.md)",
+				quote(g.Name), list(g.apart)), 2*maxSentence)})
+		case g.Missing > 0:
 			b.note(NoteMissing, nil, nil, "%s %s misses %s", groupNoun(g.Kind), quote(g.Name), count(g.Missing, "disk"))
 		}
 	}
@@ -1756,6 +1788,12 @@ func idNoun(kind string) string {
 		return "LVM UUID"
 	}
 	return "UUID"
+}
+
+// inUse says whether the system that runs has mounted a thing or something
+// on it.
+func (b *builder) inUse(under *thing) bool {
+	return b.r.from == FromRunning && slices.ContainsFunc(b.things, func(t *thing) bool { return t.Mounted && (t == under || b.related(t, under)) })
 }
 
 // related says whether a thing lies on another one.

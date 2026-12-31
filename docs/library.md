@@ -980,7 +980,8 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   installer ended with 0.
 - `talos` is what is kept of the machine configuration of
   [Talos](#talos), none of it a secret: `config`, the SHA-256 of
-  `MachineConfig` as the program gave it, and once the installer is done the
+  `MachineConfig` as the program gave it (with a `ProviderID` that of the file,
+  a zero byte and the ID), and once the installer is done the
   `platform` (`metal` or `hcloud`), the `machine` (`controlplane` or
   `worker`), the `endpoint` of its cluster and the certificates of its
   authorities (`cas`, DER in base64, 4 KiB at most).
@@ -1245,7 +1246,8 @@ owners](keep-data.md#users-and-owners)).
 [Talos](talos.md) is a Linux system that runs Kubernetes and nothing else.
 It has no SSH and no users. One file, the **machine configuration**, says what
 the machine is, and it holds the keys of a cluster. `pkg/install` writes
-Talos's image and this file to one disk, and then asks Talos's own API on port
+Talos's image and this file to one disk, or to [two as a
+mirror](#talos-on-two-disks), and then asks Talos's own API on port
 50000 whether the server is there. The command does the same with `ump server
 reinstall --machine-config`.
 
@@ -1254,6 +1256,7 @@ info, err := install.ReadMachineConfig(data) // a form says at once what is wron
 // info.MachineType, info.Cluster, info.Hostname: what it is for
 in.Spec = spec          // of the profile talos-1.15, with Hostname
 in.MachineConfig = data // []byte, as `talosctl gen config` wrote it
+in.ProviderID = "meshi://hetzner-robot/2345678" // of its node, where the program's cluster needs one
 in.Disks = d            // *disks.Decision, with one disk for the system
 err = in.CheckStorage(ctx)
 cp, err := install.Start(in)
@@ -1282,8 +1285,31 @@ if err == nil && cp.System.Unconfirmed != "" {
   server's address (`ErrMachineConfigNetwork`, beside `ErrNotCovered`), unless
   `NetworkFromConfig` says that it is right. A file that sets up no network
   gets the server's with that as well.
+- **`ProviderID` is the node's provider ID**, `spec.providerID` of the Node in
+  Kubernetes. Cluster API finds the node of a machine by it, and so may any
+  program. The kubelet registers its node with it, so nobody has to set it in
+  the cluster. Empty, and nothing is added. The ID goes where the file
+  configures the kubelet: into `config` of its `KubeletConfig` (Talos 1.14 and
+  newer), or into `machine.kubelet.extraConfig` where the file has no such
+  document. Every other value stays, and so does the order of the file. Comments
+  and spacing may change, as with the host name: a comment can move to another
+  line or get lost.
+  - A file that has the same ID stays as it is, also where it gives it as the
+    kubelet's argument (`extraArgs`, `provider-id`). Another ID in it is refused
+    by `Check`, before anything restarts: the error names the place and neither
+    of the two. A node cannot change its ID later.
+  - `Check` refuses an ID that is blank, one with more than 512 characters and
+    one with a character that cannot be printed, such as a line break. The ID
+    is written as it was given.
+  - With an ID `Check` also refuses a file with both a `KubeletConfig` and
+    `machine.kubelet`, which Talos does not take, and one with a
+    `KubeCredentialProviderConfig` and neither of the two.
+  - The ID is no secret. `Progress` says that it was added, or that the file has
+    it.
+  - With another system than Talos an ID is refused, not ignored.
 - **It needs a decision about the disks** that gives the system one disk. A
-  decision of the way `disks` with two of them is `ErrNotCovered`. With the way
+  decision of the way `disks` with two of them is `ErrNotCovered`, unless they
+  are to be [a mirror](#talos-on-two-disks). With the way
   `erase`, or `disks.Blind`, the layout of the profile says which disk
   Talos gets, and the others are erased and not used. The way `keep` is
   refused: Talos cannot be put into existing partitions.
@@ -1306,10 +1332,10 @@ if err == nil && cp.System.Unconfirmed != "" {
 - **No plain `http`.** The installer comes from the storage and reads the file.
   A `Storage` or a `RescueImage` with `http` is refused, unless its host is
   `localhost` or a loopback, private or link-local address.
-- **The checkpoint belongs to the file.** Until the installer is done, a step
-  refuses another machine configuration than the one that the installation
-  began with (`ErrCheckpoint`). After that it needs none: a program can forget
-  the file.
+- **The checkpoint belongs to the file**, and to the `ProviderID`. Until the
+  installer is done, a step refuses another machine configuration or another ID
+  than the installation began with (`ErrCheckpoint`). After that it needs
+  neither: a program can forget the file.
 - **`Verify` believes a certificate**, not an open port. One of the authorities
   in the file (`machine.ca`, `machine.acceptedCAs`) signed it, and the server
   proved that it has the key. `Dial` of the `Installation` makes the
@@ -1344,6 +1370,52 @@ The facts of Talos have two that the library adds: `talos_machine`, the type of
 the machine, and `talos_ca_sha256`, the SHA-256 of its first authority. Where
 the machine is one of Hetzner Cloud, it gets Talos's image for that cloud,
 which asks the provider for its network.
+
+#### Talos on two disks
+
+Two disks of one size can hold Talos as a mirror (Linux's software RAID 1):
+each has all of it, and either may die. It is no backup, and nothing tells
+anybody when a disk is lost.
+
+```go
+s, err := install.Survey(ctx, c, disks.Options{}) // of the server as it runs
+pairs := s.MirrorPairs()                          // [][2]string: the keys of the disks that can be one
+d, plan := s.DecideFor(disks.Wish{Way: disks.WayDisks, Disks: uses}, // both of a pair with the use system
+	disks.Needs{OS: "talos-1.15", Family: "talos", Mirror: true})
+in.Disks, in.TalosMirror = d, true
+err = in.CheckStorage(ctx) // also: does this installer make mirrors?
+```
+
+- **A program asks for it twice.** `Needs.Mirror` lets two disks of the way
+  `disks` pass, and `Installation.TalosMirror` makes a mirror of them. Without
+  the first the plan has a problem, without the second `Check` refuses the
+  decision (`ErrNotCovered`), both in the words of a version that knows no
+  mirror. With `TalosMirror`, one disk or three are refused, and so is the way
+  `erase`: a person names the two.
+- **`MirrorPairs`** is for a form that offers it. The sizes of the two may
+  differ by 64 MiB (`MirrorRoom`), each has 10 GB or more and a serial number
+  or a WWID, and none is a USB disk, read-only, a volume of the provider or a
+  disk that ump does not install on. What they hold does not count.
+  `DecideFor` says what is wrong with two others. It takes one kind of pair that
+  is not offered: with a volume of the provider, which a person may choose.
+- **The storage needs an installer that has the feature `talos-mirror`**
+  besides `talos`, and Talos 1.14.5 or newer: an older one does not start from a
+  mirror that has lost a disk. `CheckStorage` asks for both where `TalosMirror`
+  is set, also before there is a decision, so that a form offers no mirror that
+  this storage cannot make.
+- **Some things only the installer checks**, in the rescue system: both disks need
+  sectors of 512 bytes and a path of their own below `/dev/disk/by-id`. It
+  refuses others before it writes anything (`ErrRefused`), but the server was
+  restarted by then.
+- **The file** may have no `RAIDArrayConfig` but one of the name `boot`. The
+  installer adds that one, by which Talos takes a new disk in later, and
+  takes a file that has it from an earlier installation. `Check` refuses the
+  others; `MachineConfigInfo.Arrays` has their names.
+- **The facts** name both disks in `disks`, with a comma between them, and the
+  array in `talos_mirror` (its UUID, 32 hexadecimal digits). It is the GUID
+  that the first disk has in the checkpoint, without the dashes. So the next
+  attempt with the same decision knows the disks of one that was killed, which
+  have no partition table of their own.
 
 ### Host keys on the way
 
@@ -1638,7 +1710,7 @@ This version refuses, with an error that matches `ErrNotCovered`:
 
 `ump server reinstall` does all of these but the first, and it puts NixOS, Arch
 Linux and CachyOS into no existing partitions either. [Talos](talos.md) it
-installs without a decision, on the one disk that a person names, and neither
+installs without a decision, on the disk that a person names, and neither
 unattended nor with the data kept. `Start` refuses
 them before anything is done, as it refuses a provider with no rescue system
 or no reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
@@ -2014,6 +2086,14 @@ pools, bcache sets and Ceph OSDs, with what is missing of them.
 detached LUKS header, the volume with its key file, a cache. `Notes` say
 what could not be told, or is odd.
 
+One note is a warning: `NoteApart`. All the disks of a mirror over whole disks
+are there, and they are not in step, because one ran without the other or is
+still being copied. The first write to such an array copies one over the
+other, so a program mounts nothing of it. The array counts as one with a disk
+missing (`Group.Missing`). Where the system that runs has mounted something of
+it, that has happened already, and the note is `NoteMissing`. The sentence is
+longer than the other notes, up to 512 characters.
+
 `Thing.Folders` are the folders on a system's root with data in them,
 and with `Options.Folders` the largest others too, such as `/usr`.
 `Folder.Data` tells them apart: only those where it is true count for
@@ -2127,7 +2207,9 @@ differences := d.Check(later, nil) // none: nothing is lost but what d lists
   volumes of its fstab to format.
 - **`DecideFor`** takes besides what system is to be installed (`Needs`):
   one that cannot be put into existing partitions is a problem then
-  (`Needs.NoKeep`), and so is a second disk for [Talos](#talos). Where `Needs.Unpacked` says how large the system is
+  (`Needs.NoKeep`), and so is a second disk for [Talos](#talos), unless
+  `Needs.Mirror` says that the program makes [a mirror](#talos-on-two-disks) of
+  the two. Where `Needs.Unpacked` says how large the system is
   unpacked (`unpacked_mb` of the image's manifest), a root with little
   room for it is a warning.
 - **`Plan`** says it in words: the disks, what is `Gone`, what `Stays`,
@@ -2174,7 +2256,11 @@ differences := d.Check(later, nil) // none: nothing is lost but what d lists
   paths in that boot. `Written` is what a failed installation left there:
   as the last argument of `Check` and `Targets` it covers what is on
   those disks while their partition tables have the GUIDs that the
-  installation gave them, or are not there. Of disks without a serial
+  installation gave them, or are not there. A mirror of whole disks has such a
+  GUID as the UUID of its array, and the disks have no table. Then the array is
+  covered while it has a table with such a GUID or nothing with a name in it,
+  and nothing else is on the disks: what a person put there since is reported.
+  Of disks without a serial
   number and a WWID, one without a table counts only while there are no
   more of its size than the installation wrote to. Such a disk is known by
   its partition table or by what is on it; where that is nothing but
@@ -2316,7 +2402,9 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   does not start (`TalosNoTable`). SSH does not answer then. `Files` is what
   UMP's rescue system has in memory of what the program sent: the installer of
   the fake leaves it, as one does that was killed, so that a test sees who
-  removes it.
+  removes it. Of a mirror a look sees the array over the two disks, `boot`, and
+  unknown bytes in it. The storage of the test says what the installer can do,
+  so its `capabilities.json` needs `talos-mirror`.
 - **What a test reads:** the side effects in order (`Effects`: arm,
   disarm, shutdown, reset, power-on, power-off, entry, install, reboot,
   wipe, erase), the specification the installer got (`Spec`), and each system's
@@ -2427,6 +2515,28 @@ changes it says so in its release notes, and reads the formats before it
 or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
+
+New in v0.15.0. Nothing that was there changed its name.
+
+In `pkg/install`, [Talos](#talos): `Installation.ProviderID`. A program that does
+not set it installs as before, and its checkpoints are the same. v0.14.0 knows no
+such ID, and refuses a checkpoint that was begun with one until the installer is
+done (`ErrCheckpoint`). The storage needs nothing new for it.
+
+[Talos on two disks](#talos-on-two-disks) as a mirror. In `pkg/disks`:
+`Needs.Mirror`, `Survey.MirrorPairs`, `MirrorRoom` and `NoteApart`. In
+`pkg/install`: `Installation.TalosMirror` and `MachineConfigInfo.Arrays`.
+
+A program that sets neither `Needs.Mirror` nor `TalosMirror` installs as before,
+and two disks for Talos are refused in the same words. No format changed. v0.14.0
+reads the decision, the survey and the checkpoint of a mirror, and does not go
+on with it, because the decision has two disks (`ErrNotCovered`). A mirror needs
+a storage whose `install.sh` has the feature `talos-mirror`. In `pkg/disks`, a
+look at a mirror whose disks are not in step has the note `NoteApart` where it
+had `NoteMissing`, whatever system is on it, unless the system that runs has
+mounted something of it. `Check` and `Targets` take an array over whole disks
+for what an earlier attempt left, where its UUID is one of `Written.Tables` and
+the disks hold nothing else.
 
 New in v0.14.0. Nothing that was there changed its name.
 

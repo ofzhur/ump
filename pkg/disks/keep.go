@@ -67,14 +67,18 @@ type KeepWish struct {
 type Needs struct {
 	// OS is the image (ubuntu-24.04), Family its kind as
 	// pkg/profile's Family says it: image, nixos, freebsd or talos. Talos
-	// takes one disk: more with the use system is a problem of the way
-	// disks.
+	// takes one disk, or two where Mirror is set: more with the use system
+	// is a problem of the way disks.
 	OS     string `json:"os,omitempty"`
 	Family string `json:"family,omitempty"`
 	// Unpacked is the size of the unpacked system in bytes: unpacked_mb
 	// of the image's manifest, times 1<<20; 0 when it is not known. Only
 	// where it is known can a plan say that the old root is too small.
 	Unpacked int64 `json:"unpacked,omitempty"`
+	// Mirror says that the program knows Talos on two disks of one size as
+	// a mirror, and installs it so: pkg/install's TalosMirror. It is for
+	// the way disks and for no other system.
+	Mirror bool `json:"mirror,omitempty"`
 }
 
 // The codes of warnings of the way keep.
@@ -106,7 +110,8 @@ func (n Needs) NoKeep() string {
 	return ""
 }
 
-// talos is the name of the system that takes one whole disk (oneDisk).
+// talos is the name of the system that takes one whole disk, or two as a
+// mirror (oneDisk).
 const talos = "Talos"
 
 // noKeep is the name of a system that cannot be put into existing

@@ -235,9 +235,9 @@ func holds(field string, set bool) string {
 // would be lost but what the decision lists, the checkpoint keeps which
 // disks the installer may write to (Checkpoint.Disks); else the step fails
 // with DisksChanged, and the server stays in UMP's rescue system.
-// Installation.Surveyed gets the look either way. Talos takes one disk: with
-// the way erase that is the one that the specification's layout names, and
-// the others are erased and not used.
+// Installation.Surveyed gets the look either way. Talos takes one disk, or two
+// with TalosMirror: with the way erase that is the one that the
+// specification's layout names, and the others are erased and not used.
 //
 // With a decision of the way keep the installer is fetched then, and makes
 // its plan, which takes 3 minutes at most and writes nothing to a disk; it
@@ -291,7 +291,12 @@ func (in *Installation) checkDisks(ctx context.Context, c *Client, cp *Checkpoin
 		return err
 	}
 	var system, erased []string
-	tables := earlierTables(s, half)
+	first := ""
+	if in.TalosMirror {
+		// the array gets the GUID of the first disk, as the installer has it
+		first = targets.System[0].Key
+	}
+	tables := earlierTables(s, half, first)
 	for _, t := range targets.System {
 		d := checkedDisk(t, disks.UseSystem)
 		if d.Table = tables[t.Key]; d.Table == "" {
@@ -308,7 +313,11 @@ func (in *Installation) checkDisks(ctx context.Context, c *Client, cp *Checkpoin
 	if len(erased) > 0 {
 		also = "; erased and not used: " + strings.Join(erased, ", ")
 	}
-	in.say(step, "The disks of %s are as they were decided about: %s goes on %s%s.", name, in.Spec.OS, strings.Join(system, ", "), also)
+	on := strings.Join(system, ", ")
+	if in.TalosMirror {
+		on = strings.Join(system, " and ") + " as a mirror"
+	}
+	in.say(step, "The disks of %s are as they were decided about: %s goes on %s%s.", name, in.Spec.OS, on, also)
 	return nil
 }
 
@@ -384,17 +393,43 @@ func checkedDisk(t disks.Target, use string) CheckedDisk {
 
 // earlierTables are the partition tables that an earlier attempt made, by
 // the key of their disk: their GUIDs are given again, so that the disks
-// are known again should this attempt end before it makes new tables.
-func earlierTables(s *disks.Survey, half *disks.Written) map[string]string {
+// are known again should this attempt end before it makes new tables. An
+// attempt at a mirror gave its array the GUID in place of the disk. Each is
+// given once, and the disk with the key first, if any, is asked first.
+func earlierTables(s *disks.Survey, half *disks.Written, first string) map[string]string {
 	tables, given := map[string]string{}, map[string]bool{}
 	if half == nil {
 		return tables
 	}
-	for _, d := range s.Disks {
-		table := strings.ToLower(d.Table)
-		made := slices.ContainsFunc(half.Tables, func(g string) bool { return strings.EqualFold(g, table) })
-		if made && guidForm.MatchString(table) && !given[table] {
-			tables[d.Key], given[table] = table, true
+	// the arrays that whole disks are a part of, by the key of the disk
+	arrays := map[string]string{}
+	for _, t := range s.Things {
+		if t.Kind != disks.KindWholeDisk || t.Holds != "linux_raid_member" {
+			continue
+		}
+		for _, i := range t.Contents {
+			for _, k := range t.On {
+				if i.Kind == disks.IDArray {
+					arrays[k] = i.Value
+				}
+			}
+		}
+	}
+	find := func(d disks.Disk) {
+		for _, g := range half.Tables {
+			g = strings.ToLower(g)
+			made := g == strings.ToLower(d.Table) || arrays[d.Key] != "" && strings.ReplaceAll(g, "-", "") == arrays[d.Key]
+			if made && guidForm.MatchString(g) && !given[g] {
+				tables[d.Key], given[g] = g, true
+				return
+			}
+		}
+	}
+	for _, only := range []bool{true, false} {
+		for _, d := range s.Disks {
+			if (d.Key == first) == only {
+				find(d)
+			}
 		}
 	}
 	return tables

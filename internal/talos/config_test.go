@@ -42,10 +42,10 @@ func TestParse(t *testing.T) {
 	}
 
 	// Bytes and Info are copies
-	c := mustParse(t, file(t, "1.14", ControlPlane, ca)+"---\napiVersion: v1alpha1\nkind: VolumeConfig\nname: ETCD\nprovisioning:\n    minSize: 10GiB\n")
+	c := mustParse(t, file(t, "1.14", ControlPlane, ca)+"---\napiVersion: v1alpha1\nkind: VolumeConfig\nname: ETCD\nprovisioning:\n    minSize: 10GiB\n---\nkind: RAIDArrayConfig\nname: data\n")
 	c.Bytes()[0] = '#'
-	c.Info().VolumeLabels[0] = "changed"
-	if c.Bytes()[0] == '#' || c.Info().VolumeLabels[0] != "ETCD" {
+	c.Info().VolumeLabels[0], c.Info().Arrays[0] = "changed", "changed"
+	if c.Bytes()[0] == '#' || c.Info().VolumeLabels[0] != "ETCD" || c.Info().Arrays[0] != "data" {
 		t.Error("a caller changed the configuration")
 	}
 }
@@ -66,7 +66,11 @@ func TestInfo(t *testing.T) {
 		{"a name that is no word", replaced(t, base, "clusterName: example", `clusterName: "a\nb"`), func(i Info) bool { return i.Cluster == "" }},
 		{"volumes", base + "---\nkind: VolumeConfig\nname: CRI\nprovisioning: {minSize: 1GiB}\n---\nkind: VolumeConfig\nname: LOG\nmount: {secure: true}\n---\nkind: VolumeConfig\nname: STATE\n" +
 			"---\nkind: VolumeConfig\nname: ETCD\nprovisioning: {diskSelector: {match: system_disk}}\n---\nkind: UserVolumeConfig\nname: data\nprovisioning: {minSize: 1GiB}\n",
-			func(i Info) bool { return slices.Equal(i.VolumeLabels, []string{"CRI", "ETCD"}) }},
+			func(i Info) bool { return slices.Equal(i.VolumeLabels, []string{"CRI", "ETCD"}) && i.Arrays == nil }},
+		{"an array", base + "---\napiVersion: v1alpha1\nkind: RAIDArrayConfig\nname: boot\nlevel: raid1\nmetadata: \"1.0\"\nprovisioning:\n  volumeSelector:\n    match: \"'/dev/disk/by-id/a' in disk.symlinks\"\n",
+			func(i Info) bool { return slices.Equal(i.Arrays, []string{"boot"}) && i.VolumeLabels == nil }},
+		{"arrays, some with no name that can be said", base + "---\nkind: RAIDArrayConfig\nname: 'data'\n---\nkind: RAIDArrayConfig\n---\nkind: RAIDArrayConfig\nname: \"a\\nb\"\n---\nkind: \"RAIDArrayConfig\"\nname: 7\n",
+			func(i Info) bool { return slices.Equal(i.Arrays, []string{"data", "", "", "7"}) }},
 		{"an encrypted EPHEMERAL", replaced(t, base, "name: EPHEMERAL\n", "name: EPHEMERAL\nencryption: {provider: luks2, keys: [{slot: 0, nodeID: {}}]}\n"), func(i Info) bool { return i.VolumeLabels == nil }},
 		{"an encrypted EPHEMERAL of an older file", replaced(t, file(t, "1.9", Worker, ca), "    registries: {}\n", "    registries: {}\n    systemDiskEncryption:\n        ephemeral: {provider: luks2, keys: [{slot: 0, nodeID: {}}]}\n        state:\n"), func(i Info) bool { return i.MachineType == Worker }},
 		{"a second authority", replaced(t, base, "    certSANs: []\n", "    acceptedCAs:\n        - crt: "+second.crt+"\n"), func(i Info) bool { return len(i.AcceptedCAs) == 1 && i.CAFingerprint != i.AcceptedCAs[0] }},

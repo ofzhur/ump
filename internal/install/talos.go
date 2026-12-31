@@ -136,6 +136,7 @@ type TalosOptions struct {
 	Nameservers       []netip.Addr // of network.uplink
 	NetworkFromConfig bool         // the network that the file sets up is right
 	EraseOthers       bool         // the other disks are erased as well
+	ProviderID        string       // of the machine's node; empty: none is added
 }
 
 // Resolvers are the addresses of an uplink's resolvers (TalosOptions).
@@ -159,6 +160,9 @@ type talosPart struct {
 	HostRoute     bool     `json:"host_route"`
 	EraseOthers   bool     `json:"erase_others"`
 	VolumeLabels  []string `json:"volume_labels"`
+	// Mirror is left out where it is off: an installer from before it
+	// refuses a key that it does not know, and gets today's input.
+	Mirror bool `json:"mirror,omitempty"`
 }
 
 // TalosPlan is what the installer gets for Talos: the finished machine
@@ -176,8 +180,9 @@ type TalosNetworkError struct{ Text string }
 
 func (e *TalosNetworkError) Error() string { return e.Text }
 
-// PlanTalos finishes a machine configuration for one server: its host name
-// and resolvers, and whether the installer adds the server's network.
+// PlanTalos finishes a machine configuration for one server: its host name,
+// its resolvers and its node's provider ID, and whether the installer adds the
+// server's network.
 func PlanTalos(c *talos.MachineConfig, o TalosOptions) (*TalosPlan, error) {
 	given := c.Info()
 	c, err := c.WithHostname(o.Hostname, o.OwnHostname)
@@ -186,6 +191,17 @@ func PlanTalos(c *talos.MachineConfig, o TalosOptions) (*TalosPlan, error) {
 	}
 	if c, err = c.WithNameservers(o.Nameservers); err != nil {
 		return nil, err
+	}
+	providerID := ""
+	if o.ProviderID != "" {
+		before := c
+		if c, err = c.WithProviderID(o.ProviderID); err != nil {
+			return nil, err
+		}
+		providerID = "provider ID: added"
+		if c == before {
+			providerID = "provider ID: as the machine configuration has it"
+		}
 	}
 	p := &TalosPlan{
 		part: talosPart{Platform: TalosPlatform(o.Provider), Network: "keep", EraseOthers: o.EraseOthers, VolumeLabels: given.VolumeLabels},
@@ -200,6 +216,9 @@ func PlanTalos(c *talos.MachineConfig, o TalosOptions) (*TalosPlan, error) {
 		p.says = append(p.says, "host name: "+p.name+", added")
 	} else {
 		p.says = append(p.says, "host name: "+p.name+", as the machine configuration has it")
+	}
+	if providerID != "" {
+		p.says = append(p.says, providerID)
 	}
 	switch {
 	case p.part.Platform == "hcloud":
@@ -270,6 +289,10 @@ func (p *TalosPlan) Info() talos.Info { return p.config.Info() }
 // Authorities are the certificates of the authorities that sign the
 // machine's own (talos.MachineConfig.Authorities).
 func (p *TalosPlan) Authorities() []*x509.Certificate { return p.config.Authorities() }
+
+// SetMirror says, before Input, whether the installer makes the two disks
+// for the system a mirror.
+func (p *TalosPlan) SetMirror(on bool) { p.part.Mirror = on }
 
 // Says are lines for the person who installs. They hold no secret.
 func (p *TalosPlan) Says() []string { return slices.Clone(p.says) }

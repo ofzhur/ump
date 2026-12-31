@@ -21,6 +21,7 @@ func seeds(f *testing.F) {
 	ca := goodAuthority(f)
 	f.Add([]byte(file(f, "1.9", Worker, ca)))
 	f.Add([]byte(file(f, "1.14", ControlPlane, ca)))
+	f.Add([]byte(file(f, "1.14", Worker, ca) + kubeletDocument("config: {}\n")))
 	f.Add([]byte(clusterAPIFile(f, ca, "node-7")))
 	f.Add([]byte(secretFile(f)))
 	// small files in many ways of writing, from which a fuzzer gets further
@@ -61,8 +62,8 @@ func FuzzParse(f *testing.F) {
 }
 
 // FuzzEdits: a file that Parse takes is edited without a panic, and a
-// file that comes out has the values that went in, but for the host name
-// and the resolvers. A file is also written again without an edit, which
+// file that comes out has the values that went in, but for the host name,
+// the resolvers and the provider ID. A file is also written again without an edit, which
 // needs no certificate authority: no fuzzer finds one.
 func FuzzEdits(f *testing.F) {
 	seeds(f)
@@ -81,6 +82,12 @@ func FuzzEdits(f *testing.F) {
 			}
 			if err == nil {
 				named.WithNameservers(servers)
+			}
+			// (it stands in the file then, or the file was refused for it)
+			if with, err := c.WithProviderID(providerID); err == nil {
+				if again, err := with.WithProviderID(providerID); err != nil || again != with {
+					t.Errorf("the provider ID is not in the file after the edit: %v", err)
+				}
 			}
 		}
 		again, err := docs.encode()

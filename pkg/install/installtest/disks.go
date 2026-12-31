@@ -12,6 +12,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ofzhur/ump/pkg/disks"
@@ -251,6 +252,19 @@ func (m *Machine) refusedLocked(spec installSpec, checked bool) string {
 	if _, why := spec.talosPart(checked); why != "" {
 		return why
 	}
+	if spec.isMirror() {
+		var size []int64
+		for _, path := range spec.Disks {
+			for _, d := range m.survey.Disks {
+				if "/dev/"+d.Name == path {
+					size = append(size, d.Size)
+				}
+			}
+		}
+		if len(size) == 2 && max(size[0], size[1])-min(size[0], size[1]) > disks.MirrorRoom {
+			return fmt.Sprintf("install.sh: %s has %d bytes and %s has %d: a mirror takes two disks of one size (they may differ by 64 MiB)", spec.Disks[0], size[0], spec.Disks[1], size[1])
+		}
+	}
 	switch {
 	case !checked && (spec.Expect != nil || spec.Erase != nil || spec.TableGUIDs != nil):
 		return "install.sh: expect, erase and table_guids of the specification belong to --checked"
@@ -262,6 +276,13 @@ func (m *Machine) refusedLocked(spec installSpec, checked bool) string {
 		return "install.sh: --checked: the specification names no disks"
 	case spec.Expect.BootID != m.boot:
 		return other + "it has started again since"
+	}
+	given := map[string]bool{}
+	for _, g := range spec.TableGUIDs {
+		if g = strings.ToLower(g); given[g] {
+			return "install.sh: --checked: table_guids gives two disks one GUID"
+		}
+		given[g] = true
 	}
 	for _, path := range slices.Concat(spec.Disks, spec.Erase) {
 		if !slices.ContainsFunc(spec.Expect.Disks, func(e profile.ExpectedDisk) bool { return e.Path == path }) {
@@ -302,7 +323,9 @@ func (m *Machine) refusedLocked(spec installSpec, checked bool) string {
 // tables on those of the specification (every disk, when it names none),
 // with the new system on the first; nothing on those that are erased only.
 // One that failed (done false) leaves the tables, and no system. Of Talos a
-// look sees partitions that are nobody's.
+// look sees partitions that are nobody's, and of its mirror the array alone:
+// the disks have no table of their own, and what lies in the array is not
+// played.
 func (m *Machine) writeLocked(spec installSpec, done bool) error {
 	s := copied(m.survey)
 	gone, system := map[string]bool{}, []string{}
@@ -316,6 +339,10 @@ func (m *Machine) writeLocked(spec installSpec, done bool) error {
 		}
 	}
 	clearDisks(s, gone)
+	if spec.isMirror() {
+		newMirror(s, system, spec)
+		return m.changeLocked(s)
+	}
 	id, version, _ := strings.Cut(spec.OS, "-")
 	for n, key := range system {
 		d := &s.Disks[slices.IndexFunc(s.Disks, func(d disks.Disk) bool { return d.Key == key })]
@@ -327,6 +354,46 @@ func (m *Machine) writeLocked(spec installSpec, done bool) error {
 		newSystem(s, d, fmt.Sprintf("new-%d", n+1), what)
 	}
 	return m.changeLocked(s)
+}
+
+// newMirror puts the array of Talos's mirror over two whole disks. Its UUID
+// is the GUID that the first disk of the specification was given, without
+// the dashes.
+func newMirror(s *disks.Survey, keys []string, spec installSpec) {
+	if len(keys) != 2 {
+		return // (the specification names something else than two disks)
+	}
+	const mib = 1 << 20
+	uuid := strings.ReplaceAll(or(strings.ToLower(spec.TableGUIDs[spec.Disks[0]]), newUUID()), "-", "")
+	is := []disks.Identity{{Kind: disks.IDArray, Value: uuid}}
+	n := 127
+	for slices.ContainsFunc(s.Things, func(t disks.Thing) bool { return t.Name == "md"+strconv.Itoa(n) }) {
+		n--
+	}
+	array := disks.Thing{Key: "new-array", Kind: disks.KindArray, Name: "md" + strconv.Itoa(n), Holds: disks.HoldsBytes, Used: -1, Role: disks.RoleClosed, Contents: is}
+	for i, key := range keys {
+		d := s.Disks[slices.IndexFunc(s.Disks, func(d disks.Disk) bool { return d.Key == key })]
+		member := disks.Thing{Key: fmt.Sprintf("new-half-%d", i+1), On: []string{key}, Kind: disks.KindWholeDisk, Name: d.Name, Holds: "linux_raid_member", Label: "talos:boot",
+			Size: d.Size, Used: -1, Role: disks.RoleCarrier, Contents: is}
+		s.Things = append(s.Things, member)
+		array.On = append(array.On, member.Key)
+		if size := d.Size/mib*mib - 64*mib; i == 0 || size < array.Size {
+			array.Size = size
+		}
+	}
+	s.Things = append(s.Things, array)
+	s.Groups = append(s.Groups, disks.Group{Kind: disks.GroupArray, Name: "boot", UUID: uuid, Level: "raid1", Size: array.Size, Free: -1, Members: append([]string{array.Key}, array.On...), Disks: keys})
+}
+
+// arrayLocked is the UUID of the array that the first disk of the
+// specification is a part of; empty when it is of none.
+func (m *Machine) arrayLocked(spec installSpec) string {
+	for _, t := range m.survey.Things {
+		if len(spec.Disks) > 0 && t.Kind == disks.KindWholeDisk && "/dev/"+t.Name == spec.Disks[0] {
+			return identity(t.Contents, disks.IDArray)
+		}
+	}
+	return ""
 }
 
 // wipedLocked takes everything off the disks that the wipe cleaned: all but

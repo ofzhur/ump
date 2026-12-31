@@ -542,6 +542,8 @@ know, so mind who sees its output.
 
 The host name and the network, and nothing else. Comments and spacing
 may change, every other value stays.
+A program that uses ump's library can add the provider ID of the node as
+well ([library](library.md#talos)).
 
 **The host name.** When the file names the host, that name is the
 installation's. When it does not, ump writes the server's name into it,

@@ -1,0 +1,13 @@
+word      has-data
+sentence  an array "boot"
+look      rescue, root true, amd64, bios, up 29
+disk      vda: has-data, virtual 12884901888 "" serial-udev=d1
+disk      vdb: has-data, virtual 12884901888 "" serial-udev=d2
+thing     vda: whole-disk on vda, carrier holds "linux_raid_member", 12884901888 used -1 label "talos:boot"
+            md=0f0e0d0c1b2a43948877665544332211 | start=vda:0
+thing     vdb: whole-disk on vdb, carrier holds "linux_raid_member", 12884901888 used -1 label "talos:boot"
+            md=0f0e0d0c1b2a43948877665544332211 | start=vdb:0
+thing     md127: array on vda,vdb, closed holds "bytes", 12817793024 used -1
+            md=0f0e0d0c1b2a43948877665544332211 | -
+group     md raid1 boot 0f0e0d0c1b2a43948877665544332211, 12817793024 free -1, on vda,vdb, with md127,vda,vdb, missing 0
+note      bytes: "md127" holds bytes that nothing here knows [md127]
