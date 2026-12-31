@@ -1,0 +1,14 @@
+# the document of a mirror that had another disk
+disk nvme0n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0001_1,by-id/nvme-eui.0025388b91c0a1b1,by-id/nvme-EXAMPLE-960_EXAMPLE-0001,by-path/pci-0000:01:00.0-nvme-1
+disk nvme1n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0002 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0002,by-id/nvme-EXAMPLE-960_EXAMPLE-0002_1,by-id/nvme-eui.0025388b91c0a1b2,by-path/pci-0000:02:00.0-nvme-1
+spec=spec-mirror.json
+config="$config---
+apiVersion: v1alpha1
+kind: RAIDArrayConfig
+name: boot
+level: raid1
+metadata: \"1.0\"
+provisioning:
+  volumeSelector:
+    match: \"'/dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0001' in disk.symlinks || '/dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0009' in disk.symlinks\"
+"

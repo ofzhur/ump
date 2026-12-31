@@ -73,6 +73,21 @@ del(.talos.network)
 .talos.erase_others = 1
     install.sh: the part talos: erase_others is not true or false
     install.sh: nothing was written to the disks
+.talos.mirror = "yes"
+    install.sh: the part talos: mirror is not true or false
+    install.sh: nothing was written to the disks
+.talos.mirror = null
+    install.sh: the part talos: mirror is not true or false
+    install.sh: nothing was written to the disks
+.talos.mirror = true
+    install.sh: a mirror takes two disks, and the specification names 1
+    install.sh: nothing was written to the disks
+.talos.mirror = true | .disks = []
+    install.sh: a mirror takes two disks, and the specification names 0
+    install.sh: nothing was written to the disks
+.talos.mirror = true | .disks = ["/dev/sda", "/dev/sdb", "/dev/sdc"]
+    install.sh: a mirror takes two disks, and the specification names 3
+    install.sh: nothing was written to the disks
 .talos.volume_labels = "CRI"
     install.sh: the part talos: volume_labels is not a list of the names of partitions
     install.sh: nothing was written to the disks

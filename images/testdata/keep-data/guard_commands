@@ -1,4 +1,4 @@
-the commands that erase are in 10 functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_write, tl_wipe, tl_zero, tl_put_back)
+the commands that erase are in 20 functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_make, tl_try_away, tl_write, tl_stop_arrays, tl_no_half, tl_halves, tl_wipe, tl_array, tl_second, tl_first, tl_ends, tl_end, tl_zero, tl_put_back)
 the commands that delete, move and overwrite, by function:
   arch_pacstrap: mv: 1
   arch_pacstrap: rm -rf: 1

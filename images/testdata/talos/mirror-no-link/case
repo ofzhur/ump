@@ -1,0 +1,5 @@
+# the second disk has a path of its place alone, and one that does not fit
+# into the document
+disk nvme0n1 960197124096 serial=S1 links=by-id/nvme-EXAMPLE_S1
+disk nvme1n1 960197124096 serial=S2 links=by-path/pci-0000:02:00.0-nvme-1,by-id/nvme-EXAMPLE%S2
+spec=spec-mirror.json

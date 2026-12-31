@@ -83,7 +83,9 @@ import (
   the question what a system runs from (`AskRoot`: [is it the rescue
   system](#is-it-the-rescue-system));
   a wipe of every disk from there (`Wipe`: [wiping
-  disks](#wiping-disks)); a machine configuration for
+  disks](#wiping-disks)); an erase of the disks that the program names,
+  which are read back (`Erase`, `StopErase`: [erasing
+  disks](#erasing-disks)); a machine configuration for
   [Talos](#talos) (`MachineConfig`, `ReadMachineConfig`,
   `AcceptUnconfirmed`); and fakes of a server and its provider for a
   program's tests (`pkg/install/installtest`: [testing a
@@ -995,7 +997,8 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   `/dev`, of letters, digits and `. _ + : / -` only), `size` in bytes,
   `model` and `serial` (as `lsblk` tells them), `signatures` (`removed`
   or `failed`) and `discard` (`done`, `unsupported`, `missing` or
-  `failed`).
+  `failed`). An erase ([erasing disks](#erasing-disks)) sets `started`
+  alone; how far it is stands in its own record.
 - A checkpoint of format 1 without `wipe`, `disks`, `image_word` or
   `image_proved` reads as before: at `wait-image`, one without
   `image_word` has no word to compare, as if the system showed none. An
@@ -1870,6 +1873,134 @@ What a wipe removes, and what it leaves:
   SSDs, the flash may keep data a discard freed. The drive's own secure
   erase (ATA Secure Erase, NVMe Format or Sanitize) clears it, and a
   wipe does not run it.
+- Where the disks held secrets, take [`Erase`](#erasing-disks): it reads
+  back what it erased, and overwrites a disk that still has something.
+
+## Erasing disks
+
+`Erase` erases the disks that a program names and reads them back, in the
+provider's rescue system. It is for servers that kept secrets: `Wipe`
+leaves them on a disk that knows no discard, and on one that takes a
+discard and does nothing with it. A Talos node has its keys in small
+partitions of its disk, for example. The CLI has no erase.
+
+```go
+err = install.EnterRescue(ctx, e, &cp) // cp.Step is in-rescue
+
+job := install.EraseJob{
+	Disks:  decision.Write, // which disks: disks.DiskRef
+	Record: record,         // empty for a new erase
+	Save: func(ctx context.Context, r string) error {
+		record = r
+		return db.SaveErase(ctx, server, r) // your own storage
+	},
+}
+for {
+	s, err := install.Erase(ctx, e, &cp, job) // returns at once
+	if err == nil && s.Finished {
+		break // look at s.Disks: some may be Missing
+	}
+	// s.Unbootable: nothing starts from the disks any more. s.Done of
+	// s.Total bytes. err says what is wrong; the next call tries again,
+	// but ErrRefused and ErrFailed may need somebody
+	time.Sleep(time.Minute)
+	job.Record = record
+}
+err = install.LeaveRescue(ctx, e, &cp)
+```
+
+- **It runs by itself.** To overwrite a large hard disk takes many hours.
+  `Erase` starts a process in the rescue system and returns; each further
+  call looks how far it is. A call takes seconds, or a few minutes where
+  it has to look at the disks first and one of them is slow.
+- **Which disks.** Those in `Disks` and no others, 64 at most. Each is
+  found by its serial number or WWID and its size, whatever the kernel
+  calls it now. One that has neither is found by its partition table
+  (`DiskRef.Table`), of which there is a second one at its end while the
+  erase is at the beginning. Once both are gone it is found only while no
+  other disk without a serial number has its size, and only when its first
+  MiB is empty, as the erase left it.
+  A disk that is not there has `Missing` with a `Reason`; the others are
+  erased. When it comes back, a later call erases it. A disk that may be
+  there, and that nothing tells from another one, is not `Missing`: its
+  phase is `failed` with a `Reason`, nothing is written to it, and neither
+  `Unbootable` nor `Finished` is true.
+- **The order.** It looks where the partitions are and where on the disk
+  there is data, and `Save` gets that first: when `Save` fails, nothing is
+  written. Then:
+  1. What the rescue system opened on these disks is closed: swap,
+     mounts, ZFS pools, md arrays, volume groups.
+  2. The first and the last MiB of all disks are overwritten with zeros,
+     then every partition of 256 MiB at most, and all of it is read back.
+     Now `Unbootable` is true: no firmware finds a system, and the machine
+     configuration of a Talos node with its keys is gone.
+  3. Each disk is discarded as a whole, all of them side by side, told to
+     keep that, and read back.
+- **A discard counts only when it is read back**, from the disk and not
+  from the kernel's memory of it: the small partitions as a whole, the
+  first and the last 4 MiB, up to 32 places that held data before, and
+  more than 64 others all over the disk. When one byte there is not zero,
+  the whole disk is overwritten with zeros and read back again. The same
+  happens where the disk or the rescue system knows no discard, and where
+  nothing would prove one, because none of the places is known to hold data
+  right before it: a disk whose first MiB was empty already, more than 32
+  small partitions, a record that was lost, or an overwrite that was cut
+  off. An SSD that was blank is therefore overwritten once.
+- **The record** is text of 16 KiB at most (`MaxEraseRecord`): where the
+  partitions were, which places held data, and how far the erase came. Of
+  what was on a disk it has the GUID of the partition table and nothing
+  else. Give each call what `Save` got last. `Save` is called when a call
+  sees that the erase came further, not at the moment when it does. The
+  checkpoint gets `wipe.started` before the first write, as for `Wipe`.
+- **Whatever breaks, the next call goes on.** At most one erase runs on a
+  server. A second caller looks at the one that runs. After a connection
+  that broke, or a program that died, the erase goes on by itself. After a
+  restart of the rescue system (enter it again) the next call starts it
+  from the record. Finished disks are not touched again, and what was
+  overwritten is not overwritten twice, up to the last GiB. When only the
+  record was lost, a call with an empty one takes over what the rescue
+  system still knows.
+- **`StopErase`** ends an erase. It returns nil only when nothing writes
+  any more, and a start that was asked for before it does not begin
+  afterwards. Call it before you reset the server or leave the rescue
+  system while an erase may run. `Erase` goes on after it.
+- **It refuses with `ErrRefused` before it writes:**
+  - A tool is missing. It needs root, `flock`, `setsid` and `blockdev`
+    (util-linux), `od`, `tail` and `ls`, and a `dd` that can read past the
+    kernel's memory (GNU coreutils). It takes `swapoff`, `umount`, `zpool`,
+    `mdadm` and `dmsetup` only where there is something to close.
+  - None of the disks is there, one is read-only or a member of a
+    multipath device, or `/` is on one.
+  - Something uses a disk: a program that has a file of it open, or a
+    partition to write to it; a mount in another namespace; a file system
+    on another disk whose journal it has; another mount over one of its own.
+  - An array, a volume, a btrfs or a ZFS pool lies on a disk too that the
+    job does not name. It is not closed, for the other disk would keep
+    half of it. Name both, or close it yourself.
+  - What closes something does not come back within a minute, as `umount`
+    on a disk that does not answer.
+  - Somebody wrote to a disk since: to one that was erased, or a new
+    partition table to one whose erase was asked for or was half-way. That
+    takes a new erase, with an empty record.
+- **What fails.** Where a disk takes no zeros, that MiB is left out and all
+  the rest is overwritten. After 16 such places in one GiB the rest of
+  that GiB is left out too, and after 64 in a row the disk is given up. At
+  the end its phase is `failed`, and the `Reason` says how much is left and
+  where it begins. A disk that does not read back empty after it was
+  overwritten is `failed` too. The others are finished, and the error is
+  `ErrFailed`. The next call tries that disk again, from the first place
+  that it could not write.
+- **What hangs.** A disk that does not answer any more holds up no other:
+  after two minutes a look counts it as one that cannot be read, and the
+  erase of the others begins and goes on without it. The erase as a whole
+  does not end then, and its phase stays what it was; `StopErase` ends the
+  erase, once the disk lets go. While somebody's start waits for something,
+  the other calls find nothing new; after five minutes they say with
+  `ErrFailed` what it waits for, and so does `StopErase`.
+
+A disk that is done is erased and reads back empty. More than that nobody
+should say: a drive may keep copies in blocks that it replaced or put
+aside, and only the drive's own secure erase reaches those.
 
 ## What is on the disks
 
@@ -2229,6 +2360,13 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   `Signatures` is `failed`; 2, a refusal with its `Reason`, which
   changes nothing), or a connection that drops half-way (`Drop`). A
   wipe that ran leaves nothing to boot on the disks.
+- **The erase:** the provider's rescue system plays `Erase` and
+  `StopErase` too, on the disks of `SetDisks`. `Options.Erase` (an
+  `EraseAnswer`) says how many calls after the first one find it running
+  (`Looks`; none when zero, and below zero it never ends by itself), why it
+  is refused (`Refuse`), which disks cannot be erased (`Fail`), and that a
+  disk does not come to the end of a write (`Stuck`), so that `StopErase`
+  fails. A reset ends the erase that runs, as the server does.
 - **The disks:** every system answers the look of `install.Survey` from a
   description in the shape of a `Survey`. `SetDisks` sets it,
   `DefaultSurvey` is what a machine has that nobody set
@@ -2269,10 +2407,10 @@ in := &install.Installation{Provider: p, Machine: m.Listed(), Dial: m.Dial /* , 
   so its `capabilities.json` needs `talos-mirror`.
 - **What a test reads:** the side effects in order (`Effects`: arm,
   disarm, shutdown, reset, power-on, power-off, entry, install, reboot,
-  wipe), the specification the installer got (`Spec`), and each system's
+  wipe, erase), the specification the installer got (`Spec`), and each system's
   host keys (`HostKeys`). `Record` hands the machine the program's last record of
   the checkpoint; from then on, a side effect that comes without its
-  record ahead of it is listed in `Problems` (a wipe needs
+  record ahead of it is listed in `Problems` (a wipe and an erase need
   `wipe.started` at `in-rescue`).
 
 installtest does not import `pkg/install`, so the library's own tests
@@ -2399,6 +2537,12 @@ had `NoteMissing`, whatever system is on it, unless the system that runs has
 mounted something of it. `Check` and `Targets` take an array over whole disks
 for what an earlier attempt left, where its UUID is one of `Written.Tables` and
 the disks hold nothing else.
+
+[Erasing disks](#erasing-disks). In `pkg/install`: `Erase` and `StopErase`, with
+`EraseJob`, `EraseState`, `ErasedDisk`, `ErasePhase` and its values, and
+`MaxEraseRecord`. In `pkg/install/installtest`: `Options.Erase` with
+`EraseAnswer`. `Wipe` is as it was, no format changed, and the storage needs
+nothing new for it.
 
 New in v0.14.0. Nothing that was there changed its name.
 

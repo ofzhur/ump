@@ -53,8 +53,9 @@ and need `ansible.cfg`, `inventory/` and `playbooks/` there
    boot. Run them only for servers the human approved by name, after
    showing the plan (section 4), one server at a time unless the
    approval names a batch. Name disks in `--disks` by their paths under
-   `/dev/disk/by-id`: `/dev/sda` can be another disk after a restart. A Talos profile (ump 0.14) erases one disk and
-   leaves the others: name that disk with `--disks` and in the plan.
+   `/dev/disk/by-id`: `/dev/sda` can be another disk after a restart. A Talos profile (from ump 0.14 on) erases one disk,
+   or two that become a mirror (from ump 0.15 on), and leaves the others:
+   name them with `--disks` and in the plan.
    `--erase-all` erases them all and is the human's decision, never your
    answer to a refusal.
 4. **`--dry-run` is not harmless.** It brings the server into the UMP

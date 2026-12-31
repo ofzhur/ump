@@ -59,11 +59,13 @@ As of December 2026, ump does what the [README](../README.md) and the
   from their names or a plan file, with `ump server multiinstall`;
   `ump ssh`.
 - **Talos**, the system for Kubernetes, 1.15 and 1.14 on amd64 and arm64:
-  its own disk image on one disk, the other disks left alone, with the
-  machine configuration that you bring, checked before the server is
+  its own disk image on one disk, or on [two as a
+  mirror](talos.md#two-disks-as-a-mirror), the other disks left alone, with
+  the machine configuration that you bring, checked before the server is
   touched and again before a disk is written ([Talos](talos.md)); the
   same through the library ([Talos](library.md#talos)). Shown in QEMU
-  and on one server at Hetzner Cloud, on no dedicated server yet.
+  and on one server at Hetzner Cloud, on no dedicated server yet; the
+  mirror in QEMU alone.
 - **FreeBSD:** 15.1 and 14.5 from the release's distribution sets in
   the storage, with the root on ZFS (one disk, a stripe, a mirror, a
   raidz), installed in two steps through a second rescue system, the
@@ -148,7 +150,9 @@ As of December 2026, ump does what the [README](../README.md) and the
   own](library.md#the-providers-rescue-system-on-its-own)), and a wipe
   of every disk from there, recorded and resumable like the
   installation's steps: `wipefs` and `blkdiscard`, which is no secure
-  erase ([wiping disks](library.md#wiping-disks)). And fakes of a server
+  erase ([wiping disks](library.md#wiping-disks)). An erase of chosen
+  disks that reads them back, and overwrites those that still have
+  something ([erasing disks](library.md#erasing-disks)). And fakes of a server
   and its provider for a program's tests
   ([installtest](library.md#testing-a-program)).
 
@@ -173,12 +177,10 @@ As of December 2026, ump does what the [README](../README.md) and the
   storage (`ofzhur.ansible.facts`) and the server's own secrets, so
   that a server provisioned by ump stays configured
   ([provisioning](provisioning.md#servers-that-pull)).
-- **Talos, the rest.** A mirror of two equal disks for Talos itself, made by
-  ump when it installs: planned and agreed, not built. Talos can run from
-  a mirror, but today ump puts it on one disk ([what a second disk can
-  do](talos.md#a-second-disk)). Real servers: a dedicated server with
-  several disks, a cluster of more than one node ([what was
-  tried](talos.md#what-was-tried)).
+- **Talos on real servers.** A dedicated server with several disks, and the
+  mirror on it: whether its firmware starts from the second disk when the
+  first is dead, and how long the copy to a new disk takes. A cluster of
+  more than one node ([what was tried](talos.md#what-was-tried)).
 - **More images.** Ubuntu, Debian, NixOS, Arch Linux, CachyOS and
   FreeBSD are there; cloud-init images may follow, with a userdata type
   of their own.

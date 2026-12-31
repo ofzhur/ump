@@ -1,0 +1,6 @@
+# over an old mirror of Talos, which runs: it is stopped, and goes disk by
+# disk, of each the superblock before the table
+disk nvme0n1 960197124096 serial=S1 links=by-id/nvme-EXAMPLE_S1 table=EFI,META,STATE,EPHEMERAL parts=4
+disk nvme1n1 960197124096 serial=S2 links=by-id/nvme-EXAMPLE_S2 table=EFI,META,STATE,EPHEMERAL parts=4
+mirror md127 nvme0n1,nvme1n1
+spec=spec-mirror.json

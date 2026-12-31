@@ -64,6 +64,10 @@ const (
 // Checkpoint.Wipe records it.
 const StepWipe Step = "wipe"
 
+// StepErase names the erase of disks (Erase) in Progress, as StepWipe does
+// the wipe.
+const StepErase Step = "erase"
+
 // steps are the steps in order, and in-rescue.
 var steps = []Step{StepEnterProviderRescue, StepLoadImage, StepWaitImage, StepCheckDisks, StepRunInstaller, StepBootFromDisks, StepReboot, StepVerify, StepDone, StepInRescue}
 
