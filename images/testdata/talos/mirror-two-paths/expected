@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: /dev/nvme0n1 and /dev/nvme1n1 are one disk (eui.0025388b91c0a1b1): two paths to it. The installer does not install on multipath disks
+install.sh: nothing was written to the disks
+(exit status 2)

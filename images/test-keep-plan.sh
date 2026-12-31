@@ -426,7 +426,8 @@ guard_verify() {
 # where the script has them: those of whole disks in the whole-disk steps
 # and format() alone (and the swap file NixOS is built with, on the new
 # root), and in Talos's (tl_prepare makes its table and its file system in
-# files, tl_put_back stops the arrays that the look started); those
+# files, tl_make and tl_try_away have the small mirror in memory as well,
+# tl_put_back stops the arrays that the look started); those
 # keep-data works with (subvolumes deleted and renamed, arrays made
 # writable, the old system moved) in kd_write alone; arrays and volumes
 # started for a look for reading only; and a count of every such command
@@ -444,8 +445,8 @@ guard_commands() {
 		# (it only says them, for a message: what stands in quotes there)
 		name == "tl_old_table_away" {gsub(/"[^"(`]*"/, "")}
 		{ where = (name == "" ? "the main script" : name); line = $0; sub(/[ \t]+#.*$/, "", line) }
-		/wipefs|sgdisk|mdadm --create|mdadm --stop|zero-superblock|pvcreate|vgcreate|lvcreate|vgremove|lvremove|pvremove|mkfs\.|mkswap|of="\$(x|1|p|disk|boot_disk)"|blkdiscard|luksFormat|zpool (create|destroy|labelclear)/ {
-			if (name !~ /^(wipe_disks|stop_arrays|make_layout|format|swap_on_target|tl_prepare|tl_write|tl_wipe|tl_zero|tl_put_back)$/) { print "line " NR " (" where "): " $0; bad = 1 }
+		/wipefs|sgdisk|mdadm --create|mdadm --stop|zero-superblock|pvcreate|vgcreate|lvcreate|vgremove|lvremove|pvremove|mkfs\.|mkswap|of="\$(x|1|p|b|d|disk|boot_disk|tl_dev)"|blkdiscard|luksFormat|zpool (create|destroy|labelclear)/ {
+			if (name !~ /^(wipe_disks|stop_arrays|make_layout|format|swap_on_target|tl_prepare|tl_make|tl_try_away|tl_write|tl_stop_arrays|tl_no_half|tl_halves|tl_wipe|tl_array|tl_second|tl_first|tl_ends|tl_end|tl_zero|tl_put_back)$/) { print "line " NR " (" where "): " $0; bad = 1 }
 			else seen[name]++
 		}
 		/btrfs subvolume (delete|create|set-default|snapshot)|mdadm --readwrite/ {
@@ -467,7 +468,7 @@ guard_commands() {
 		/blockdev --set(ro|rw)/ {count("blockdev --setro, --setrw")}
 		END {
 			for (f in seen) k++
-			print "the commands that erase are in " k " functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_write, tl_wipe, tl_zero, tl_put_back)"
+			print "the commands that erase are in " k " functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_make, tl_try_away, tl_write, tl_stop_arrays, tl_no_half, tl_halves, tl_wipe, tl_array, tl_second, tl_first, tl_ends, tl_end, tl_zero, tl_put_back)"
 			for (x in n) print "  " x ": " n[x] > counts
 			exit bad
 		}

@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: /dev/nvme1n1 has sectors of 4096 bytes, and Talos's disk image is made for 512
+install.sh: nothing was written to the disks
+(exit status 2)

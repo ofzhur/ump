@@ -1,0 +1,5 @@
+# the new array is not as large as its table: nothing is written to it
+disk nvme0n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0001
+disk nvme1n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0002 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0002
+spec=spec-mirror.json
+array_bytes=960128000000

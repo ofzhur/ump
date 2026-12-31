@@ -1,0 +1,12 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM
+==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disks: /dev/nvme0n1 (894G SSD nvme EXAMPLE-960, serial number EXAMPLE-0001) and /dev/nvme1n1 (894G SSD nvme EXAMPLE-960, serial number EXAMPLE-0002), both erased whole, as a mirror of 960 GB
+==> repair: Talos knows the two by /dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0001 and /dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0002
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+install.sh: Talos 1.14.4 does not start from a mirror that has lost a disk: 1.14.5 is the first that does
+install.sh: nothing was written to the disks
+(exit status 2)

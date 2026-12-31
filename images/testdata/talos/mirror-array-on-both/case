@@ -1,0 +1,6 @@
+# an array on one of the two and on a disk that stays
+disk nvme0n1 960197124096 serial=S1 links=by-id/nvme-EXAMPLE_S1
+disk nvme1n1 960197124096 serial=S2 links=by-id/nvme-EXAMPLE_S2 table=EFI,META,STATE
+disk nvme2n1 960197124096 serial=S3 links=by-id/nvme-EXAMPLE_S3 table=EFI,META,STATE
+mirror md127 nvme1n1,nvme2n1
+spec=spec-mirror.json

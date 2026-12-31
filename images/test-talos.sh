@@ -50,18 +50,40 @@
 #   kill          the installer is killed at each of them, and the disk is
 #                 started as it is then: whatever starts has its
 #                 configuration
+# and with two equal disks as a mirror:
+#   mirror-uefi, mirror-bios   on NVMe and on SATA disks: a start, a cluster,
+#                 each half alone, an upgrade, a new disk that is 40 MiB
+#                 smaller in the place of a lost one, that one alone; both
+#                 halves are the same after each of them; and the
+#                 configuration that is fetched back installs again
+#   mirror-over   over random data, an old mirror, one that the rescue system
+#                 does not open, half a mirror, two halves that both ran
+#                 alone, an older Talos on one disk; and one disk over an
+#                 old mirror
+#   mirror-refused   what install.sh refuses, on real disks: they are as they
+#                 were
+#   mirror-term   a signal at each command that writes: no table and no
+#                 superblock is left, and nothing in memory
+#   mirror-kill   the installer is killed at each of these over an old
+#                 mirror, and four machines start from what is there: each
+#                 disk first, both firmwares. None may be one that is open.
+#                 Then one disk with erase_others over the same mirror, and
+#                 over one that the rescue system does not open, up to the
+#                 image. STEPS=1/4 does the first of four parts of it
 #
 # Needs the rescue image in images/rescue/out/<arch> and the manifest of
-# images/talos/build.sh; QEMU, jq, python3, openssl, curl, ssh, GNU's
-# timeout and the internet. Environment: MEM (MB for the rescue system, default 2048),
-# BOOT_MEM (MB for Talos, default 3072), DISK (GB, default 12), BOOTS
-# (starts of uefi, bios and hcloud, default 2; 1 where the processor is
-# emulated), TIMEOUT (s for a start, default 300; emulated 1500), PORT (the
-# first of the ports used here, default 2262; worker takes 6443 and 50001
-# too), RESCUE and TALOS (the directories, default images/rescue/out/<arch>
-# and images/talos/out), LOGS (a directory that gets the machines' output;
-# default none). The work directory is made under TMPDIR (default /tmp),
-# needs about 10 GB, and is removed at the end. The configurations hold the
+# images/talos/build.sh; QEMU, jq, python3, openssl, curl, ssh, fsck.fat,
+# GNU's timeout and the internet. Environment: MEM (MB for the rescue
+# system, default 2048), BOOT_MEM (MB for Talos, default 3072), DISK (GB,
+# default 12), BOOTS (starts of uefi, bios and hcloud, default 2; 1 where
+# the processor is emulated), STEPS (K/N: of the commands of mirror-term and
+# mirror-kill every Nth, from the Kth on; default all), TIMEOUT (s for a
+# start, default 300; emulated 1500), PORT (the first of the ports used
+# here, default 2262; worker takes 6443 and 50001 too), RESCUE and TALOS
+# (the directories, default images/rescue/out/<arch> and images/talos/out),
+# LOGS (a directory that gets the machines' output; default none). The work
+# directory is made under TMPDIR (default /tmp), needs about 10 GB (a mirror
+# 20), and is removed at the end. The configurations hold the
 # keys of clusters that never exist.
 set -euo pipefail
 OS="${1:?usage: test-talos.sh OS [arm64|amd64] [CASE...]}"; shift
@@ -81,6 +103,8 @@ ADDRESS="ump.mac=$MAC ump.ip=10.0.2.15/24,10.0.2.2 ump.dns=10.0.2.3"
 for f in "$MANIFEST" "$TALOS/$OS/$HOST_ARCH/manifest.json"; do [ -f "$f" ] || { echo "no manifest at $f; images/talos/build.sh makes it" >&2; exit 2; }; done
 VERSION="$(jq -r .version "$MANIFEST")"
 
+STEPS="${STEPS:-1/1}"; [[ "$STEPS" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || { echo "STEPS is K/N: 1/4" >&2; exit 2; }
+
 emulated=1
 case "$ARCH" in
 arm64)
@@ -97,8 +121,8 @@ if [ "$emulated" = 1 ]; then BOOTS="${BOOTS:-1}"; TIMEOUT="${TIMEOUT:-1500}"; el
 . "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
 if [ $# -gt 0 ]; then cases=("$@")
 elif [ "$ARCH" = arm64 ]; then cases=(uefi)
-else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk worker user-volume old-table old-talos look refused spoilt term kill); fi
-for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused) ;; bios|which-disk|spoilt|term|kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
+else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk worker user-volume old-table old-talos look refused spoilt term kill mirror-uefi mirror-bios mirror-over mirror-refused mirror-term mirror-kill); fi
+for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused|mirror-uefi) ;; bios|which-disk|spoilt|term|kill|mirror-bios|mirror-over|mirror-refused|mirror-term|mirror-kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ump-talos-test.XXXXXX")"
 http_pid=""
@@ -175,16 +199,19 @@ UPLINK_BASE='.network.uplink = {mac: "'$MAC'", ipv4: {mode: "none"}, ipv6: {mode
 # --- the machines --------------------------------------------------------------
 
 # start NAME FIRMWARE MB DISKS [QEMU ARGUMENT...]: a machine; each disk is
-# FILE[:nvme][:boot][:asis], with a comma between (boot: the firmware tries
-# this one alone; asis: nothing of what the machine writes is kept, and
-# another machine may have the file open)
+# FILE[:nvme|:sata][:boot][:asis][:serial=TEXT], with a comma between (boot:
+# the firmware tries this one alone; asis: nothing of what the machine
+# writes is kept, and another machine may have the file open; the serial
+# number is ump-test-N otherwise, by the place in the list)
 start() {
-	local name="$1" firmware="$2" mb="$3" disk opts n=0 net="user,id=n0" d="$WORK/run/$1" dev
+	local name="$1" firmware="$2" mb="$3" disk opts n=0 net="user,id=n0" d="$WORK/run/$1" dev serial
 	local -a args=()
 	mkdir -p "$d"
 	for disk in ${4//,/ }; do
 		opts=":${disk#*:}:"; [ "$disk" != "${disk%%:*}" ] || opts=""; disk="${disk%%:*}"
-		case "$opts" in *:nvme:*) dev="nvme,drive=d$n,serial=ump-test-$n" ;; *) dev="virtio-blk-pci,drive=d$n,serial=ump-test-$n" ;; esac
+		serial="ump-test-$n"; case "$opts" in *:serial=*) serial="${opts#*:serial=}"; serial="${serial%%:*}" ;; esac
+		case "$opts" in *:nvme:*) dev="nvme,drive=d$n" ;; *:sata:*) dev="ide-hd,drive=d$n,bus=ide.$n" ;; *) dev="virtio-blk-pci,drive=d$n" ;; esac
+		dev="$dev,serial=$serial"
 		case "$opts" in *:boot:*) dev="$dev,bootindex=0" ;; esac
 		args+=(-drive "file=$disk,format=raw,if=none,id=d$n,cache=unsafe,discard=unmap,detect-zeroes=unmap$(case "$opts" in *:asis:*) echo ,snapshot=on,file.locking=off ;; esac)" -device "$dev")
 		n=$((n + 1))
@@ -260,12 +287,20 @@ clean() {
 	ok "none of the $(wc -l <<< "$words" | tr -d ' ') long words of the configuration is in /run, /tmp, /var, the journal, the record or the output" same "$found$(grep -Ff "$WORK/cfg/$1/words" <<< "$out" || true)" "" || true
 }
 refused() { # refused DEVICE TEXT SUM: with status 2 and these words, and the disk has the same sum
-	printf '%s\n' "$out" | grep '^install.sh' | sed 's/^/    /'
+	printf '%s\n' "$out" | sed -n 's/^install.sh/    &/p'
 	ok "refused with status 2 (it is $rc), and the disk is untouched" same "$rc:$(sum "$1")" "2:$3" || true
 	ok "the reason: $2" grep -qF -- "$2" <<< "$out" || true
 }
 done_well() { printf '%s\n' "$out" | grep '^==> \(system\|network\|  \|machine conf\|installed\)' | sed 's/^/    /'; ok "installed" same "$rc" 0 || { printf '%s\n' "$out" | tail -n 15; return 1; }; }
 
+# config_on DISK CFG: the configuration in its partition STATE. (nouuid: the
+# other half of a mirror has the same file system. norecovery: without it
+# XFS writes to its log when it goes, and the halves are not the same any
+# more)
+config_on() {
+	ok "$1: STATE holds the configuration, for root alone" same "$(r "mkdir -p /run/s; mount -t xfs -o ro,norecovery,nouuid \$(lsblk -nr -o PATH,PARTLABEL $1 | awk '\$2 == \"STATE\" {print \$1}') /run/s; stat -c '%a %u %s' /run/s/config.yaml; head -c $(wc -c < "$WORK/cfg/$2/config.yaml") /run/s/config.yaml | openssl dgst -sha256 -r | cut -d' ' -f1; umount /run/s; rmdir /run/s" </dev/null | awk 'NR == 1 {print $1, $2} NR == 2')" "600 0
+$(sha256 < "$WORK/cfg/$2/config.yaml")" || true
+}
 # state_of DEVICE CFG: the disk after an installation, in the rescue system
 state_of() {
 	ok "the partitions: $(r "lsblk -nr -o PARTN,PARTLABEL,SIZE $1 | awk 'NR > 1' | paste -sd, -" </dev/null)" same "$(r "lsblk -nr -o PARTLABEL $1 | grep -xE 'EFI|META|STATE|EPHEMERAL' | paste -sd' ' -" </dev/null)" 'EFI META STATE' || true
@@ -273,8 +308,7 @@ state_of() {
 	# (the disk's and one for each partition: arm64's image has two)
 	ok "the disk's GUIDs are its own, not the image's" r "a=\$({ partx -g -o UUID /run/image; blkid -p -o value -s PTUUID /run/image; } | tr -d ' ' | sort); b=\$(lsblk -nr -o PTUUID,PARTUUID $1 | tr ' ' '\n' | sort -u); [ \$(wc -w <<< \"\$a\") -ge 3 ] && [ \$(wc -w <<< \"\$b\") -ge 4 ] && [ -z \"\$(comm -12 <(echo \"\$a\") <(echo \"\$b\"))\" ]" </dev/null || true
 	ok "the table has no problem" r "rm /run/image; sgdisk -v $1 | grep -q 'No problems found'" </dev/null || true
-	ok "STATE holds the configuration, for root alone" same "$(r "mkdir -p /run/s; mount -o ro \$(lsblk -nr -o PATH,PARTLABEL $1 | awk '\$2 == \"STATE\" {print \$1}') /run/s; stat -c '%a %u %s' /run/s/config.yaml; head -c $(wc -c < "$WORK/cfg/$2/config.yaml") /run/s/config.yaml | openssl dgst -sha256 -r | cut -d' ' -f1; umount /run/s; rmdir /run/s" </dev/null | awk 'NR == 1 {print $1, $2} NR == 2')" "600 0
-$(sha256 < "$WORK/cfg/$2/config.yaml")" || true
+	config_on "$1" "$2"
 }
 
 # --- Talos that runs -------------------------------------------------------------
@@ -844,9 +878,10 @@ DOC
 	rescue_off
 }
 
-# faults: a command of the rescue system fails, changes something or never
-# ends as it should. Each command that install.sh calls after "writing
-# begins" is counted, and at the one with the number in /run/at
+# faults [writes]: a command of the rescue system fails, changes something
+# or never ends as it should. Each command that install.sh calls after
+# "writing begins" is counted (writes: each that may change a disk), and at
+# the one with the number in /run/at
 #   TERM    the installer gets the signal while the command runs
 #   KILL    the installer and all it started are killed 0.3 s after the
 #           command began: in the middle of the image, and right after each
@@ -855,10 +890,15 @@ DOC
 #   SPOIL   a byte of the configuration changes once STATE is on the disk
 #   SPOIL2  the same once the partition table is there
 faults() {
-	r 'mkdir -p /run/wrap && cat > /run/wrap/fault && chmod 755 /run/wrap/fault && cd /run/wrap && for c in wipefs sgdisk dd blockdev partx mount umount sync cmp zstd; do ln -s fault $c; done' <<'FAULT'
+	r "echo ${1:-all} > /run/counted"' && mkdir -p /run/wrap && cat > /run/wrap/fault && chmod 755 /run/wrap/fault && cd /run/wrap && for c in wipefs sgdisk dd blockdev partx mount umount sync cmp zstd mdadm chmod; do ln -sf fault $c; done' <<'FAULT'
 #!/bin/bash
 c="${0##*/}"; real="$(PATH="${PATH#/run/wrap:}" command -v "$c")"
 grep -q '^==> writing begins$' /run/out || exec "$real" "$@"
+case "$c $*" in "chmod a-w "*) ;; "chmod "*) exec "$real" "$@" ;; esac
+case "$(cat /run/counted) $c $*" in
+"all "*|"writes dd "*of=/dev/[mnsv][dv]*|"writes dd "*/efi/loader/*) ;;
+"writes dd "*|"writes blockdev "*|"writes partx "*|"writes cmp "*|"writes sgdisk -"[pv]" "*|"writes mdadm --examine"*|"writes mdadm --wait-clean "*) exec "$real" "$@" ;;
+esac
 exec 9>/run/steps.lock; flock 9; n=$(($(cat /run/n) + 1)); echo $n > /run/n; echo "$n $c $*" >> /run/steps; flock -u 9; exec 9>&-
 how="$(cat /run/how)"
 spoil() { local at; at="$(dd if=/dev/vda bs=1M count=100 skip="$1" iflag=skip_bytes status=none | grep -abo -m 1 'version: v1alpha1' | head -n 1 | cut -d: -f1)"; printf X | dd of=/dev/vda bs=1 seek=$(($1 + at)) conv=notrunc,fsync status=none; blockdev --flushbufs /dev/vda; }
@@ -875,9 +915,10 @@ esac
 exec "$real" "$@"
 FAULT
 }
-# broken CFG HOW N: an installation with that fault, in a group of its own
+# broken CFG HOW N [FILTER]: an installation with that fault, in a group of
+# its own
 broken() {
-	spec "$1" . | r 'umask 077; cat > /tmp/ump-install.json'
+	spec "$1" "${4:-.}" | r 'umask 077; cat > /tmp/ump-install.json'
 	rc=0
 	out="$(r "echo $2 > /run/how; echo $3 > /run/at; echo 0 > /run/n; : > /run/steps; : > /run/out; install -d -m 700 /run/ump-install
 		PATH=/run/wrap:\$PATH setsid bash -c 'echo \$\$ > /run/pid; exec bash /tmp/ump-install.sh --spec /tmp/ump-install.json --record /run/ump-install/record' > /run/out 2>&1 < /dev/null; rc=\$?
@@ -968,6 +1009,411 @@ each_step() {
 }
 case_term() { each_step TERM; }
 case_kill() { each_step KILL; }
+
+
+# --- two equal disks as a mirror ------------------------------------------
+
+# two A B [FILTER]: the filter for the specification of a mirror
+two() { echo ".disks = [\"$1\", \"$2\"] | .talos.mirror = true${3:+ | $3}"; }
+# made COMMANDS: what a case needs in the rescue system; what they say is in
+# the machine's made.txt
+made() { { echo "== $1"; r "$1" </dev/null; echo "== status $?"; } >> "$WORK/run/rescue/made.txt" 2>&1 || true; }
+# device SERIAL: the disk with this serial number, in the rescue system
+device() { r "lsblk -dnr -o PATH,SERIAL | awk '\$2 == \"$1\" {print \$1}'" </dev/null; }
+# halves FILE FILE WHAT: on this machine, what the two disks of a mirror
+# hold: the same tables, and the same bytes in each partition (all), or in
+# those that the installer writes (new: in the others old data stays, and
+# is not the same on both). The two EFI partitions go to $WORK/efi-1 and -2
+cat > "$WORK/halves.py" <<'PY'
+import struct, sys
+a, b, what, out = sys.argv[1:5]
+f = [open(x, 'rb') for x in (a, b)]
+def at(i, o, n):
+    f[i].seek(o)
+    return f[i].read(n)
+def table(i, o):
+    h = at(i, o, 512)
+    if h[:8] != b'EFI PART':
+        return None
+    entries, count, size = struct.unpack_from('<QII', h, 72)
+    return h[56:72], struct.unpack_from('<Q', h, 32)[0], at(i, entries * 512, count * size), size
+first = [table(i, 512) for i in (0, 1)]
+bad = []
+if not first[0] or first[0] != first[1]:
+    sys.exit('the first tables differ, or one is missing')
+second = [table(i, first[0][1] * 512) for i in (0, 1)]
+if not second[0] or second[0] != second[1] or second[0][2] != first[0][2]:
+    bad.append('the second tables differ')
+_, last, entries, size = first[0]
+seen = []
+for n in range(0, len(entries), size):
+    e = entries[n:n + size]
+    if e[:16] == bytes(16):
+        continue
+    begin, end = struct.unpack_from('<QQ', e, 32)
+    name = e[56:128].decode('utf-16le').rstrip('\0')
+    if what == 'new' and name == 'EPHEMERAL':
+        continue
+    if name == 'EFI':
+        for i in (0, 1):
+            open('%s-%d' % (out, i + 1), 'wb').write(at(i, begin * 512, (end + 1 - begin) * 512))
+    differ, M = [], 1 << 20
+    for o in range(begin * 512, (end + 1) * 512, M):
+        length = min(M, (end + 1) * 512 - o)
+        x, y = at(0, o, length), at(1, o, length)
+        if x != y:
+            differ += [o + k - begin * 512 for k in range(0, length, 512) if x[k:k + 512] != y[k:k + 512]]
+    seen.append(name)
+    if differ:
+        bad.append('%s differs in %d sectors, from byte %d to %d' % (name, len(differ), differ[0], differ[-1] + 512))
+if bad:
+    sys.exit('; '.join(bad))
+print(' '.join(seen))
+PY
+halves() {
+	local said rc=0 i
+	said="$(python3 -I "$WORK/halves.py" "$1" "$2" "$3" "$WORK/efi" 2>&1)" || rc=$?
+	ok "the two halves are the same: $said" same "$rc" 0 || true
+	for i in 1 2; do ok "fsck.fat finds no fault in the EFI partition of half $i" fsck.fat -n "$WORK/efi-$i" || { fsck.fat -n "$WORK/efi-$i" | tail -n 5; }; done
+}
+# marks DISK...: what each of them has, in the rescue system: T, something in
+# its first MiB; S, the superblock of an array; - in the place of what is
+# not there
+marks() {
+	r "for d in $*; do blockdev --flushbufs \$d; t=T; ! dd if=\$d bs=1M count=1 iflag=direct status=none | cmp -s -n 1048576 - /dev/zero || t=-; s=S; mdadm --examine \$d 2>/dev/null | grep 'Raid Level' >/dev/null || s=-; echo \$t\$s; done | paste -sd' ' -" </dev/null
+}
+# mirrored A B CFG: the two disks right after an installation, each by
+# itself, in the rescue system
+mirrored() {
+	local d said
+	ok "both have a table and a superblock, and no array runs" same "$(marks "$1" "$2") $(r 'grep -c ^md /proc/mdstat; true' </dev/null)" "TS TS 0" || true
+	said="$(r "for d in $1 $2; do mdadm --examine \$d | awk '\$1 == \"Array\" && \$2 == \"UUID\" {gsub(/:/, \"\", \$4); u = \$4} \$1 == \"State\" {s = \$3} \$1 == \"Events\" {e = \$3} \$1 == \"Array\" && \$2 == \"State\" {a = \$4} \$1 == \"Name\" {n = \$3} \$1 == \"Version\" {v = \$3} END {print v, n, s, e, a, u}'; done | sort -u" </dev/null)"
+	ok "the superblocks agree: $said" same "$said" "$(awk '{print $1, "talos:boot clean", $4, "AA"}' <<< "$said") $(r 'sed -n s/^talos_mirror=//p /run/ump-install/record/install' </dev/null)" || true
+	ok "the field that Talos 1.14 refuses is 0 in both" same "$(r "for d in $1 $2; do dd if=\$d bs=512 count=1 skip=\$(((\$(blockdev --getsz \$d) - 16) / 8 * 8)) status=none | od -An -tu4 -j224 -N4; done | tr -d ' \n'" </dev/null)" 00 || true
+	ok "the record: $(r 'grep -E "^(disks|boot_disk|talos_mirror)=" /run/ump-install/record/install | paste -sd" " -' </dev/null)" same "$(r 'sed -n s/^disks=//p /run/ump-install/record/install' </dev/null)" "$1,$2" || true
+	for d in "$1" "$2"; do
+		ok "$d: the partitions $(r "lsblk -nr -o PARTLABEL $d | paste -sd' ' - | tr -s ' '" </dev/null)" same "$(r "lsblk -nr -o PARTLABEL $d | grep -xE 'EFI|META|STATE|EPHEMERAL' | paste -sd' ' -" </dev/null)" 'EFI META STATE' || true
+		config_on "$d" "$3"
+		said="$(r "mkdir -p /run/e; mount -t vfat -o ro \$(lsblk -nr -o PATH,PARTLABEL $d | awk '\$2 == \"EFI\" {print \$1}') /run/e; cd /run/e/loader; stat -c '%n %s %A' random-seed boot-secret-mixin; tr -d '\\000' < random-seed | wc -c; cd /; umount /run/e; rmdir /run/e" </dev/null | paste -sd' ' -)"
+		ok "$d: the two files of the boot loader: $said" same "$(sed -E 's/-r(-x|--)r(-x|--)r(-x|--)/ro/g' <<< "$said")" 'random-seed 32 ro boot-secret-mixin 32 ro 0' || true
+	done
+}
+# started_two CFG SECONDS: what starts from m-1 and m-2 as they are now,
+# while the rescue system goes on: four machines, each with both disks, for
+# each firmware the first disk first, and then the second
+started_two() {
+	local f i t said=""
+	local -a try=()
+	for f in uefi bios; do for i in 1 2; do
+		t="try-$f-$i"; try+=("$t"); rm -rf "$WORK/run/$t"
+		start "$t" "$f" 2560 "$WORK/m-$i.img:boot:asis:serial=ump-test-$((i - 1)),$WORK/m-$((3 - i)).img:asis:serial=ump-test-$((2 - i))"
+	done; done
+	for t in "${try[@]}"; do ask "$t" "$1" "$2" > "$WORK/run/$t/what" & asks[${#asks[@]}]=$!; done
+	wait "${asks[@]}"; asks=()
+	for t in "${try[@]}"; do stop "$t"; said="$said${said:+/}$(cat "$WORK/run/$t/what")"; done
+	echo "$said"
+}
+
+# both NAME CFG PATTERN [SECONDS]: /proc/mdstat of a Talos that runs
+both() { ok "/proc/mdstat has $3" soon "${4:-60}" says "$1" "$2" "$3" read /proc/mdstat || { ctl "$1" "$2" read /proc/mdstat 2>&1 | sed 's/^/    /'; true; }; }
+has_etcd() { ok "etcd has its member" soon 240 says "$1" "$2" ':2380' etcd members || true; }
+# whole_mirror FIRMWARE BUS
+whole_mirror() {
+	local name="mirror-$1" a b i t0 other schematic to="$VERSION"
+	local BOOT_MEM=$((BOOT_MEM < 4096 ? 4096 : BOOT_MEM)) VERSION="$VERSION"
+	local d1="$WORK/$name-1.img" d2="$WORK/$name-2.img" d3="$WORK/$name-3.img"
+	case "$VERSION" in 1.14.*) to=1.15.0 ;; esac
+	disk "$name-1"; disk "$name-2"; disk "$name-3"; truncate -s "-40M" "$d3"; disk other 2
+	config "$name" controlplane web-01 < /dev/null
+	rescue "$d1:$2,$d2:$2,$WORK/other.img" "$1"
+	a="$(device ump-test-0)"; b="$(device ump-test-1)"
+	data "$(device ump-test-2)" 1; other="$(sum "$(device ump-test-2)")"
+	t0="$(now)"; install "$name" "$(two "$a" "$b" '.storage |= sub("near"; "real")')"
+	done_well || { rescue_off; return 0; }
+	echo "    it took $(($(now) - t0)) s"
+	mirrored "$a" "$b" "$name"; clean "$name"
+	ok "the other disk is as it was" same "$(sum "$(device ump-test-2)")" "$other" || true
+	rescue_off
+	halves "$d1" "$d2" all
+
+	echo "  the first start"
+	start "$name" "$1" "$BOOT_MEM" "$d1:$2:boot,$d2:$2"
+	talos "$name" "$name" web-01 10.0.2.15/32 || { stop "$name"; return 0; }
+	both "$name" "$name" '\[2/2\] \[UU\]'
+	ok "a cluster begins" soon 120 ctl "$name" "$name" bootstrap || true
+	has_etcd "$name" "$name"
+	talos_off "$name" "$name"; halves "$d1" "$d2" all
+
+	for i in 1 2; do
+		echo "  half $i alone, as a copy"
+		rm -rf "$WORK/run/$name-half-$i"
+		start "$name-half-$i" "$1" "$BOOT_MEM" "$([ "$i" = 1 ] && echo "$d1" || echo "$d2"):$2:boot:asis:serial=ump-test-$((i - 1))"
+		if talos "$name-half-$i" "$name" web-01 10.0.2.15/32; then both "$name-half-$i" "$name" '\[2/1\] \[(U_|_U)\]'; has_etcd "$name-half-$i" "$name"; fi
+		stop "$name-half-$i"
+	done
+
+	# (in any case another image: one that also writes to the serial console)
+	echo "  an upgrade to $to"
+	schematic="$(printf 'customization:\n  extraKernelArgs:\n    - console=ttyS0\n' | curl -fsS --retry 5 -X POST --data-binary @- https://factory.talos.dev/schematics | jq -r .id)"
+	start "$name" "$1" "$BOOT_MEM" "$d1:$2:boot,$d2:$2"
+	talos "$name" "$name" web-01 10.0.2.15/32 || { stop "$name"; return 0; }
+	has_etcd "$name" "$name"
+	t0="$(now)"
+	ok "talosctl upgrade" env HOME="$WORK" timeout 900 "$talosctl" --talosconfig "$WORK/cfg/$name/talosconfig" -n 127.0.0.1 -e "127.0.0.1:$(cat "$WORK/run/$name/api")" upgrade --image "factory.talos.dev/metal-installer/$schematic:v$to" --drain=false --progress plain || true
+	echo "    it took $(($(now) - t0)) s"
+	VERSION="$to"; talos "$name" "$name" web-01 10.0.2.15/32 || { stop "$name"; return 0; }
+	ok "with the new image" soon 30 says "$name" "$name" 'console=ttyS0' read /proc/cmdline || true
+	both "$name" "$name" '\[2/2\] \[UU\]'; has_etcd "$name" "$name"
+	talos_off "$name" "$name"; halves "$d1" "$d2" all
+
+	echo "  disk 1 is lost, a new one of $(stat -c %s "$d3" 2>/dev/null || stat -f %z "$d3") bytes comes"
+	start "$name" "$1" "$BOOT_MEM" "$d2:$2:boot:serial=ump-test-1,$d3:$2:serial=ump-test-3"
+	talos "$name" "$name" web-01 10.0.2.15/32 || { stop "$name"; return 0; }
+	both "$name" "$name" '\[2/1\] \[(U_|_U)\]'
+	# (the document as the installer wrote it, with the new disk's link in the
+	# place of the old one's)
+	array_document "$name" ump-test-0 ump-test-3 > "$WORK/cfg/$name/patch.yaml"
+	cp "$WORK/cfg/$name/patch.yaml" "$WORK/run/$name/patch.txt"
+	ok "the new disk's link in the document" ctl "$name" "$name" patch mc -p "@$WORK/cfg/$name/patch.yaml" || true
+	t0="$(now)"; both "$name" "$name" '\[2/2\] \[UU\]' 300; echo "    after $(($(now) - t0)) s"
+	mkdir -p "$WORK/cfg/$name-back"; cp "$WORK/cfg/$name"/* "$WORK/cfg/$name-back/"
+	ctl "$name" "$name" get mc v1alpha1 -o jsonpath='{.spec}' > "$WORK/cfg/$name-back/config.yaml" 2>/dev/null || true
+	array_document "$name" none none > "$WORK/run/$name/document.txt"
+	talos_off "$name" "$name"; halves "$d2" "$d3" all
+	echo "  the new disk alone, as a copy"
+	rm -rf "$WORK/run/$name-new"
+	start "$name-new" "$1" "$BOOT_MEM" "$d3:$2:boot:asis:serial=ump-test-3"
+	if talos "$name-new" "$name" web-01 10.0.2.15/32; then both "$name-new" "$name" '\[2/1\] \[(U_|_U)\]'; has_etcd "$name-new" "$name"; fi
+	stop "$name-new"
+
+	echo "  the configuration that was fetched from the server"
+	rescue "$d2:$2:serial=ump-test-1,$d3:$2:serial=ump-test-3" "$1"
+	a="$(device ump-test-3)"; b="$(device ump-test-1)"
+	install "$name-back" "$(two "$a" "$b" '.talos.network = "keep" | del(.talos.host_route)')" --dry-run
+	ok "it has the document of this mirror: $(grep -E '^install.sh|^==> repair' <<< "$out" | head -n 1 | cut -c1-200)" same "$rc" 0 || true
+	rescue_off
+	rm -f "$d1" "$d2" "$d3"
+}
+# array_document CFG SERIAL SERIAL: the RAIDArrayConfig that Talos has, with the
+# second serial number in the place of the first
+array_document() {
+	ctl "$1" "$1" get mc v1alpha1 -o jsonpath='{.spec}' 2>/dev/null | awk '/^---/ {if (on) exit; text = ""; next} {text = text $0 "\n"} /^kind: RAIDArrayConfig/ {on = 1} END {if (on) printf "%s", text}' | sed "s/$2/$3/"
+}
+case_mirror_uefi() { whole_mirror uefi nvme; }
+case_mirror_bios() { whole_mirror bios sata; }
+
+# old_mirror CFG: a mirror of this configuration on m-1 and m-2, vda and vdb
+# of the rescue system, which has not run yet, and a copy of it in the
+# storage: what lies on both, and the end of each
+old_mirror() {
+	local d
+	install "$1" "$(two /dev/vda /dev/vdb)"; done_well || return 1
+	r 'dd if=/dev/vda bs=4M count=1100 status=none | zstd -1 -c' </dev/null > "$WORK/storage/files/$1.zst"
+	for d in a b; do r "dd if=/dev/vd$d bs=1M skip=\$((\$(blockdev --getsize64 /dev/vd$d) / 1048576 - 65)) status=none" </dev/null > "$WORK/storage/files/$1.end-$d"; done
+}
+# newer_field CFG: a copy of its ends as Linux 6.19 and later write them:
+# the byte 224 of the superblock says how large the blocks are, and the
+# rescue system does not open the array
+newer_field() {
+	python3 -I - "$WORK/storage/files/$1.end-a" "$WORK/storage/files/$1.end-b" <<'PY'
+import struct, sys
+def checksum(b):
+    size = 256 + struct.unpack_from('<I', b, 220)[0] * 2
+    c = bytearray(b[:size])
+    struct.pack_into('<I', c, 216, 0)
+    s = sum(struct.unpack_from('<%dI' % (size // 4), c, 0))
+    if size % 4 == 2:
+        s += struct.unpack_from('<H', c, size - 2)[0]
+    return ((s & 0xffffffff) + (s >> 32)) & 0xffffffff
+for name in sys.argv[1:]:
+    b = open(name, 'rb').read()
+    at = len(b) - 8192
+    head = bytearray(b[at:at + 4096])
+    assert struct.unpack_from('<I', head, 0)[0] == 0xa92b4efc and checksum(head) == struct.unpack_from('<I', head, 216)[0]
+    struct.pack_into('<I', head, 224, 512)
+    struct.pack_into('<I', head, 216, checksum(head))
+    open(name.replace('.end-', '.newer-'), 'wb').write(b[:at] + head + b[at + 4096:])
+PY
+}
+# back CFG [end|newer]: that mirror is on the two disks again, and as a start
+# of the rescue system leaves it: it runs, or it cannot
+back() {
+	local at="http://10.0.2.2:$HTTP/files"
+	made "umount -R -l /run/ump-talos; losetup -D; udevadm settle; for i in 1 2 3; do mdadm --stop --scan; sleep 0.5; done
+		put() { blkdiscard -f \$1; curl -fsS $at/$1.zst | zstd -dc | dd of=\$1 bs=4M iflag=fullblock conv=sparse,notrunc && curl -fsS $at/$1.${2:-end}-\$2 | dd of=\$1 bs=1M seek=\$((\$(blockdev --getsize64 \$1) / 1048576 - 65)) iflag=fullblock conv=notrunc; }
+		put /dev/vda a & put /dev/vdb b & wait; sync; for d in a b; do blockdev --flushbufs /dev/vd\$d; blockdev --rereadpt /dev/vd\$d; done; udevadm settle
+		[ -n \"\$(cat /proc/mdstat | grep ^md)\" ] || { mdadm -I /dev/vda; mdadm -I /dev/vdb; }; udevadm settle; true"
+	[ "$(marks /dev/vda /dev/vdb)" = "TS TS" ] || { ok "the old mirror is on the disks again" false || true; return 1; }
+}
+running() { r "awk '/^md/ {print \$3, \$4}' /proc/mdstat 2>/dev/null | paste -sd' ' -" </dev/null; }
+
+# over WHAT [FILTER]: an installation over what is on the two disks: both are
+# halves, and Talos starts from each of them with either firmware. With a
+# filter one disk is the target. (Where the other one is tried first, UEFI
+# finds nothing on it and goes on to the next)
+over() {
+	local got t0
+	echo "  over $1: $(marks /dev/vda /dev/vdb), running: $(running)"
+	t0="$(now)"
+	install new "${2:-$(two /dev/vda /dev/vdb)}"; done_well || return 0
+	echo "    it took $(($(now) - t0)) s"
+	if [ $# -gt 1 ]; then
+		state_of /dev/vda new; ok "neither disk is half of a mirror any more, and the other one has nothing" same "$(marks /dev/vda /dev/vdb)" 'T- --' || true
+	else
+		mirrored /dev/vda /dev/vdb new; r sync </dev/null; halves "$WORK/m-1.img" "$WORK/m-2.img" new
+	fi
+	got="$(started_two new 150)"
+	if [ $# -gt 1 ]; then ok "it starts from the first disk with either firmware, and nothing from the second: $got" same "$got" ours/ours/ours/nothing || true
+	else ok "it starts, each disk first, with either firmware: $got" same "$got" ours/ours/ours/ours || true; fi
+}
+case_mirror_over() {
+	local i
+	disk m-1; disk m-2
+	config old controlplane old-01 < /dev/null
+	config new controlplane web-01 < /dev/null
+	rescue "$WORK/m-1.img,$WORK/m-2.img"
+	r 'for d in a b; do dd if=/dev/urandom of=/dev/vd$d bs=4M count=1200 conv=fsync status=none; dd if=/dev/urandom of=/dev/vd$d bs=1M count=100 seek=$(($(blockdev --getsize64 /dev/vd$d) / 1048576 - 100)) conv=fsync status=none; done' </dev/null
+	over "random data"
+	made 'mdadm --stop --scan; for d in a b; do blkdiscard -f /dev/vd$d; done'
+	echo "  an old mirror"; old_mirror old || { rescue_off; return 0; }; newer_field old
+	back old; over "an old mirror"
+	back old newer; ok "a mirror as a newer Linux writes it does not run here" same "$(running)" '' || true
+	over "a mirror that the rescue system does not open"
+	back old; made 'mdadm --stop --scan; mdadm --zero-superblock /dev/vdb; blkdiscard -f /dev/vdb; blockdev --rereadpt /dev/vdb; udevadm settle; mdadm -I --run /dev/vda'
+	over "half a mirror"
+	back old; over "an old mirror, with one disk" '.talos.erase_others = true'
+	back old newer; over "a mirror that the rescue system does not open, with one disk" '.talos.erase_others = true'
+	back old; rescue_off
+	for i in 1 2; do
+		start "alone-$i" uefi "$BOOT_MEM" "$WORK/m-$i.img:boot:serial=ump-test-$((i - 1))"
+		echo "  half $i of the old mirror runs alone"; talos "alone-$i" old old-01 10.0.2.15/32 || true
+		talos_off "alone-$i" old
+	done
+	rescue "$WORK/m-1.img,$WORK/m-2.img"
+	over "two halves that both ran alone"
+	made 'mdadm --stop --scan; for d in a b; do blkdiscard -f /dev/vd$d; blockdev --rereadpt /dev/vd$d; done; udevadm settle'
+	install old .; done_well || { rescue_off; return 0; }
+	over "an older Talos on one disk"
+	clean new
+	rescue_off
+}
+
+case_mirror_refused() {
+	local one two before
+	disk m-1; disk m-2; disk m-3 $((DISK + 1)); disk m-4
+	config new controlplane web-01 < /dev/null
+	config old controlplane old-01 < /dev/null
+	config document controlplane web-01 <<'DOC'
+---
+apiVersion: v1alpha1
+kind: RAIDArrayConfig
+name: data
+level: raid1
+metadata: "1.2"
+provisioning:
+  volumeSelector:
+    match: disk.transport == 'nvme' && disk.size > 100u * GB
+DOC
+	mkdir -p "$WORK/storage/early/os/$OS/$ARCH"; jq '.version = "1.14.4"' "$WORK/storage/near/os/$OS/$ARCH/manifest.json" > "$WORK/storage/early/os/$OS/$ARCH/manifest.json"
+	rescue "$WORK/m-1.img,$WORK/m-2.img,$WORK/m-3.img" uefi "$ADDRESS" -drive "file=$WORK/m-4.img,format=raw,if=none,id=bare,cache=unsafe" -device virtio-blk-pci,drive=bare
+	one="$(sum /dev/vda)"
+	install new "$(two /dev/vda /dev/vdc)"; refused /dev/vda 'a mirror takes two disks of one size (they may differ by 64 MiB)' "$one"
+	install new "$(two /dev/vda /dev/vdd)"; refused /dev/vda '/dev/vdd has no path of its own below /dev/disk/by-id' "$one"
+	install new "$(two /dev/vda /dev/disk/by-id/virtio-ump-test-0)"; refused /dev/vda 'are one disk (/dev/vda): name each disk once' "$one"
+	install new '.disks = ["/dev/vda", "/dev/vdb"]'; refused /dev/vda 'Talos takes one disk, and the specification names 2' "$one"
+	install document "$(two /dev/vda /dev/vdb)"; refused /dev/vda 'has a RAIDArrayConfig that is not the one of this mirror' "$one"
+	install new "$(two /dev/vda /dev/vdb '.storage |= sub("near"; "early")')"; refused /dev/vda 'Talos 1.14.4 does not start from a mirror that has lost a disk' "$one"
+	made 'sgdisk -n 1:0:+500M -n 2:0:+500M /dev/vdc; partx -u /dev/vdc; udevadm settle; mdadm --create /dev/md/boot --name=boot --homehost=web-01 --run -l1 -n2 -e1.2 --assume-clean /dev/vdc1 /dev/vdc2; mdadm --stop --scan; mdadm --examine --scan --verbose'
+	install new "$(two /dev/vda /dev/vdb)"; refused /dev/vda 'a RAID array "boot" is on /dev/vdc, which is left alone' "$one"
+	made 'mdadm --stop --scan; blkdiscard -f /dev/vdc; blockdev --rereadpt /dev/vdc; udevadm settle'
+	# an old mirror with a shell in one of its directories
+	install old "$(two /dev/vda /dev/vdb)"; done_well || { rescue_off; return 0; }
+	made 'mdadm -I /dev/vda; mdadm -I /dev/vdb; udevadm settle; mkdir -p /run/look; mount -t xfs -o ro,norecovery $(lsblk -nr -o PATH,PARTLABEL,TYPE /dev/md127 | awk "\$2 == \"STATE\" {print \$1}") /run/look; cd /run/look; setsid sleep 3600 > /dev/null 2>&1 < /dev/null &'
+	one="$(sum /dev/vda)"; two="$(sum /dev/vdb)"; before="$(running)"
+	install new "$(two /dev/vda /dev/vdb)"; refused /dev/vda 'the array /dev/md127 is in use (a shell or a program in one of its directories?)' "$one"
+	install new '.talos.erase_others = true'; refused /dev/vda 'the array /dev/md127 is in use (a shell or a program in one of its directories?)' "$one"
+	ok "the other half is as it was, and the array still runs: $before" same "$(sum /dev/vdb) $(running)" "$two $before" || true
+	# and with one in a directory of the second half alone, while no array runs:
+	# the installer unmounts it, and no list shows any more who has the disk
+	made 'pkill -x sleep; sleep 1; mdadm --stop --scan; blockdev --rereadpt /dev/vdb; udevadm settle; mount -t xfs -o ro,norecovery,nouuid $(lsblk -nr -o PATH,PARTLABEL /dev/vdb | awk "\$2 == \"STATE\" {print \$1}") /run/look; cd /run/look; setsid sleep 3600 > /dev/null 2>&1 < /dev/null &'
+	one="$(sum /dev/vda)"; two="$(sum /dev/vdb)"
+	ok "no array runs, and a program is in a directory of /dev/vdb" same "$(running)$(r 'readlink /proc/$(pgrep -x sleep)/cwd; findmnt -n -o SOURCE /run/look | cut -c1-8' </dev/null | paste -sd' ' -)" "/run/look /dev/vdb" || true
+	install new "$(two /dev/vda /dev/vdb)"; refused /dev/vda '/dev/vdb is in use (a shell or a program in one of its directories?)' "$one"
+	install new '.talos.erase_others = true'; refused /dev/vda '/dev/vdb is in use (a shell or a program in one of its directories?)' "$one"
+	ok "the other half is as it was" same "$(sum /dev/vdb)" "$two" || true
+	made 'pkill -x sleep; sleep 1'
+	ok "the old mirror still starts, each disk first" same "$(started_two old 150)" ours/ours/ours/ours || true
+	clean new
+	rescue_off
+}
+
+# each_write HOW WHAT FILTER COPY: over the old mirror, the fault at one
+# command that writes after the other; with one disk as the target up to the
+# image, where nothing of the mirror is left
+each_write() {
+	local how="$1" what="$2" filter="$3" copy="$4" n steps wiped got t say want mine good said=0
+	echo "  $what"
+	back old "$copy" || return 0
+	broken new NONE 0 "$filter"
+	ok "without a fault: installed" same "$rc" 0 || { printf '%s\n' "$out" | tail -n 5; return 0; }
+	steps="$(r 'cat /run/n' </dev/null)"; r 'cat /run/steps' </dev/null > "$WORK/run/rescue/steps-$how-${what// /-}.txt"
+	wiped="$(awk '$2 == "zstd" {print $1; exit}' "$WORK/run/rescue/steps-$how-${what// /-}.txt")"
+	[ "$what" = "the mirror" ] || steps="$wiped"
+	echo "    $steps commands that write, the image is number $wiped; of these $STEPS"
+	for ((n = ${STEPS%/*}; n <= steps; n += ${STEPS#*/})); do
+		back old "$copy" || continue
+		broken new "$how" "$n" "$filter"
+		say="$(r "awk '\$1 == $n {\$1 = \"\"; print}' /run/steps" </dev/null | cut -c1-100)"
+		mine="$(marks /dev/vda /dev/vdb)"
+		if [ "$how" = TERM ]; then
+			# (the last one clears up after an installation that is done)
+			if grep -q '^==> installed: ' <<< "$out"; then want="0 TS TS"; else want="1 -- --"; fi
+			# (the rescue system's own root is on a loop device)
+			t="$(r 'grep ^md /proc/mdstat; losetup -a | grep -v rootfs.squashfs; ls -d /tmp/ump-install.json /run/ump-talos 2>/dev/null; true' </dev/null)"
+			ok "$n$say: status $rc, the disks have $mine${t:+, and there is still $t}" same "$rc $mine$t" "$want" || printf '%s\n' "$out" | tail -n 5
+			continue
+		fi
+		got="$(started_two new 110)"
+		# nothing, or a Talos that has its configuration: the older one
+		# (another) until the image comes, the new one (ours) after that; and
+		# never both superblocks with one table. (silent: a boot loader that
+		# finds nothing more. Later there is none on the disks: who says nothing
+		# then may be a Talos that waits)
+		good=1; case "$mine" in "TS -S"|"-S TS") good=0 ;; esac
+		for want in ${got//\// }; do
+			case "$want:$((n < wiped))" in nothing:?|another:1|silent:1|ours:0) ;; *) good=0 ;; esac
+			[ "$want" != open ] || said=$((said + 1))
+		done
+		ok "$n$say: the disks have $mine, starts $got" [ "$good" = 1 ] || true
+	done
+	[ "$how" = TERM ] || echo "    open to everybody: $said"
+	# (a killed run left what it left: the next one goes over it)
+	broken new NONE 0 "$filter"; ok "and once more over what the last one left: installed" same "$rc" 0 || { printf '%s\n' "$out" | tail -n 5; true; }
+	got="$(started_two new 150)"
+	ok "it starts: $got" same "$got" "$([ "$what" = "the mirror" ] && echo ours/ours/ours/ours || echo ours/ours/ours/nothing)" || true
+}
+# write_faults HOW: the old mirror, which is copied back before each command
+write_faults() {
+	local got
+	disk m-1; disk m-2
+	config old controlplane old-01 < /dev/null
+	config new controlplane web-01 < /dev/null
+	rescue "$WORK/m-1.img,$WORK/m-2.img"
+	old_mirror old || { rescue_off; return 1; }; newer_field old; back old; faults writes
+	got="$(started_two old 150)"; ok "before the installation the old mirror starts, each disk first: $got" same "$got" ours/ours/ours/ours || true
+}
+case_mirror_term() {
+	write_faults TERM || return 0
+	each_write TERM "the mirror" "$(two /dev/vda /dev/vdb)" end
+	clean new; rescue_off
+}
+case_mirror_kill() {
+	write_faults KILL || return 0
+	each_write KILL "the mirror" "$(two /dev/vda /dev/vdb)" end
+	each_write KILL "one disk" '.talos.erase_others = true' end
+	each_write KILL "one disk over a mirror that does not run here" '.talos.erase_others = true' newer
+	clean new; rescue_off
+}
 
 near_storage
 echo "==> $OS $VERSION, $ARCH$([ "$emulated" = 0 ] || echo " (emulated)"), rescue system $(jq -r .version "$RESCUE/manifest.json" 2>/dev/null)"

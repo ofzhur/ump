@@ -1,0 +1,6 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+install.sh: the machine configuration has a RAIDArrayConfig that is not the one of this mirror: take it out, and add it after the first start
+install.sh: nothing was written to the disks
+(exit status 2)
