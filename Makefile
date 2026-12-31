@@ -42,7 +42,7 @@ TEST_ARCH   ?= $(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
 IMAGE_VERSION ?= $(shell date -u +%Y.%m.%d)
 CONTAINER  ?= $(shell command -v docker || command -v podman)
 
-.PHONY: all build install test vet fmt fmt-check check scripts-check network-test install-guards-test disks-test keep-plan-test freebsd-plan-test freebsd-render-test talos-plan-test talos-test freebsd-install-test keep-loop-test keep-data-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
+.PHONY: all build install test vet fmt fmt-check check scripts-check network-test install-guards-test disks-test keep-plan-test freebsd-plan-test freebsd-render-test talos-plan-test talos-test freebsd-install-test keep-loop-test keep-data-test erase-test erase-loop-test fuzz dist packages package-test notices release release-assets clean help images rescue-image rescue-test pxe-test pxe-install-test os-image freebsd-image freebsd-test freebsd-sources-test upload
 
 all: build
 
@@ -71,7 +71,7 @@ scripts-check: ## syntax-check the shell scripts of the rescue images, the insta
 	@bash -n images/rescue/overlay/usr/local/sbin/ump-install-run
 	@for f in images/rescue/finish.sh images/rescue/overlay/usr/local/sbin/ump-rescue-setup images/base/finish.sh images/freebsd/overlay/etc/rc.d/* install/get.sh packaging/scripts/*.sh; do sh -n "$$f" || exit 1; done
 	@for f in install/freebsd/install.sh images/test-freebsd-render.sh; do sh -n "$$f" || exit 1; done
-	@sh -n install/survey.sh
+	@for f in install/survey.sh install/erase.sh; do sh -n "$$f" || exit 1; done
 
 network-test: ## render the network configuration of install.sh for every case and compare it with images/testdata/network (needs bash 4 or later and jq)
 	@images/test-network.sh
@@ -181,6 +181,12 @@ disks-test: ## run install.sh on a machine of TEST_ARCH in QEMU on disks that it
 
 keep-loop-test: ## run the keep-data looks and writes of install.sh on file systems in loop devices: what a look leaves of them, installations that fail half-way and the next ones (as root on Linux; else in a privileged container)
 	CONTAINER=$(CONTAINER) images/test-keep-loop.sh
+
+erase-test: ## erase disks of a machine of TEST_ARCH in QEMU with the library, and read them back with another program: with a discard, without one, with one that lies, cut off at every write, the plug pulled, also right after the end, two callers (needs go; CASES="whole cut" for some, NODE for the disk of a Talos node)
+	ARCH=$(TEST_ARCH) images/test-erase.sh $(CASES)
+
+erase-loop-test: ## run install/erase.sh on loop devices in dash, bash and busybox: what is open on them closed first, what others use refused, a disk with a bad spot and one that hangs, cut off at every write, stopped (as root on Linux; else in a privileged container)
+	CONTAINER=$(CONTAINER) images/test-erase-loop.sh $(CASES)
 
 keep-data-test: ## reinstall machines of TEST_ARCH with their data kept (install.sh --keep-data) in QEMU: the loop test in the rescue system, LVM, md, LUKS, btrfs, ZFS, a second attempt, the refusals (OS, default ubuntu-26.04, over OLD_OS, default debian-13; FIRMWARE=bios on amd64: GPT and MBR)
 	images/test-keep-data.sh $(TEST_ARCH)
