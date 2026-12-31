@@ -136,6 +136,7 @@ type TalosOptions struct {
 	Nameservers       []netip.Addr // of network.uplink
 	NetworkFromConfig bool         // the network that the file sets up is right
 	EraseOthers       bool         // the other disks are erased as well
+	ProviderID        string       // of the machine's node; empty: none is added
 }
 
 // Resolvers are the addresses of an uplink's resolvers (TalosOptions).
@@ -179,8 +180,9 @@ type TalosNetworkError struct{ Text string }
 
 func (e *TalosNetworkError) Error() string { return e.Text }
 
-// PlanTalos finishes a machine configuration for one server: its host name
-// and resolvers, and whether the installer adds the server's network.
+// PlanTalos finishes a machine configuration for one server: its host name,
+// its resolvers and its node's provider ID, and whether the installer adds the
+// server's network.
 func PlanTalos(c *talos.MachineConfig, o TalosOptions) (*TalosPlan, error) {
 	given := c.Info()
 	c, err := c.WithHostname(o.Hostname, o.OwnHostname)
@@ -189,6 +191,17 @@ func PlanTalos(c *talos.MachineConfig, o TalosOptions) (*TalosPlan, error) {
 	}
 	if c, err = c.WithNameservers(o.Nameservers); err != nil {
 		return nil, err
+	}
+	providerID := ""
+	if o.ProviderID != "" {
+		before := c
+		if c, err = c.WithProviderID(o.ProviderID); err != nil {
+			return nil, err
+		}
+		providerID = "provider ID: added"
+		if c == before {
+			providerID = "provider ID: as the machine configuration has it"
+		}
 	}
 	p := &TalosPlan{
 		part: talosPart{Platform: TalosPlatform(o.Provider), Network: "keep", EraseOthers: o.EraseOthers, VolumeLabels: given.VolumeLabels},
@@ -203,6 +216,9 @@ func PlanTalos(c *talos.MachineConfig, o TalosOptions) (*TalosPlan, error) {
 		p.says = append(p.says, "host name: "+p.name+", added")
 	} else {
 		p.says = append(p.says, "host name: "+p.name+", as the machine configuration has it")
+	}
+	if providerID != "" {
+		p.says = append(p.says, providerID)
 	}
 	switch {
 	case p.part.Platform == "hcloud":

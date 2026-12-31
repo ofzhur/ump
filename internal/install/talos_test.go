@@ -215,6 +215,7 @@ func TestPlanTalos(t *testing.T) {
 		other   = "    network:\n        interfaces:\n            - interface: eth0\n              dhcp: true\n"
 		named   = "    network:\n        hostname: node-7\n"
 		vlan    = "---\napiVersion: v1alpha1\nkind: VLANConfig\nname: uplink.4000\nvlanID: 4000\nparent: uplink\naddresses: [{address: 10.0.0.2/24}]\n"
+		kubelet = "    kubelet:\n        extraConfig: {providerID: meshi://hetzner-robot/2345678}\n"
 		volumes = "---\napiVersion: v1alpha1\nkind: VolumeConfig\nname: ETCD\nprovisioning: {minSize: 1GiB}\n"
 	)
 	for _, c := range []struct {
@@ -242,6 +243,10 @@ func TestPlanTalos(t *testing.T) {
 			`{"platform":"metal","network":"add","address":"","host_route":true,"erase_others":false,"volume_labels":[]}`, "web-01", []string{"host name: web-01, added"}},
 		{"a host name of the file's own", ca.file(t, talos.ControlPlane, named) + volumes, TalosOptions{Provider: "pxe", Address: server, Nameservers: []netip.Addr{netip.MustParseAddr("192.0.2.53")}},
 			`{"platform":"metal","network":"add","address":"","host_route":false,"erase_others":false,"volume_labels":["ETCD"]}`, "node-7", []string{"host name: node-7, as the machine configuration has it"}},
+		{"a provider ID", ca.file(t, talos.ControlPlane, static), TalosOptions{Provider: "hetzner-robot", Address: server, ProviderID: "meshi://hetzner-robot/2345678"},
+			`{"platform":"metal","network":"keep","address":"192.0.2.10","host_route":false,"erase_others":false,"volume_labels":[]}`, "web-01", []string{"host name: web-01, added", "provider ID: added", "network: "}},
+		{"a provider ID that the file has", ca.file(t, talos.Worker, kubelet), TalosOptions{Provider: "pxe", Address: server, ProviderID: "meshi://hetzner-robot/2345678"},
+			`{"platform":"metal","network":"add","address":"","host_route":false,"erase_others":false,"volume_labels":[]}`, "web-01", []string{"host name: web-01, added", "provider ID: as the machine configuration has it"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.o.Hostname = "web-01"
@@ -263,6 +268,9 @@ func TestPlanTalos(t *testing.T) {
 			}
 			if len(c.o.Nameservers) > 0 != strings.Contains(text, "192.0.2.53") {
 				t.Errorf("the resolvers in the file:\n%s", text)
+			}
+			if (c.o.ProviderID != "") != strings.Contains(text, "meshi://hetzner-robot/2345678") {
+				t.Errorf("the provider ID in the file:\n%s", text)
 			}
 			if plan.Platform() != part["platform"] || len(plan.Authorities()) != 1 || !plan.Authorities()[0].Equal(ca.cert) {
 				t.Errorf("platform %s, %d authorities", plan.Platform(), len(plan.Authorities()))
@@ -301,6 +309,10 @@ func TestPlanTalos(t *testing.T) {
 	// another name than the caller gave
 	if _, err := PlanTalos(parseTalos(t, ca.file(t, talos.ControlPlane, named)), TalosOptions{Provider: "pxe", Address: server, Hostname: "web-01", OwnHostname: true}); err == nil || holdsToken(err.Error()) {
 		t.Errorf("another host name: %v", err)
+	}
+	// another provider ID than the caller's
+	if _, err := PlanTalos(parseTalos(t, ca.file(t, talos.ControlPlane, kubelet)), TalosOptions{Provider: "pxe", Address: server, Hostname: "web-01", ProviderID: "meshi://hetzner-robot/1"}); err == nil || !strings.Contains(err.Error(), "machine.kubelet.extraConfig.providerID (line ") || strings.Contains(err.Error(), "://") {
+		t.Errorf("another provider ID: %v", err)
 	}
 }
 

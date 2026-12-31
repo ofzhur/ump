@@ -978,7 +978,8 @@ A `Checkpoint` is plain data, JSON when marshalled, and holds no secret
   installer ended with 0.
 - `talos` is what is kept of the machine configuration of
   [Talos](#talos), none of it a secret: `config`, the SHA-256 of
-  `MachineConfig` as the program gave it, and once the installer is done the
+  `MachineConfig` as the program gave it (with a `ProviderID` that of the file,
+  a zero byte and the ID), and once the installer is done the
   `platform` (`metal` or `hcloud`), the `machine` (`controlplane` or
   `worker`), the `endpoint` of its cluster and the certificates of its
   authorities (`cas`, DER in base64, 4 KiB at most).
@@ -1252,6 +1253,7 @@ info, err := install.ReadMachineConfig(data) // a form says at once what is wron
 // info.MachineType, info.Cluster, info.Hostname: what it is for
 in.Spec = spec          // of the profile talos-1.15, with Hostname
 in.MachineConfig = data // []byte, as `talosctl gen config` wrote it
+in.ProviderID = "meshi://hetzner-robot/2345678" // of its node, where the program's cluster needs one
 in.Disks = d            // *disks.Decision, with one disk for the system
 err = in.CheckStorage(ctx)
 cp, err := install.Start(in)
@@ -1280,6 +1282,28 @@ if err == nil && cp.System.Unconfirmed != "" {
   server's address (`ErrMachineConfigNetwork`, beside `ErrNotCovered`), unless
   `NetworkFromConfig` says that it is right. A file that sets up no network
   gets the server's with that as well.
+- **`ProviderID` is the node's provider ID**, `spec.providerID` of the Node in
+  Kubernetes. Cluster API finds the node of a machine by it, and so may any
+  program. The kubelet registers its node with it, so nobody has to set it in
+  the cluster. Empty, and nothing is added. The ID goes where the file
+  configures the kubelet: into `config` of its `KubeletConfig` (Talos 1.14 and
+  newer), or into `machine.kubelet.extraConfig` where the file has no such
+  document. Every other value stays, and so does the order of the file. Comments
+  and spacing may change, as with the host name: a comment can move to another
+  line or get lost.
+  - A file that has the same ID stays as it is, also where it gives it as the
+    kubelet's argument (`extraArgs`, `provider-id`). Another ID in it is refused
+    by `Check`, before anything restarts: the error names the place and neither
+    of the two. A node cannot change its ID later.
+  - `Check` refuses an ID that is blank, one with more than 512 characters and
+    one with a character that cannot be printed, such as a line break. The ID
+    is written as it was given.
+  - With an ID `Check` also refuses a file with both a `KubeletConfig` and
+    `machine.kubelet`, which Talos does not take, and one with a
+    `KubeCredentialProviderConfig` and neither of the two.
+  - The ID is no secret. `Progress` says that it was added, or that the file has
+    it.
+  - With another system than Talos an ID is refused, not ignored.
 - **It needs a decision about the disks** that gives the system one disk. A
   decision of the way `disks` with two of them is `ErrNotCovered`, unless they
   are to be [a mirror](#talos-on-two-disks). With the way
@@ -1305,10 +1329,10 @@ if err == nil && cp.System.Unconfirmed != "" {
 - **No plain `http`.** The installer comes from the storage and reads the file.
   A `Storage` or a `RescueImage` with `http` is refused, unless its host is
   `localhost` or a loopback, private or link-local address.
-- **The checkpoint belongs to the file.** Until the installer is done, a step
-  refuses another machine configuration than the one that the installation
-  began with (`ErrCheckpoint`). After that it needs none: a program can forget
-  the file.
+- **The checkpoint belongs to the file**, and to the `ProviderID`. Until the
+  installer is done, a step refuses another machine configuration or another ID
+  than the installation began with (`ErrCheckpoint`). After that it needs
+  neither: a program can forget the file.
 - **`Verify` believes a certificate**, not an open port. One of the authorities
   in the file (`machine.ca`, `machine.acceptedCAs`) signed it, and the server
   proved that it has the key. `Dial` of the `Installation` makes the
@@ -2355,6 +2379,11 @@ well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
 
 New in v0.15.0. Nothing that was there changed its name.
+
+In `pkg/install`, [Talos](#talos): `Installation.ProviderID`. A program that does
+not set it installs as before, and its checkpoints are the same. v0.14.0 knows no
+such ID, and refuses a checkpoint that was begun with one until the installer is
+done (`ErrCheckpoint`). The storage needs nothing new for it.
 
 [Talos on two disks](#talos-on-two-disks) as a mirror. In `pkg/disks`:
 `Needs.Mirror`, `Survey.MirrorPairs`, `MirrorRoom` and `NoteApart`. In
