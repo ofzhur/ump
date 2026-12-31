@@ -44,7 +44,7 @@ each image and the userdata of its distribution; [`nixos-25.11.yaml`](../profile
 [`freebsd-14.5.yaml`](../profiles/freebsd-14.5.yaml), the same for
 FreeBSD, with a ZFS layout; [`talos-1.15.yaml`](../profiles/talos-1.15.yaml)
 and [`talos-1.14.yaml`](../profiles/talos-1.14.yaml), [Talos](#talos) on
-one disk) and the published entries of the named files (the
+one disk, or on two as a mirror) and the published entries of the named files (the
 layouts `lvm-*` and `zfs*`, the firewalls `default`, `web` and `open`, the network
 `default`, the user `ump`) are templates: `ump config os update` fetches them again and
 replaces them, which is why `ump config os edit` refuses a published

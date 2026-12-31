@@ -184,6 +184,21 @@ entries of a root cannot be moved aside, and `lsblk` (util-linux 2.38
 or later, for its `START` column) where partitions begin. ZFS members
 are known by their signature alone; the image has no ZFS.
 
+**The kernel of this image has to stay older than Linux 6.19** as long as ump
+installs Talos 1.14 on [two disks as a
+mirror](../../docs/talos.md#two-disks-as-a-mirror). This system makes that
+mirror. From 6.19 on Linux writes a new field into every md array that it
+makes, and an older Linux does not open such an array. Trixie's kernel here
+is 6.12, and Talos 1.14 has 6.18. With a newer one here Talos 1.14 would not
+find its configuration on the mirror, and would wait for one from anybody.
+
+The installer looks before it erases a disk: it makes a small array in
+memory, reads the field, and refuses a rescue system that sets it. It does so
+for Talos 1.15 too, which can open such an array, since a machine may go back
+to 1.14. For the same reason this image does not open a mirror that Talos
+1.15 made itself, for data on further disks. Whether the arrays of other
+systems with an older Linux need the same, nobody has looked yet.
+
 Root has no password. It logs in over SSH with the keys from the kernel
 command line only, and on the console (serial or local) without a
 password, since the image keeps no state and no secrets.

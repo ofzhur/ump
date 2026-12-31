@@ -4,7 +4,7 @@ For a new bare-metal server, a new cloud VM or a PXE machine that holds
 nothing anyone needs: nothing on its disks to keep, nothing it serves.
 If either is not certain, use reinstall-active-server.md. For Talos read
 ump-cli.md "Talos" as well: it needs a machine configuration, takes one
-disk, and has no SSH to verify it with.
+disk, or two as a mirror, and has no SSH to verify it with.
 
 Tiers (SKILL.md section 3): steps 1 to 3 Observe; step 4 Change (the
 server goes into the rescue system); step 6 Destroy, with the human's
