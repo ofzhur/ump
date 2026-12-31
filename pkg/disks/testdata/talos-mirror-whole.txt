@@ -1,0 +1,57 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	rescue
+uid	0
+arch	x86_64
+firmware	bios
+boot	c935be92-b79d-4569-9150-99a736ce52b3
+uptime	6
+now	1798704002
+machine	vendor=QEMU	product=Standard\040PC\040(Q35\040+\040ICH9,\0402009)
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	md127	dev=9:127	size=25034752	writes=0	slaves=vda,vdb	virtual=1	md=raid1	mdmeta=1.0	mdmissing=0	rotational=1
+dev	md127p1	dev=259:0	size=4302848	writes=0	virtual=1	parent=md127	part=1	start=2048
+dev	md127p2	dev=259:1	size=2048	writes=0	virtual=1	parent=md127	part=2	start=4304896
+dev	md127p3	dev=259:2	size=4096000	writes=0	virtual=1	parent=md127	part=3	start=4306944
+dev	md127p4	dev=259:3	size=2048	writes=0	virtual=1	parent=md127	part=4	start=8402944
+dev	md127p5	dev=259:4	size=204800	writes=0	virtual=1	parent=md127	part=5	start=8404992
+dev	vda	dev=253:0	size=25165824	writes=1	rotational=1	vendor=0x1af4	serial=D1	links=by-path/pci-0000:01:00.0\040by-id/virtio-D1\040by-path/virtio-pci-0000:01:00.0
+dev	vdb	dev=253:16	size=25165824	writes=1	rotational=1	vendor=0x1af4	serial=D2	links=by-path/virtio-pci-0000:02:00.0\040by-path/pci-0000:02:00.0\040by-id/virtio-D2
+0123456789abcdef0123456789abcdef mounts
+0123456789abcdef0123456789abcdef signatures
+sig	md127	status=0	tableid=5c677364-879c-4688-a7a8-523074025c3c	table=gpt
+sig	md127p1	status=0	label=EFI	uuid=1234-ABCD	type=vfat	scheme=gpt	partname=EFI	part=374bebd2-6e0a-4298-bed4-5e4486f735ba	parttype=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+sig	md127p2	status=0	scheme=gpt	partname=BIOS	part=9bace85c-4691-43d5-8166-1dbf136469b6	parttype=21686148-6449-6e6f-744e-656564454649
+sig	md127p3	status=0	label=BOOT	uuid=24c73076-4092-85dd-9d98-686a2dbf6d81	type=xfs	scheme=gpt	partname=BOOT	part=7c3994a7-d567-4ea2-8c39-3f75f8e01ddb	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	md127p4	status=0	scheme=gpt	partname=META	part=bf7bd63a-3116-42dd-9dbf-b14096d839a6	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	md127p5	status=0	label=STATE	uuid=4d260d9b-36ca-46f4-9750-2029b33f1686	type=xfs	scheme=gpt	partname=STATE	part=62e1063c-43da-425e-a06b-6a088a627cbe	parttype=0fc63daf-8483-4772-8e79-3d69d8477de4
+sig	vda	status=0	uuid=5e239472-c33a-c7a7-a538-d01fdf3ce1b4	sub=43330169-fe67-1ded-6af5-1fa2d1a6847d	label=talos:boot	type=linux_raid_member
+sig	vdb	status=0	uuid=5e239472-c33a-c7a7-a538-d01fdf3ce1b4	sub=bc431f76-6fb4-9599-748d-e9aed242c214	label=talos:boot	type=linux_raid_member
+0123456789abcdef0123456789abcdef volumes
+ran	pvs	0
+ran	vgs	0
+ran	lvs	0
+0123456789abcdef0123456789abcdef sets
+array	md127	level=raid1	devices=2	uuid=5e239472:c33ac7a7:a538d01f:df3ce1b4	name=talos:boot
+member	vda	level=raid1	devices=2	name=talos:boot	uuid=5e239472:c33ac7a7:a538d01f:df3ce1b4
+member	vdb	level=raid1	devices=2	name=talos:boot	uuid=5e239472:c33ac7a7:a538d01f:df3ce1b4
+0123456789abcdef0123456789abcdef unmounted
+super	md127p3	blocks=512000	free=467580	block=4096	meta=67108864	log=inside
+super	md127p5	blocks=25600	free=22485	block=4096	meta=12595200	log=inside
+0123456789abcdef0123456789abcdef systems
+space	md127p3	112272
+space	md127p5	288
+0123456789abcdef0123456789abcdef samples
+sample	md127p2	1048576	1048576	162590	b164130f465babafb2cf64fa0d81ad74f2a85b31c4b1b8fa143bfab58d98bbea
+sample	md127p4	1048576	1048576	102	06e3d2ed4b42cb23159b6dd3a8ef54020b78207138a62f366fdb1465ab138438
+0123456789abcdef0123456789abcdef writes
+writes	md127	0
+writes	md127p1	0
+writes	md127p2	0
+writes	md127p3	0
+writes	md127p4	0
+writes	md127p5	0
+writes	vda	1
+writes	vdb	1
+0123456789abcdef0123456789abcdef end ok

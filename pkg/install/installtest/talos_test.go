@@ -5,6 +5,7 @@
 package installtest
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 
 	iinst "github.com/ofzhur/ump/internal/install"
 	"github.com/ofzhur/ump/internal/talos"
+	"github.com/ofzhur/ump/pkg/disks"
 )
 
 // newTalosSpec is the installer's input for a machine of the cluster, whose
@@ -196,12 +198,30 @@ func TestTalosRefused(t *testing.T) {
 		"others, checked":    {func(spec, part map[string]any) { part["erase_others"] = true }, []string{"--checked"}, "erase_others does not go with --checked"},
 		"two disks": {func(spec, part map[string]any) { spec["disks"] = []string{"/dev/sda", "/dev/sdb"} }, []string{"--checked"},
 			"Talos takes one disk, and the specification names 2"},
+		"a mirror that is no bool": {func(spec, part map[string]any) { part["mirror"] = "yes" }, nil, "a value of another type"},
+		"a mirror of every disk":   {func(spec, part map[string]any) { part["mirror"] = true }, nil, "a mirror takes two disks, and the specification names 0"},
+		"a mirror of one disk": {func(spec, part map[string]any) { part["mirror"], spec["disks"] = true, []string{"/dev/sda"} }, []string{"--checked"},
+			"a mirror takes two disks, and the specification names 1"},
+		"a mirror of three disks": {func(spec, part map[string]any) {
+			part["mirror"], spec["disks"] = true, []string{"/dev/nvme0n1", "/dev/sda", "/dev/sdb"}
+		}, nil, "a mirror takes two disks, and the specification names 3"},
+		"a mirror of two sizes": {func(spec, part map[string]any) {
+			part["mirror"], spec["disks"] = true, []string{"/dev/nvme0n1", "/dev/sda"}
+		}, nil, "/dev/nvme0n1 has 512110190592 bytes and /dev/sda has 4000787030016: a mirror takes two disks of one size (they may differ by 64 MiB)"},
+		"one GUID for two disks": {func(spec, part map[string]any) {
+			spec["disks"] = []string{"/dev/nvme0n1", "/dev/sda"}
+			spec["os"] = "debian-13"
+			delete(spec, "talos")
+			spec["expect"] = map[string]any{"boot_id": "BOOT", "disks": []any{}}
+			spec["table_guids"] = map[string]string{"/dev/nvme0n1": "0f0e0d0c-1b2a-4394-8877-665544332211", "/dev/sda": "0F0E0D0C-1B2A-4394-8877-665544332211"}
+		}, []string{"--checked"}, "table_guids gives two disks one GUID"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, key := start(t, Options{Talos: cluster}), newKey(t)
 			c := image(t, m, key)
 			before := m.Disks()
-			out, status := run(t, c, iinst.InstallerCommand("https://example.net/dl", nil, "", x.args), newTalosSpec(t, cluster, x.change))
+			spec := bytes.ReplaceAll(newTalosSpec(t, cluster, x.change), []byte("BOOT"), []byte(before.Boot))
+			out, status := run(t, c, iinst.InstallerCommand("https://example.net/dl", nil, "", x.args), spec)
 			if status != 2 || !strings.Contains(out, x.want) || strings.Contains(out, PlantedToken) {
 				t.Errorf("%d %q, want %q", status, out, x.want)
 			}
@@ -209,6 +229,75 @@ func TestTalosRefused(t *testing.T) {
 				t.Error("it wrote to a disk")
 			}
 		})
+	}
+}
+
+// TestTalosMirror: the installer leaves an array over two whole disks, which
+// have no table of their own, also where it fails; its record names both
+// disks and the array.
+func TestTalosMirror(t *testing.T) {
+	cluster, key := newCluster(t, talos.ControlPlane, TalosConfirmed), newKey(t)
+	of := func(s *disks.Survey) (uuid string) {
+		t.Helper()
+		var array *disks.Thing
+		members := 0
+		for i := range s.Things {
+			switch x := &s.Things[i]; x.Kind {
+			case disks.KindArray:
+				if x.Name == "md127" {
+					array = x
+				}
+			case disks.KindWholeDisk:
+				if x.Holds == "linux_raid_member" && x.Label == "talos:boot" {
+					members++
+				}
+			default:
+				t.Errorf("%s is left of what was there", x.Name)
+			}
+		}
+		i := slices.IndexFunc(s.Groups, func(g disks.Group) bool { return g.Name == "boot" })
+		if array == nil || members != 2 || i < 0 || s.Groups[i].Level != "raid1" || len(s.Groups[i].Disks) != 2 || s.Groups[i].Missing != 0 {
+			t.Fatalf("the disks: %+v", s)
+		}
+		// (as the installer has it: 64 MiB less than the smaller disk, in whole MiB)
+		if least := min(s.Disks[0].Size, s.Disks[1].Size); array.Size != least>>20<<20-64<<20 || s.Disks[0].Table+s.Disks[1].Table != "" {
+			t.Errorf("the array has %d bytes, and the disks have the tables %q and %q", array.Size, s.Disks[0].Table, s.Disks[1].Table)
+		}
+		return s.Groups[i].UUID
+	}
+	mirror := func(spec, part map[string]any) {
+		part["mirror"], spec["disks"] = true, []string{"/dev/nvme0n1", "/dev/sda"}
+	}
+	for _, how := range []Outcome{Succeed, Fail} {
+		m := start(t, Options{Talos: cluster, Install: how})
+		s := m.Disks()
+		s.Disks[1].Size = s.Disks[0].Size + 5<<20 // (a few sectors more)
+		if err := m.SetDisks(s); err != nil {
+			t.Fatal(err)
+		}
+		c := image(t, m, key)
+		out, status := run(t, c, iinst.InstallerCommand("https://example.net/dl", nil, "", nil), newTalosSpec(t, cluster, mirror))
+		if (status == 0) != (how == Succeed) {
+			t.Fatalf("%d %q", status, out)
+		}
+		uuid := of(m.Disks())
+		if again := m.Disks(); m.SetDisks(again) != nil || of(m.Disks()) != uuid {
+			t.Error("the disks described again are others")
+		}
+		if how != Succeed {
+			continue
+		}
+		rec, _ := run(t, c, iinst.RecordCommand, nil)
+		if _, facts := iinst.ParseRecord(rec); facts["disks"] != "/dev/nvme0n1,/dev/sda" || facts["boot_disk"] != "/dev/nvme0n1" || facts["talos_mirror"] != uuid || len(uuid) != 32 {
+			t.Errorf("the array is %s, and the record %q", uuid, rec)
+		}
+		// one of the two dies
+		if err := m.LoseDisk("sda"); err != nil {
+			t.Fatal(err)
+		}
+		if g := m.Disks().Groups; len(g) != 1 || g[0].Missing != 1 {
+			t.Errorf("with one disk: %+v", g)
+		}
 	}
 }
 

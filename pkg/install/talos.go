@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,7 +193,15 @@ func (in *Installation) checkTalos(installed bool) error {
 			return fmt.Errorf("install: %w", err)
 		}
 	}
-	if d := in.Disks; d != nil && d.Way == disks.WayDisks {
+	switch d := in.Disks; {
+	case d == nil:
+	case in.TalosMirror && d.Way != disks.WayDisks:
+		return fmt.Errorf("%w: TalosMirror with a decision of the way %q: the way %s names its two disks", ErrNotCovered, clip(d.Way, maxField), disks.WayDisks)
+	case in.TalosMirror:
+		if n := len(systemDisks(d)); n != 2 {
+			return fmt.Errorf("%w: TalosMirror takes two disks for the system, and the decision has %d", ErrNotCovered, n)
+		}
+	case d.Way == disks.WayDisks:
 		if on := systemDisks(d); len(on) > 1 {
 			what := "both"
 			if len(on) > 2 {
@@ -211,10 +220,13 @@ func (in *Installation) checkTalos(installed bool) error {
 	default:
 		return fmt.Errorf("install: %w (MachineConfig)", ErrNeedsMachineConfig)
 	}
-	if in.Disks == nil {
-		return fmt.Errorf("%w: Talos takes one disk: say which (Disks)", ErrNotCovered)
+	switch {
+	case in.Disks != nil:
+		return nil
+	case in.TalosMirror:
+		return fmt.Errorf("%w: TalosMirror takes two disks: say which (Disks)", ErrNotCovered)
 	}
-	return nil
+	return fmt.Errorf("%w: Talos takes one disk: say which (Disks)", ErrNotCovered)
 }
 
 // systemDisks are the disks that a decision has for the new system, by
@@ -236,6 +248,11 @@ func systemDisks(d *disks.Decision) []string {
 	}
 	return on
 }
+
+// mirrorArray is the name of the array that install.sh makes for Talos's
+// mirror. It adds a RAIDArrayConfig of this name, by which Talos takes a new
+// disk in later.
+const mirrorArray = "boot"
 
 // planTalos finishes the machine configuration for the server. Its errors
 // hold no value of the file.
@@ -265,6 +282,12 @@ func (in *Installation) planTalos() (*iinst.TalosPlan, error) {
 	if size > maxTalosCAs {
 		return nil, fmt.Errorf("install: the authorities of the machine configuration (machine.ca, machine.acceptedCAs) take %d bytes, more than a checkpoint keeps (%d)", size, maxTalosCAs)
 	}
+	// (whether an array "boot" is the one of these two disks, from an
+	// earlier installation, only the installer sees: it knows their names)
+	if arrays := plan.Info().Arrays; in.TalosMirror && len(arrays) > 0 && !slices.Equal(arrays, []string{mirrorArray}) {
+		return nil, errors.New("install: the machine configuration has a RAIDArrayConfig that is not the one of this mirror: take it out, and add it after the first start")
+	}
+	plan.SetMirror(in.TalosMirror)
 	return plan, nil
 }
 
@@ -345,7 +368,7 @@ func (in *Installation) checkManifest(base string, ask func(string) ([]byte, str
 			return err
 		}
 		if lacks == "" {
-			if lacks = manifestLacks(data, iinst.TalosPlatform(in.Machine.Provider)); lacks == "" {
+			if lacks = manifestLacks(data, iinst.TalosPlatform(in.Machine.Provider), in.TalosMirror); lacks == "" {
 				return nil
 			}
 		}
@@ -357,21 +380,44 @@ func (in *Installation) checkManifest(base string, ask func(string) ([]byte, str
 	return first
 }
 
+// mirrorFrom is the first Talos that starts from a mirror that has lost a
+// disk. An older one waits for that disk for ever, in its maintenance mode,
+// which is open to everybody.
+var mirrorFrom = []int{1, 14, 5}
+
+// talosVersion is the version of a manifest as install.sh takes it.
+var talosVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+-]{0,63}$`)
+
+// startsFromHalf says whether a version is mirrorFrom or newer. It compares
+// the three numbers, as install.sh does: 1.15.0-beta.0 counts as 1.15.0.
+func startsFromHalf(version string) bool {
+	numbers := make([]int, len(mirrorFrom))
+	for i, n := range strings.FieldsFunc(version, func(c rune) bool { return strings.ContainsRune(".+-", c) }) {
+		if i < len(numbers) {
+			numbers[i], _ = strconv.Atoi(n)
+		}
+	}
+	return slices.Compare(numbers, mirrorFrom) >= 0
+}
+
 // manifestLacks says what a manifest lacks for an image of Talos for the
-// platform; empty where it has everything. What it is otherwise the
-// installer checks.
-func manifestLacks(data []byte, platform string) string {
+// platform, and for a mirror where it is to be one; empty where it has
+// everything. What it is otherwise the installer checks.
+func manifestLacks(data []byte, platform string, mirror bool) string {
 	type file struct {
 		URL string `json:"url"`
 	}
 	var m struct {
 		Family      string          `json:"family"`
+		Version     any             `json:"version"` // (only a mirror asks for it)
 		Unsupported string          `json:"unsupported"`
 		Platforms   map[string]file `json:"platforms"`
 		Talosctl    file            `json:"talosctl"`
 	}
+	unread := json.Unmarshal(data, &m) != nil
+	version, _ := m.Version.(string)
 	switch {
-	case json.Unmarshal(data, &m) != nil:
+	case unread:
 		return "says nothing that can be read"
 	case m.Unsupported != "":
 		return "says: " + clip(strings.Map(shown, m.Unsupported), maxShown)
@@ -381,6 +427,10 @@ func manifestLacks(data []byte, platform string) string {
 		return "has no image for " + platform
 	case m.Talosctl.URL == "":
 		return "has no talosctl"
+	case mirror && !talosVersion.MatchString(version):
+		return "names no version"
+	case mirror && !startsFromHalf(version):
+		return "has " + version + ", which does not start from a mirror that has lost a disk: 1.14.5 is the first that does"
 	}
 	return ""
 }

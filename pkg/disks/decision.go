@@ -394,32 +394,99 @@ func (m *maker) eachDisk() {
 	}
 }
 
-// oneDisk refuses a second disk for a system that is the image of one whole
-// disk. Of the way erase the installation takes one, and erases the others.
-func (m *maker) oneDisk() {
-	var on []string
-	for i := range m.s.Disks {
-		if k := m.s.Disks[i].Key; m.use[k] == UseSystem {
-			on = append(on, k)
+// MirrorRoom is by how many bytes two disks may differ that become a
+// mirror: disks of one size have not always the same number of sectors.
+const MirrorRoom = 64 << 20
+
+// talosRoom is the smallest disk that Talos takes, in bytes.
+const talosRoom = 10_000_000_000
+
+// MirrorPairs are the disks of the server that can become a mirror for
+// Talos, two and two by their keys, in the order of Disks: of one size, with
+// room for Talos, each with a serial number or a WWID, and none that ump does
+// not write to or never chooses by itself. What they hold does not count.
+func (s *Survey) MirrorPairs() [][2]string {
+	var fit []*Disk
+	for i := range s.Disks {
+		if d := &s.Disks[i]; !d.hidden() && d.refused() == "" && d.Size >= talosRoom && known(d.IDs) {
+			fit = append(fit, d)
 		}
 	}
+	var pairs [][2]string
+	for i, a := range fit {
+		for _, b := range fit[i+1:] {
+			if oneSize(a, b) {
+				pairs = append(pairs, [2]string{a.Key, b.Key})
+			}
+		}
+	}
+	return pairs
+}
+
+func oneSize(a, b *Disk) bool { return max(a.Size, b.Size)-min(a.Size, b.Size) <= MirrorRoom }
+
+// systemDisks are the disks that are chosen for the new system.
+func (m *maker) systemDisks() []*Disk {
+	var on []*Disk
+	for i := range m.s.Disks {
+		if d := &m.s.Disks[i]; m.use[d.Key] == UseSystem {
+			on = append(on, d)
+		}
+	}
+	return on
+}
+
+// oneDisk refuses a second disk for a system that is the image of one whole
+// disk, and a third for one that may be a mirror. Of the way erase the
+// installation takes one, and erases the others.
+func (m *maker) oneDisk() {
+	on := m.systemDisks()
 	if len(on) < 2 {
 		return
 	}
-	what := "both"
-	if len(on) > 2 {
-		what = "all"
+	var keys []string
+	for _, d := range on {
+		keys = append(keys, d.Key)
 	}
-	m.problem(m.field[on[1]], on[1], "Talos takes one disk: %s are %s chosen for it", list(m.x.diskNames(on)), what)
+	switch {
+	case !m.target.Mirror:
+		what := "both"
+		if len(on) > 2 {
+			what = "all"
+		}
+		m.problem(m.field[keys[1]], keys[1], "Talos takes one disk: %s are %s chosen for it", list(m.x.diskNames(keys)), what)
+	case len(on) > 2:
+		m.problem(m.field[keys[2]], keys[2], "Talos takes one disk, or two as a mirror: %s are all chosen for it", list(m.x.diskNames(keys)))
+	default:
+		if a, b := on[0], on[1]; !oneSize(a, b) {
+			m.problem(m.field[b.Key], b.Key, "%s has %d bytes and %s has %d: a mirror takes two disks of one size (they may differ by %d MiB)", a.called(), a.Size, b.called(), b.Size, MirrorRoom>>20)
+		}
+		for _, d := range on {
+			if d.Size < talosRoom {
+				m.problem(m.field[keys[1]], keys[1], "%s has %d GB, and Talos needs %d", d.called(), d.Size/1_000_000_000, talosRoom/1_000_000_000)
+			}
+			if !known(d.IDs) {
+				m.problem(m.field[keys[1]], keys[1], "%s has no serial number, and a mirror needs one to know its disks again", d.called())
+			}
+		}
+	}
 }
 
 // sayDisks says of each disk what happens to it.
 func (m *maker) sayDisks() {
+	mirror := map[string]string{} // the other disk's name, by the key of one
+	if m.target.Mirror && m.w.Way == WayDisks && m.target.noKeep() == talos {
+		if on := m.systemDisks(); len(on) == 2 {
+			mirror[on[0].Key], mirror[on[1].Key] = bare(on[1].Name), bare(on[0].Name)
+		}
+	}
 	for i := range m.s.Disks {
 		d := &m.s.Disks[i]
 		holds := m.x.holdings(m.s, d)
 		text := ""
 		switch u := m.use[d.Key]; {
+		case mirror[d.Key] != "":
+			text = "erased for the new system, a mirror with " + mirror[d.Key] + ": " + holds
 		case u == UseSystem:
 			text = "erased for the new system: " + holds
 		case u == UseErase:

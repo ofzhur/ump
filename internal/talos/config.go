@@ -98,6 +98,10 @@ type Info struct {
 	// because of the file (VolumeConfig with provisioning: ETCD, CRI,
 	// ...), beside META, STATE and EPHEMERAL, which every Talos has.
 	VolumeLabels []string
+	// Arrays are the names of the file's software RAIDs, one of every
+	// RAIDArrayConfig, in order. A name that cannot be printed, or none, is
+	// an empty text.
+	Arrays []string
 }
 
 func (c MachineConfig) String() string {
@@ -137,6 +141,7 @@ func (c *MachineConfig) Info() Info {
 	i := c.c.info
 	i.AcceptedCAs = slices.Clone(i.AcceptedCAs)
 	i.VolumeLabels = slices.Clone(i.VolumeLabels)
+	i.Arrays = slices.Clone(i.Arrays)
 	return i
 }
 
@@ -230,6 +235,9 @@ func (d *documents) info(now time.Time) (Info, error) {
 		if provisioning != nil && len(provisioning.Content) > 0 && volumeLabel.MatchString(name) && name != "META" && name != "STATE" && name != "EPHEMERAL" {
 			i.VolumeLabels = append(i.VolumeLabels, name)
 		}
+	}
+	for _, a := range d.kind["RAIDArrayConfig"] {
+		i.Arrays = append(i.Arrays, printable(r.text(a, "name", "name")))
 	}
 	if err := d.authority(&i, machine, now); err != nil {
 		return Info{}, err
