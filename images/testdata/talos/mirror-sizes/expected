@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: /dev/nvme0n1 has 960197124096 bytes and /dev/nvme1n1 has 960130015231: a mirror takes two disks of one size (they may differ by 64 MiB)
+install.sh: nothing was written to the disks
+(exit status 2)

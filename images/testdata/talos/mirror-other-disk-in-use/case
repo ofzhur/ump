@@ -1,0 +1,5 @@
+# the same on a disk that is half of nothing: no mirror could be made of it
+disk nvme0n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0001
+disk nvme1n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0002 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0002
+spec=spec-mirror.json
+in_use=/dev/nvme0n1

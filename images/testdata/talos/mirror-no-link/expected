@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: /dev/nvme1n1 has no path of its own below /dev/disk/by-id, by which Talos could know it again: a mirror needs one
+install.sh: nothing was written to the disks
+(exit status 2)

@@ -43,7 +43,7 @@ import (
 // What a storage has for Talos: the file of the installer's features, and a
 // manifest.
 const (
-	talosCapabilities = `{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan", "talos"]}`
+	talosCapabilities = `{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan", "talos", "talos-mirror"]}`
 	talosManifest     = `{"format": 1, "os": "talos-1.15", "version": "1.15.0", "family": "talos",
 		"platforms": {"metal": {"url": "https://example.com/metal.raw.zst"}, "hcloud": {"url": "https://example.com/hcloud.raw.zst"}},
 		"talosctl": {"url": "https://example.com/talosctl"}}`

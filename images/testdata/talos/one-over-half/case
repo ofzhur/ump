@@ -1,0 +1,4 @@
+# one disk that is half of an old mirror, and whose other half is not there
+disk nvme0n1 960197124096 serial=S1 table=EFI,META,STATE,EPHEMERAL parts=4
+disk sda 4000787030016 serial=S3 parts=1
+mirror md127 nvme0n1 state=inactive metadata=0.90.00

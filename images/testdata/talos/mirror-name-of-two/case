@@ -1,0 +1,6 @@
+# two names, and the shell finds two disks under the second one. (The names
+# are of files that every /dev has: it is the shell that looks for them)
+disk null 960197124096 serial=S1 links=by-id/nvme-EXAMPLE_S1
+disk random 960197124096 serial=S2 links=by-id/nvme-EXAMPLE_S2
+disk urandom 960197124096 serial=S3 links=by-id/nvme-EXAMPLE_S3
+spec=spec-mirror.json; change='.disks = ["/dev/null", "/dev/*random"]'

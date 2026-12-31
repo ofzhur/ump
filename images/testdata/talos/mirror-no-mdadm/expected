@@ -1,0 +1,5 @@
+install.sh: warning: mdadm is missing; old md arrays cannot be stopped and md parts cannot be made
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: mdadm is missing in this rescue system; Talos needs it (images/rescue/packages.txt)
+install.sh: nothing was written to the disks
+(exit status 2)

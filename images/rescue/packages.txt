@@ -12,6 +12,8 @@ kmod
 util-linux
 procps
 bash
+# (in every Debian. install.sh asks with it whether somebody uses a disk)
+perl-base
 coreutils
 findutils
 grep

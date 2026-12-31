@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: losetup is missing in this rescue system; Talos needs it (images/rescue/packages.txt)
+install.sh: nothing was written to the disks
+(exit status 2)

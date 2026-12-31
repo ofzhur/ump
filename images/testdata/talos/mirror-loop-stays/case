@@ -1,0 +1,6 @@
+# the loop device of the EFI partition stays, and with it the array would not
+# stop
+disk nvme0n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0001
+disk nvme1n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0002 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0002
+spec=spec-mirror.json
+loop_stays=5
