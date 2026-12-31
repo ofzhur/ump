@@ -334,9 +334,11 @@ disks:
 
 No other field is taken, and no other part: `an image part is the whole
 disk: it stands alone in its layout`. A list of disks is refused, since
-the image goes on one. There is no RAID for it. The disk is erased
-whole, and the other disks stay as they are, unless `--erase-all` is
-given. `target: ["^/dev/nvme"]` takes the one disk that this expression
+the image goes on one. ump makes no RAID for Talos, although Talos can
+run from one; what further disks are good for is in [a second
+disk](talos.md#a-second-disk). The disk is erased whole, and the other
+disks stay as they are, unless `--erase-all` is given.
+`target: ["^/dev/nvme"]` takes the one disk that this expression
 finds, by its name in the rescue system. The kernel gives the numbers in
 these names anew at every start, so no expression tells two disks of a kind
 apart.

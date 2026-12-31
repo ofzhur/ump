@@ -32,10 +32,14 @@ Cloud](#what-was-tried), not yet on a dedicated server.
   the version and the disk, and [refuses the rest](profiles.md#talos).
 - **One whole disk.** Talos's disk image goes on one disk, which is
   erased. Talos makes its own partitions there.
-- **No RAID for the system disk.** When that disk fails, the machine is
-  gone, with its part of the cluster's database. A cluster of several
-  machines replaces a machine, not a disk. With one machine, keep
-  backups of the database (`talosctl etcd snapshot FILE`).
+- **ump makes no RAID for the system disk.** Talos itself can run from a
+  mirror of two disks ([its page on
+  RAID](https://docs.siderolabs.com/talos/v1.15/configure-your-talos-cluster/storage-and-disk-management/raid.md)),
+  but ump puts it on one disk. When that disk fails, the machine is gone,
+  with its part of the cluster's database. A cluster of several machines
+  replaces a machine, not a disk. With one machine, keep backups of the
+  database (`talosctl etcd snapshot FILE`). For your own data there is [a
+  mirror over further disks](#a-mirror-for-your-data).
 - **The clock is UTC.** There is no time zone to set.
 - **It registers nowhere by itself**, but for the discovery service that
   a generated configuration names: [see
@@ -149,11 +153,12 @@ like a power cut.
 
 ### What else can touch a disk
 
-- **The machine configuration itself.** A `UserVolumeConfig` or a
-  `VolumeConfig` in it can name any disk. Talos then takes the free space
-  there, or a whole empty disk, when it starts. The rows above are about
-  the installation, and say nothing of that. Read [a second
-  disk](#a-second-disk) before you name one.
+- **The machine configuration itself.** A `UserVolumeConfig`, a
+  `VolumeConfig`, a `RAIDArrayConfig` or an `LVMVolumeGroupConfig` in it
+  can name any disk. Talos then takes the free space there, or the whole
+  disk, when it starts. The rows above are about the installation, and say
+  nothing of that. Read [a second disk](#a-second-disk) before you name
+  one.
 - **The provider's own installation.** A VPS at OVHcloud and a server at
   Vultr have no rescue system that lets ump in. When the running system
   does not let ump in either, the only way is that the provider installs
@@ -180,7 +185,8 @@ with `wipe: true`.
 - **A volume or an array that cannot be looked into** without a write to
   its disk, such as a volume with snapshots, RAID made by LVM, or an array
   with a journal. The installer refuses, since nobody can say whether a
-  Talos is in it.
+  Talos is in it. It refuses [a mirror that Talos 1.15
+  made](#a-mirror-for-your-data) too.
 
 Another system that can start may stay. The plan says so with `it has a
 boot partition, and the firmware may start that system first`. Choose
@@ -742,18 +748,161 @@ kind: UserVolumeConfig
 name: data
 provisioning:
   diskSelector:
-    match: '!system_disk && disk.serial == "EXAMPLE-1234"'
+    match: "!system_disk && '/dev/disk/by-id/ata-EXAMPLE_HDD_EXAMPLE-0001' in disk.symlinks"
   minSize: 100GiB
 ```
 
-**Name the disk exactly.** Talos takes a disk that the expression fits.
-One that fits too much, such as `!system_disk` alone, takes a disk with
-data on it. `talosctl get disks` shows the disks with their serial
-numbers.
+It stands in the file that you install with, or a running machine gets it
+with `talosctl patch machineconfig --patch @FILE`.
+
+**Name the disk exactly, by its link under `/dev/disk/by-id`.** Talos takes
+a disk that the expression fits. One that fits too much, such as
+`!system_disk` alone, takes a disk with data on it. `talosctl get disks -o
+yaml` shows the links of each disk, under `symlinks`. Where no disk has the
+link, nothing is written, and `talosctl get volumestatus` says `failed`.
+
+**Do not name it by `disk.serial`.** Talos 1.14.9 has no serial number for a
+SATA disk, so the expression finds none. Talos 1.15.0 has it.
 
 When you install Talos again on the system disk, such a disk stays as it
 is, and the plan names its volume. With the same `UserVolumeConfig` in the
 new file the new system has the volume and its files again.
+
+**This is one copy.** When the disk fails, the data on it is gone. The next
+sections say what helps against that, and what does not. ump makes none of
+it. Mirrors and logical volumes are Talos's work, by its machine
+configuration, and [were tried in virtual machines only](#what-was-tried).
+
+### A mirror for your data
+
+Talos makes a mirror of two whole disks with Linux's software RAID ([its
+page on
+RAID](https://docs.siderolabs.com/talos/v1.15/configure-your-talos-cluster/storage-and-disk-management/raid.md)).
+Two documents, the mirror and the volume on it:
+
+```yaml
+apiVersion: v1alpha1
+kind: RAIDArrayConfig
+name: data
+level: raid1
+metadata: "1.2"
+provisioning:
+  volumeSelector:
+    match: >-
+      '/dev/disk/by-id/ata-EXAMPLE_HDD_EXAMPLE-0001' in disk.symlinks ||
+      '/dev/disk/by-id/ata-EXAMPLE_HDD_EXAMPLE-0002' in disk.symlinks
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: data
+provisioning:
+  diskSelector:
+    match: "'/dev/disk/by-id/md-name-talos:data' in disk.symlinks"
+  minSize: 100GiB
+```
+
+- **It takes two disks beside Talos's own**, three in all. Talos never takes
+  its system disk into such a mirror, nor a partition of it. On a server
+  with two disks there is no mirror this way.
+- **Name these two disks and no other.** Talos takes each disk that the
+  expression fits and that has no partitions, data on it or not.
+- **It holds your data**, not the cluster's database, which is on Talos's
+  disk. Keep backups of that, and of your data too: a file that is deleted
+  is gone from both disks.
+- **When the machine starts without one of the disks**, the volume is there
+  and can be written. The node is Ready as before, so look yourself:
+  `talosctl read /proc/mdstat` has `[2/2]` for a whole mirror and `[2/1]`
+  for one that lost a disk.
+- **A new disk:** switch the machine off, take the dead disk out, and put
+  one in that has no partitions and is not smaller. Start the machine, and
+  put the new disk's link in the place of the dead one's with `talosctl
+  patch machineconfig`. Talos copies the data to it while the machine runs.
+  The mirror is whole when `/proc/mdstat` has `[2/2]` again. This worked
+  with 1.14.9 and 1.15.0, but Talos's page does not promise it: there you
+  wipe the mirror and make it again. So have a backup first.
+- **Erase a disk that was out before it comes back.** And never start the
+  machine with one of the two disks and then with the other, not even to
+  test the mirror. When both have run alone, Linux may take them for one
+  mirror again and say `[2/2]`, and they are not the same: a file can read
+  differently each time.
+- **ump cannot install Talos again beside a mirror that Talos 1.15 made.**
+  The Linux of UMP's rescue system is older and cannot open it. The
+  installer says `the RAID array on ... cannot be looked into without a
+  write to its disk`, and nothing is written. What is left is to take the
+  two disks out for the installation, or `--erase-all`, which erases them
+  and **every** other disk of the server. Neither has been tried with such a
+  mirror. One that Talos 1.14 made stays, and the plan names its volume.
+
+### Logical volumes
+
+LVM divides a disk into volumes ([Talos's page on
+LVM](https://docs.siderolabs.com/talos/v1.15/configure-your-talos-cluster/storage-and-disk-management/lvm.md)).
+A group, a volume in it, and where it is mounted:
+
+```yaml
+apiVersion: v1alpha1
+kind: LVMVolumeGroupConfig
+name: vg0
+provisioning:
+  volumeSelector:
+    match: "'/dev/disk/by-id/ata-EXAMPLE_HDD_EXAMPLE-0001' in disk.symlinks"
+---
+apiVersion: v1alpha1
+kind: LVMLogicalVolumeConfig
+name: data
+type: linear
+provisioning:
+  volumeGroup: vg0
+  maxSize: 100GiB
+---
+apiVersion: v1alpha1
+kind: UserVolumeConfig
+name: data
+volumeType: disk
+provisioning:
+  diskSelector:
+    match: "'/dev/disk/by-id/dm-name-vg0-data' in disk.symlinks"
+```
+
+The last link is `dm-name-GROUP-VOLUME`. Choose names without a hyphen: the
+link has each one twice.
+
+- **This is one copy as well**, also when the group has several disks.
+- **On the mirror above there are two copies.** Leave the mirror's
+  `UserVolumeConfig` out, and take `/dev/disk/by-id/md-name-talos:data` as
+  the disk of the group.
+- When you install Talos again, a group on a disk without a mirror stays,
+  and with the same documents the new system has the volume and its files
+  again. The plan does not name the volume. Beside a group on a mirror that
+  Talos 1.15 made ump refuses, as above.
+
+### Not with LVM's own mirror
+
+LVM can mirror too (`type: raid1` in the `LVMLogicalVolumeConfig`). Talos
+makes such a volume, and while the machine runs it outlives a disk. **After
+the next start with a disk missing it does not:**
+
+- **The volume stays off, and the node says Ready.** So it was with 1.14.9
+  and 1.15.0. At Talos both are open: [the start with a disk
+  missing](https://github.com/siderolabs/talos/issues/14318) and [the
+  repair](https://github.com/siderolabs/talos/issues/14317).
+- **Only work by hand brought it back:** a `KernelModuleConfig` with the
+  name `dm_raid`, and then `chroot /host /sbin/lvm vgchange -ay
+  --activationmode degraded GROUP` in a container of `talosctl debug`.
+- **Never put `EPHEMERAL` on one**, with a `VolumeConfig` of that name. The
+  cluster's database and all containers are there. With one of the two disks
+  missing at the start there was no Kubernetes at all, for the 17 minutes
+  that it was watched (1.15.0). One disk without a mirror is better.
+- ump refuses to install Talos beside such a volume.
+
+### Copies on other servers
+
+In a cluster of several servers the storage can keep a copy of each volume
+on another server: Longhorn, LINSTOR, Mayastor or Ceph ([Talos's page on
+storage](https://docs.siderolabs.com/kubernetes-guides/csi/storage.md)).
+That helps when a whole server fails, and two disks in each server are
+enough: Talos on the first, the second for the storage. It is not tried yet
+on servers that ump installed.
 
 ## What ump does with a Talos server
 
@@ -927,7 +1076,8 @@ answer](#talos-does-not-answer).
 
 ## What is not possible
 
-- RAID for the system disk.
+- RAID for the system disk: ump installs Talos on one disk and makes no
+  array for it, although Talos can run from one.
 - An encrypted STATE partition.
 - `--keep-data`: Talos keeps data by leaving the other disks alone.
 - `--unattended`: the PXE server would have to keep the machine
@@ -953,6 +1103,17 @@ In virtual machines, with Talos 1.14.9 and 1.15.0:
 - the upgrade from 1.14.9 to 1.15.0 on amd64, with `metal-installer`, and
   with `hcloud-installer` beside the stand-in;
 - a user volume that is kept over a new installation;
+- further disks, small SATA ones, on 1.14.9 with BIOS and 1.15.0 with UEFI:
+  a user volume by a link, and by `disk.serial`, which only 1.15.0 found; a
+  volume group on one disk; a mirror of two disks, a start without the
+  second, an empty disk in its place, and a start with that one alone. The
+  files were there every time. After a new installation they were there too,
+  but beside the mirror that 1.15.0 had made ump refused to install;
+- a volume group on a mirror, with 1.15.0, and a start without one of the
+  two disks;
+- two disks of a mirror that had both run alone, put together again. That
+  mirror had Talos itself on it, and was not made by ump;
+- LVM's own mirror with both versions, and `EPHEMERAL` on one with 1.15.0;
 - the refusals above, with the disks compared afterwards.
 
 On a real server, a small one at Hetzner Cloud (amd64 with BIOS, one
@@ -973,6 +1134,8 @@ disk, 4 GB of memory):
   reset or out of UMP's rescue system. All but one took about 20 seconds.
   In that one the kernel stood still after 1.4 seconds; a reset helped.
 
-Not tried yet: a dedicated server, a real server with several disks,
-three control planes and an address in front of them, an upgrade on arm64,
-a server with IPv6 only.
+Not tried yet: a dedicated server, a real server with several disks, a disk
+of a mirror for data that fails while the machine runs, how long the copy to
+a new one takes at a real size, copies of volumes on other servers, three
+control planes and an address in front of them, an upgrade on arm64, a
+server with IPv6 only.
