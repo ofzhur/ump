@@ -42,7 +42,7 @@ $ ump server reinstall web-01 --os ubuntu-24.04                      # another U
 | `cachyos` | CachyOS, experimental: Arch Linux with packages built for x86-64-v3 and CachyOS's server kernel, rolling, amd64 only | `cachyos` | the same as Arch Linux, with CachyOS's repositories in front |
 | `freebsd-15.1` | FreeBSD 15.1-RELEASE, with its root on ZFS | `freebsd-15.1` | the release's distribution sets and a pinned set of packages from the storage, by FreeBSD's own tools in a second rescue system, [the UMP FreeBSD rescue system](#two-rescue-systems-on-the-way) |
 | `freebsd-14.5` | FreeBSD 14.5-RELEASE, the same | `freebsd-14.5` | the same |
-| `talos-1.15` | Talos 1.15, the system for Kubernetes: no SSH, no users, on one disk | `talos-1.15` | Talos's own disk image, fetched from its makers and checked against the storage's manifest, with your [machine configuration](talos.md) |
+| `talos-1.15` | Talos 1.15, the system for Kubernetes: no SSH, no users, on one disk or on two as a mirror | `talos-1.15` | Talos's own disk image, fetched from its makers and checked against the storage's manifest, with your [machine configuration](talos.md) |
 | `talos-1.14` | Talos 1.14, the same | `talos-1.14` | the same |
 
 `ump config os create` lists what the storage offers (its
@@ -687,8 +687,9 @@ without ump, `make freebsd-install-test` the installer for FreeBSD.
 `talos-1.15` and `talos-1.14` install [Talos](talos.md), the Linux
 system that runs Kubernetes and nothing else. It is unlike the others:
 
-- **It takes one disk**, erased whole, and leaves the others as they
-  are. With several disks you name the one.
+- **It takes one disk**, erased whole, or [two as a
+  mirror](talos.md#two-disks-as-a-mirror), and leaves the others as they
+  are. With several disks you name the one, or the two.
 - **It has no SSH, no users, no shell.** A certificate and the program
   `talosctl` are the way in.
 - **A file of yours, the machine configuration, says everything else**

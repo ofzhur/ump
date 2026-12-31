@@ -3,7 +3,7 @@
 A disk layout says how the disks of a server are partitioned and what
 goes on them: partitions, md RAID arrays, LVM volume groups and volumes,
 file systems and mount points, for FreeBSD a ZFS pool, or for Talos its
-own disk image on one whole disk. It is written once, independent of a
+own disk image on a whole disk. It is written once, independent of a
 particular machine, and applied to whatever disks a server has: `first`
 and regular expressions on the device path pick the disks, `rest` takes
 whatever space there is.
@@ -59,8 +59,8 @@ alone: nothing on them is unmounted, stopped or written to. The plan says which 
 uses and that is erased all the same is `erased, not used`, one that is
 not named `left alone`. Some disks the installer
 [refuses](#disks-the-installer-refuses). (The layout of Talos is the
-exception: it is for [one disk](#image-taloss-layout), and the others
-stay as they are.) `first` is the first disk in
+exception: it is for [one disk](#image-taloss-layout), or for two as a
+mirror, and the others stay as they are.) `first` is the first disk in
 that order of at least 4 GiB, so an NVMe disk when there is one, and
 never a small helper disk such as a Linode's 512 MB swap disk, whatever
 name the kernel gave it on this boot (the first disk when none is that
@@ -333,11 +333,12 @@ disks:
 | `size` | `all`: the whole disk |
 
 No other field is taken, and no other part: `an image part is the whole
-disk: it stands alone in its layout`. A list of disks is refused, since
-the image goes on one. ump makes no RAID for Talos, although Talos can
-run from one; what further disks are good for is in [a second
-disk](talos.md#a-second-disk). The disk is erased whole, and the other
-disks stay as they are, unless `--erase-all` is given.
+disk: it stands alone in its layout`. A list of disks is refused, also
+for [a mirror of two](talos.md#two-disks-as-a-mirror). The layout stays the
+same for it: you name the two disks when you install, with `--disks` or in
+the answer to ump's question. What further disks are good for is in [a
+second disk](talos.md#a-second-disk). What Talos goes on is erased whole, and
+the other disks stay as they are, unless `--erase-all` is given.
 `target: ["^/dev/nvme"]` takes the one disk that this expression
 finds, by its name in the rescue system. The kernel gives the numbers in
 these names anew at every start, so no expression tells two disks of a kind

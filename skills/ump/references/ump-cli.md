@@ -53,7 +53,7 @@ profiles, the listing cache), local or in the shared backend.
 | `server unrescue REF [--reboot] [--wait] [--yes]` | API; running system (`--reboot` resets) | disarms the provider's rescue system so the next boot is from disk; the way back after a rescue or a dry-run |
 | `server reinstall REF --dry-run [--no-provision]` | running system (stops); rescue boot | checks, prints the installer's plan and the playbooks, leaves the server in the UMP rescue system (`Dry run done; NAME stays in the UMP rescue system`); nothing erased or recorded |
 | `server reinstall REF [--yes]` | rescue boot; **disks** (all erased); state; repository (host file); Ansible on the fleet or `--hosts` | at OVHcloud VPS and Vultr the provider may first rebuild the server with its stock image; `--no-provision` installs only; `--no-reboot` leaves it in the rescue system; `--disks` leaves the other disks alone: give paths under `/dev/disk/by-id`, since `/dev/sda` can be another disk in the rescue system (ump compares them from v0.14.0 on, and stops with exit code 1) |
-| `server reinstall REF --profile talos-... --machine-config FILE [--disks DISK\|--erase-all]` | rescue boot; **disks** (one, erased whole; all with `--erase-all`); state | Talos, below; no host file and no Ansible |
+| `server reinstall REF --profile talos-... --machine-config FILE [--disks DISK[,DISK]\|--erase-all]` | rescue boot; **disks** (one, or two as a mirror, erased whole; all with `--erase-all`); state | Talos, below; no host file and no Ansible |
 | `server reinstall REF --unattended` | **disks** at the next network boot (PXE machines only) | arms the installation; `--no-wait` returns once armed |
 | `server multiinstall REF... \| --plan FILE [--parallel N]` | as `reinstall`, for every server named, then one provisioning run | every check comes before any server is touched; `--dry-run` brings every server into the rescue system |
 | `provision [--hosts PATTERN] [--playbook NAME] [-- ansible-args]` | repository (host files); Ansible on the hosts; state (records ended unattended installations) | without `--hosts` the whole fleet and a question; `-- --check --diff` still contacts every host; arguments after `--` may not be `--limit` or `--inventory` |
@@ -123,6 +123,12 @@ way.
   for each. A volume of the provider counts as a disk. A disk that the
   rescue system does not show is not counted: compare the plan with `ump
   server disks NAME`.
+- **Two disks as a mirror** (from ump 0.15 on): `--disks A,B`, both by such
+  paths and of one size. Both are erased, each gets all of Talos, and one
+  may die. Without a terminal ump never chooses a mirror by itself: propose
+  it to the human where the server has two equal disks, and do what they
+  say. Afterwards nothing tells them that a disk died: hand them the
+  command that ump prints at the end.
 - **After a dry-run** the installation goes through the provider's rescue
   system: ump does not send the file to a rescue system that an earlier
   run loaded. Where the provider has none, reboot the server into its own

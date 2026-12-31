@@ -17,7 +17,8 @@ Cloud](#what-was-tried), not yet on a dedicated server.
 - [What the last line means](#what-the-last-line-means)
 - [A second control plane, and workers](#a-second-control-plane-and-workers)
 - [The machine configuration](#the-machine-configuration): what ump checks and changes
-- [The network](#the-network), [the open ports](#the-open-ports), [a second disk](#a-second-disk)
+- [The network](#the-network), [the open ports](#the-open-ports)
+- [Two disks as a mirror](#two-disks-as-a-mirror), [a second disk](#a-second-disk) for your data
 - [Changing the configuration later](#changing-the-configuration-later), [versions and upgrades](#versions-and-upgrades), [leaving Talos](#leaving-talos)
 - [When it goes wrong](#when-it-goes-wrong)
 
@@ -30,16 +31,12 @@ Cloud](#what-was-tried), not yet on a dedicated server.
 - **The machine configuration says everything else**: the role in the
   cluster, the network, the firewall, the volumes. The profile holds
   the version and the disk, and [refuses the rest](profiles.md#talos).
-- **One whole disk.** Talos's disk image goes on one disk, which is
-  erased. Talos makes its own partitions there.
-- **ump makes no RAID for the system disk.** Talos itself can run from a
-  mirror of two disks ([its page on
-  RAID](https://docs.siderolabs.com/talos/v1.15/configure-your-talos-cluster/storage-and-disk-management/raid.md)),
-  but ump puts it on one disk. When that disk fails, the machine is gone,
-  with its part of the cluster's database. A cluster of several machines
-  replaces a machine, not a disk. With one machine, keep backups of the
-  database (`talosctl etcd snapshot FILE`). For your own data there is [a
-  mirror over further disks](#a-mirror-for-your-data).
+- **One whole disk, or two as a mirror.** Talos's disk image goes on one
+  disk, which is erased. Talos makes its own partitions there. When that
+  disk fails, the machine is gone, with its part of the cluster's database.
+  On [two disks as a mirror](#two-disks-as-a-mirror) it outlives one of them.
+- **With one control plane, keep backups of the database**, on one disk and
+  on two: `talosctl etcd snapshot FILE`, and the file on another machine.
 - **The clock is UTC.** There is no time zone to set.
 - **It registers nowhere by itself**, but for the discovery service that
   a generated configuration names: [see
@@ -63,7 +60,7 @@ releases](https://github.com/siderolabs/talos/releases)), and `kubectl`.
 |---|---|
 | Processor | amd64 with x86-64-v2, or arm64 with UEFI. Servers of the last ten years have it; a virtual machine may hide it |
 | Memory | 2 GB for a control plane, 1 GB for a worker, says Talos. The installation needs about 730 MB of it free in the rescue system |
-| Disk | one of 10 GB or more, with sectors of 512 bytes |
+| Disk | one of 10 GB or more, with sectors of 512 bytes. For [a mirror](#two-disks-as-a-mirror) two such disks of one size |
 | Firmware | BIOS or UEFI, with Secure Boot off |
 | Network | IPv4: the disk image comes from github.com, which has no IPv6 address. A [storage of your own](#versions-and-upgrades) does without |
 
@@ -89,16 +86,19 @@ is given to an installer that comes from there. The default one is.
 
 ## Which disk
 
-**One disk is erased, whole, and Talos goes on it. The other disks stay
-as they are.** ump never picks one of several by itself:
+**One disk is erased, whole, and Talos goes on it. Or two are, and become
+[a mirror](#two-disks-as-a-mirror). The other disks stay as they are.** ump
+never picks one of several by itself:
 
 | The server has | You give | What happens |
 |---|---|---|
 | one disk | nothing | that disk is erased. ump says which one it is before the installer starts |
-| several disks | nothing, on a terminal | ump shows the disks once the rescue system runs and asks which one. There is no default |
+| several disks | nothing, on a terminal | ump shows the disks once the rescue system runs and asks which one. Two of one size it offers as a mirror too. There is no default |
 | several disks | nothing, with `--yes` or `multiinstall` | the installation stops, nothing is written, and the server stays in the rescue system. The refusal has a path for each disk, for `--disks` |
 | several disks | `--disks /dev/disk/by-id/NAME` | that disk is erased, the others stay |
-| several disks | `--erase-all` | **every** disk is erased, and Talos goes on the first (NVMe before others) |
+| several disks | `--disks` with two such paths, a comma between them | **both** are erased and become a mirror, the others stay |
+| several disks | `--erase-all` | **every** disk is erased, and Talos goes on the first (NVMe before others), also where two could be a mirror |
+| several disks | `--erase-all` and `--disks` | **every** disk is erased, and Talos goes on the one or the two that you name |
 
 **A volume of the provider counts as a disk**, at Hetzner Cloud for
 example. So name the system disk there: `--erase-all` erases the volume
@@ -111,7 +111,7 @@ $ ump server disks web-01
 $ ump server disks web-01 --rescue   # where ump cannot log in: restarts the server into the rescue system
 ```
 
-**`--disks` takes one disk for Talos, by a path that does not change:**
+**`--disks` takes one disk for Talos, or two, by paths that do not change:**
 
 ```console
 $ ump ssh web-01 -- ls -l /dev/disk/by-id
@@ -126,9 +126,9 @@ root -- ...`.
 `/dev/sda` or `/dev/nvme0n1` is refused. The kernel gives such a name anew
 at every start, and the installation begins with one: in the rescue system
 the same name may be the other disk, with your data on it. A disk without a
-serial number has no path there. Take the one under `/dev/disk/by-path`, or
-leave `--disks` out and answer ump's question: the names in it are those of
-the rescue system that is about to install.
+serial number has no path there. Take the one under `/dev/disk/by-path` (not
+for a mirror), or leave `--disks` out and answer ump's question: the names in
+it are those of the rescue system that is about to install.
 
 **A disk that the rescue system does not show is not counted**, for
 example one on a controller that it has no driver for. Then a server with
@@ -246,7 +246,7 @@ This is its way:
 | The file on your computer | you, and who may read the file. ump warns when others may |
 | On the way to the server | nobody: it goes over SSH |
 | The memory of the UMP rescue system | root there. ump removes it when the installer is done, also after a failure, after Ctrl-C and when your terminal is closed. When ump could not, it says so: restart the server then. An ump that is killed (`kill -9`), or whose computer goes down, may leave the file there |
-| The partition STATE of Talos's disk | root, and whoever has the disk later: Talos does not encrypt it. Wipe the disk before you give the server back |
+| The partition STATE of Talos's disk | root, and whoever has the disk later: Talos does not encrypt it. Wipe the disk before you give the server back. Of a mirror each disk has it, also the dead one that you send away |
 | A `talosctl` with the certificate of an administrator | everything, as `talosctl get machineconfig` shows it |
 
 Two others are trusted with it:
@@ -322,7 +322,8 @@ Then have Talos check the file:
 $ talosctl validate --mode cloud --config controlplane.yaml
 ```
 
-**4. Look at the disks**, and decide [which one](#which-disk) is erased.
+**4. Look at the disks**, and decide [which one](#which-disk) is erased, or
+whether two of one size become [a mirror](#two-disks-as-a-mirror).
 
 ```console
 $ ump server disks web-01
@@ -359,16 +360,18 @@ no rescue system that an earlier run loaded.
 
 **6. Install.** A server with one disk loses that disk with the first
 answer. When it has several, the second question asks which one. What is on
-the disk is gone then.
+the disk is gone then. Below the answer is `1`, and the second disk stays as
+it is. `1+2` erases both and makes [a mirror](#two-disks-as-a-mirror) of them.
 
 ```console
 $ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml
 machine configuration: control plane of the cluster "example", https://192.0.2.10:6443, CA 2884e4c04ba73eb7, 21 KB
 host name: web-01, added
 way in: the rescue system of Hetzner Robot
-Install talos-1.15 (profile talos-1.15 from ~/.config/ump/profiles/talos-1.15.yaml, layout inline) on hetzner-robot/2345 (web-01, 192.0.2.10) as web-01? One disk is erased: the only one, or the one you name once the rescue system runs; the others stay as they are. Control plane of the cluster "example", https://192.0.2.10:6443. [y/N]: y
+Install talos-1.15 (profile talos-1.15 from ~/.config/ump/profiles/talos-1.15.yaml, layout inline) on hetzner-robot/2345 (web-01, 192.0.2.10) as web-01? One disk is erased, the only one or the one you name once the rescue system runs, or two that you choose there for a mirror; the others stay as they are. Control plane of the cluster "example", https://192.0.2.10:6443. [y/N]: y
 ...
-Which disk is Talos installed on? It is erased, and the others stay as they are.
+Which disk is Talos installed on? What you choose is erased, and the others stay as they are.
+  1+2) a mirror of 1 and 2: both are erased with all that is on them, each gets all of Talos, and one may die
   1) /dev/nvme0n1  512.11 GB NVMe   EXAMPLE SSD 512, serial number EXAMPLE-0001: holds Debian 13, 1.4 GB used
   2) /dev/nvme1n1  512.11 GB NVMe   EXAMPLE SSD 512, serial number EXAMPLE-0002: looks empty
   q) quit
@@ -526,7 +529,9 @@ Before anything is touched, ump reads the file. It wants:
   `--with-pqc`;
 - STATE is not encrypted. Talos takes such a file and leaves STATE plain
   without a word. EPHEMERAL may be encrypted;
-- no `persist: false`, which Talos does not take.
+- no `persist: false`, which Talos does not take;
+- for [a mirror](#two-disks-as-a-mirror): no `RAIDArrayConfig` but the one
+  of the name `boot`, which ump writes itself.
 
 What is wrong is said with the name of the key and the line. The value
 is never shown, as it may be a secret.
@@ -540,8 +545,8 @@ know, so mind who sees its output.
 
 ### What ump changes
 
-The host name and the network, and nothing else. Comments and spacing
-may change, every other value stays.
+The host name and the network, for a mirror its document, and nothing else.
+Comments and spacing may change, every other value stays.
 A program that uses ump's library can add the provider ID of the node as
 well ([library](library.md#talos)).
 
@@ -559,6 +564,10 @@ So one `worker.yaml` serves many servers. Only a name you give yourself
 (`--hostname`) that differs from the one in the file is refused.
 
 **The network**, where it is needed, as the next section says.
+
+**The mirror**, where Talos goes on two disks: a `RAIDArrayConfig` with the
+name `boot` and the links of both. By it Talos [takes a new disk
+in](#replace-a-disk).
 
 ## The network
 
@@ -738,6 +747,350 @@ rule as well. **A mistake here locks you out**, and there is no SSH to
 repair it with. On a running machine try the change first: `talosctl edit
 machineconfig --mode=try` takes it back by itself after a minute.
 
+## Two disks as a mirror
+
+Two disks of one size can hold Talos together, as a mirror (Linux's software
+RAID 1). Each disk has all of it, also what starts the server. When one
+dies, the server runs on, and it starts from the other one alone.
+
+**No real server was tried yet**, only [virtual machines](#what-was-tried).
+Nobody has seen whether a server's firmware goes on to the second disk by
+itself when the first one is dead.
+
+Know this before you choose it:
+
+- **It is no backup.** What is deleted is gone from both disks. The [copies
+  of the database](#what-talos-is-and-what-it-is-not) stay necessary.
+- **Nobody tells you when a disk dies.** [Look
+  regularly](#see-a-lost-disk): when the second one dies too, all is gone.
+- **Never start the server from one disk and then from the other**, not even
+  as a test. That [costs files](#never-start-both-halves-alone). When ump says
+  that the disks are `not in step`, read [this](#when-the-disks-are-not-in-step)
+  before you start or erase anything.
+- **It is made when Talos is installed**, and both disks are erased then. A
+  Talos that runs on one disk does not become a mirror later.
+- **Its makers support the mirror while it runs**: Talos repairs and upgrades
+  it by itself. They do not support this way of making it, by another program
+  before Talos starts.
+
+### Install on two disks
+
+Look at the disks first, and at their links. Then name both, with a comma
+and no space between them:
+
+```console
+$ ump server disks web-01
+$ ump ssh web-01 -- ls -l /dev/disk/by-id
+$ ump server reinstall web-01 --profile talos-1.15 --machine-config controlplane.yaml --disks /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001,/dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0002
+```
+
+**Everything on both disks is gone then.** The other disks stay as they are.
+With `--erase-all` they are erased as well, and not used.
+
+Without `--disks` ump asks once the rescue system runs, and offers two disks
+of one size as a mirror. The answer `1+2` takes both, a number alone takes
+one disk. Where more than three pairs fit, ump offers none and points to
+`--disks`.
+
+The plan names both disks, and the links by which Talos will know them. A
+`--dry-run` shows it and erases nothing:
+
+```
+==> system disks: /dev/nvme0n1 (476.9G SSD nvme EXAMPLE SSD 512, serial number EXAMPLE-0001) and /dev/nvme1n1 (476.9G SSD nvme EXAMPLE SSD 512, serial number EXAMPLE-0002), both erased whole, as a mirror of 512 GB
+==> repair: Talos knows the two by /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0001 and /dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0002
+```
+
+ump refuses the rest before it writes anything. It wants:
+
+- **Two disks of one size.** They may differ by 64 MiB. The mirror leaves as
+  much free at the end, so a new disk may be a little smaller later.
+- **A path of its own under `/dev/disk/by-id` for each disk.** Talos knows
+  the disk again by it. A disk without a serial number has none, and a path
+  under `/dev/disk/by-path` is not enough here.
+- **Talos 1.14.5 or newer**, as both published profiles have it. When a disk is
+  missing, an older one [starts without its
+  configuration](https://github.com/siderolabs/talos/issues/14644), and whoever
+  reaches port 50000 takes the server over.
+- **No `RAIDArrayConfig` in the file.** ump writes the one of this mirror.
+  One for [your data](#a-mirror-for-your-data) goes in after the first start.
+- **No array with the name `boot` on a disk that stays**, such as half of an
+  old mirror of Talos.
+
+A `VolumeConfig` for `EPHEMERAL` may choose its disk by `system_disk`: that
+is the mirror. By `disk.model`, `disk.serial` or `disk.transport` it should
+find no disk, since a mirror has none of these. Nobody has tried that.
+
+### See a lost disk
+
+Without one of its disks the node stays Ready, and no message comes. So look
+yourself, best every day:
+
+```console
+$ talosctl read /proc/mdstat
+md127 : active raid1 nvme1n1[1] nvme0n1[0]
+      500041728 blocks super 1.0 [2/2] [UU]
+```
+
+- **`[2/2] [UU]`**: both disks are there.
+- **`[2/1]` with `[U_]` or `[_U]`: one disk is lost.** Its name is missing in
+  the line above, or has `(F)` behind it.
+
+With further arrays, for your data, there are more such lines, one pair for
+each.
+
+Do not rely on `talosctl get mdarraystatuses`. With Talos 1.15.0 it went on
+saying `ready` for up to a minute after a disk had died, and with 1.14.9 as
+long as the dead disk was in the server. Once the disk is out, or after a
+restart, it says `waiting`, with `matched 1, required 2`. That means that one
+disk is lost.
+
+**Do not leave a lost disk in the server.** When the other one dies too, the
+server may start from the lost one. It runs with the state of the day it was
+lost, and does not say so.
+
+A start with one disk takes about 30 seconds longer, since Talos waits for
+the other one. When the server does not start at all, its firmware may be
+trying the dead disk only: choose the other one in its boot menu.
+
+### Replace a disk
+
+Talos can run on meanwhile, where the server lets you change disks while it
+runs. Else switch it off for step 2.
+
+**1. Find out which disk is dead.** The other one is your only good copy, so
+take your time here:
+
+```console
+$ talosctl read /proc/mdstat
+$ talosctl get disks -o yaml
+$ talosctl get machineconfig v1alpha1 -o jsonpath='{.spec}' | grep disk.symlinks
+```
+
+- The first command has the name of the disk that runs, for example
+  `nvme1n1`. One with `(F)` behind it is dead.
+- The second has the serial number and the links (`symlinks`) of each disk
+  that Talos sees. Look up the one that runs. With Talos 1.14.9 a SATA disk
+  has no serial number there, but its links have it.
+- The third has the two links of the mirror. **The one that is not a link of
+  the disk that runs belongs to the dead disk**, and the serial number is in
+  it.
+
+Compare that number with the label before a disk is pulled, or give it to
+the provider.
+
+**2. Take the dead disk out first, then put the new one in.** Beside the dead
+one the new one becomes a third place in the mirror, and only work by hand
+gets it out again. The new disk has to be:
+
+- of the same size, or smaller by 60 MiB at most;
+- with sectors of 512 bytes;
+- **empty, without a partition table.** Talos does not take one that has
+  partitions. Empty a used one in the rescue system, with the commands under
+  [erase one half by hand](#erase-one-half-by-hand): with the path of the new
+  disk, never with that of the good one.
+
+Start the server, where it was off. When it does not start, its firmware may
+be trying the empty disk only: choose the other one in the boot menu.
+
+**3. Tell Talos the link of the new disk.** Find it under `symlinks`:
+
+```console
+$ talosctl get disks -o yaml
+```
+
+Take one that begins with `/dev/disk/by-id/` and has the serial number in it.
+The numbers under `by-diskseq` are given anew at each start, and a path under
+`by-path` names the slot, not the disk.
+
+Write the document of the mirror into a file `mirror.yaml`, with the link of
+the disk that runs and that of the new one:
+
+```yaml
+apiVersion: v1alpha1
+kind: RAIDArrayConfig
+name: boot
+level: raid1
+metadata: "1.0"
+provisioning:
+  volumeSelector:
+    match: "'/dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0002' in disk.symlinks || '/dev/disk/by-id/nvme-EXAMPLE_SSD_512_EXAMPLE-0003' in disk.symlinks"
+```
+
+**Name these two and no other**: Talos takes each disk that fits and has no
+partitions, data on it or not.
+
+```console
+$ talosctl patch machineconfig --patch @mirror.yaml
+```
+
+**4. Wait for `[UU]`.** Talos copies everything while the server runs, also
+what starts it. No restart is needed. `/proc/mdstat` has a line with `recovery`
+meanwhile. When none comes, the new disk has partitions, or the link is not its
+own. Do nothing to the good disk before `[2/2] [UU]` stands there. In a virtual
+machine 12 GiB took about a minute. For 960 GB somebody [reports 80
+minutes](https://github.com/siderolabs/talos/issues/15038). `talosctl get
+mdarraystatuses` may say `rebuilding` for some seconds more.
+
+**5. Fetch the configuration back again** (step 9 [above](#from-an-empty-folder-to-a-ready-node)).
+Your old file still names the dead disk.
+
+### Never start both halves alone
+
+When each disk has run without the other, each has changes that the other has
+not. When the server then starts from both, Linux puts the two together all the
+same. It copies only a part, says `[UU]` after some seconds, and the disks are
+not the same: a file can read differently each time, and what only one disk had
+may be gone.
+
+So **erase the disk that was out before it comes back**, whether it was lost,
+pulled or only unplugged. The commands stand [below](#erase-one-half-by-hand).
+Then Talos copies all of it anew.
+
+**To test the mirror**, do it while nothing depends on the server, and with its
+console at hand:
+
+1. Look whether `[UU]` stands there.
+2. [Erase one half by hand](#erase-one-half-by-hand), and start the server. It
+   has to start from the other disk. Or take the disk out, start, and erase it
+   in another machine before you put it back.
+3. Wait until `[UU]` stands there again.
+4. Only then do the same with the other disk.
+
+**When it does not start in step 2**, its firmware tries the empty disk only. So
+it was in virtual machines with BIOS when the first disk of the boot order had
+been erased. With UEFI the server started. Choose the other disk in the boot
+menu. Then you also know that this server may not start by itself when a disk
+has died.
+
+### When the disks are not in step
+
+`ump server disks` can say: `the disks of the array "boot", ... and ..., are not
+in step`. Then each disk has run alone, or one of them was away, or the copy to
+a new disk is not finished.
+
+**Do not start the server from its disks** before you know which it is. Do not
+look with `ump server disks web-01 --rescue` either: after the look that starts
+Talos again, from both disks. Bring the server into the rescue system, where it
+stays:
+
+```console
+$ ump server rescue web-01
+```
+
+There **mount nothing of the array**: the first write copies one half over the
+other, within seconds. Stop it, and ask both disks. `DISK1` and `DISK2` are their
+paths, as `ls -l /dev/disk/by-id` shows them:
+
+```sh
+vgchange -an
+mdadm --stop --scan
+mdadm --examine DISK1 DISK2 | grep -E '^/dev|Recovery Offset|Update Time|Array State'
+```
+
+**When the wrong disk is erased, everything is gone.** So go by what stands
+there. Behind `Array State` only the two characters after the colon count:
+
+| What the two disks say | What it means | What to do |
+|---|---|---|
+| one of them has a line `Recovery Offset` | the copy to this disk is not finished, and the other one is your only whole copy. `Update Time` is the same on both | **erase nothing.** Start Talos with `ump server unrescue web-01 --reboot`. It goes on copying by itself. Wait for `[UU]` |
+| `Array State` is `AA` on one, with the older `Update Time`, and `A.` or `.A` on the other | the disk with `AA` was away while the other one ran | [erase](#erase-one-half-by-hand) the disk with `AA` |
+| `Array State` is `A.` on one and `.A` on the other | each has run alone. The one with the later `Update Time` ran last | when you need nothing from one of them, erase that one. Else save the files first, as below |
+| anything else | this page does not know it | erase nothing, and save the files of both, as below |
+
+**To save files from both**, look at one disk at a time. The array has to be
+stopped, as above. Open one disk, to read only, with its path for `DISK`:
+
+```sh
+mdadm --assemble --readonly --run /dev/md/look DISK
+udevadm settle
+lsblk -o NAME,SIZE,PARTLABEL /dev/md/look
+```
+
+`EPHEMERAL` has the files of the node, the database and the containers. Mount
+it with the name that `lsblk` shows on your server, such as `md127p2`, and copy
+what you need to another computer:
+
+```sh
+mount -o ro,norecovery /dev/md127p2 /mnt
+```
+
+Then close it, and do the same with the other disk:
+
+```sh
+umount /mnt
+mdadm --stop /dev/md/look
+```
+
+When it was tried, this changed nothing in the partitions of either disk, only a
+few bytes of the array's own records at the end of one. Then keep one of the
+two, and erase the other.
+
+**Has the server started from both already?** Then `[UU]` stands there, and
+neither ump nor Talos says that anything is wrong. It is chance which disk Linux
+copied from, and nobody can say later which one is whole. [Install
+again](#install-again-over-a-mirror), and take the database from your copy.
+
+### Erase one half by hand
+
+Log in to the rescue system with `ump server rescue web-01`. It has put the
+mirror together by then, and nobody can take a disk out of an array that runs
+with these commands. **So stop it first, and look:**
+
+```sh
+vgchange -an
+mdadm --stop --scan
+cat /proc/mdstat
+```
+
+(The first line is for logical volumes on the disks, which the rescue system
+has started as well.) **Go on only when no array stands there.** When one does
+not stop, something still uses it, such as a directory that you have mounted:
+leave it, `umount` it, and stop the array again. When that does not help, write
+nothing to the disk. Type `exit`, and start the rescue system anew:
+
+```console
+$ ump server rescue web-01 --via provider
+```
+
+Do not take `ump server reboot` or `ump server unrescue --reboot` for that: they
+start Talos, from both disks.
+
+When the array is gone, look twice which disk it is: **the other one is your only
+copy until `[UU]` stands there again.** Then, with its path under
+`/dev/disk/by-id` for `DISK`, three times:
+
+```sh
+mdadm --zero-superblock DISK && dd if=/dev/zero of=DISK bs=1M count=1 conv=fsync && wipefs -a DISK
+```
+
+**When it says `Couldn't open ... for write - not zeroing`**, the array still
+runs, or something else uses the disk, and nothing was written. Go back to the
+three lines above, then run the whole line again.
+**Never run the `dd` alone.** The disk has no partition table then and still
+belongs to the mirror. Started like that, **the server can run Talos without its
+configuration, and whoever reaches port 50000 takes it over.**
+
+`ump server unrescue web-01 --reboot` starts Talos again. It takes the disk in
+as a new one. The link is the same, so there is nothing to change in the
+configuration. In virtual machines with 12 GiB `[UU]` stood there within two
+minutes. When the server does not start, its firmware may be trying the erased
+disk only: choose the other one in the boot menu.
+
+These commands take away what starts the disk and what ties it to the mirror.
+The rest is still on it, the keys of the cluster too. Before you give a disk
+away, overwrite all of it.
+
+### Install again over a mirror
+
+**A new installation erases both disks, and every volume on the mirror.** Name
+both again with `--disks`. `--erase-all` alone erases both as well, and puts
+Talos on the first one, without a mirror. ump refuses to take one of them and
+to leave the other, unless the other is not in the server any more.
+
+The file that you fetched back has the `RAIDArrayConfig` of this mirror, and
+fits these two disks only. For other disks, or for one alone, take that
+document out. For a mirror ump writes a new one.
+
 ## A second disk
 
 Talos leaves the other disks alone until the configuration gives it one.
@@ -805,28 +1158,27 @@ provisioning:
 
 - **It takes two disks beside Talos's own**, three in all. Talos never takes
   its system disk into such a mirror, nor a partition of it. On a server
-  with two disks there is no mirror this way.
+  with two disks there is none this way: there [Talos itself goes on
+  both](#two-disks-as-a-mirror), with all that is stored on the node.
+- **Beside a mirror for Talos itself** the first document goes in after the
+  first start, with `talosctl patch machineconfig --patch @FILE`. ump
+  refuses a file that has it.
 - **Name these two disks and no other.** Talos takes each disk that the
   expression fits and that has no partitions, data on it or not.
 - **It holds your data**, not the cluster's database, which is on Talos's
   disk. Keep backups of that, and of your data too: a file that is deleted
   is gone from both disks.
 - **When the machine starts without one of the disks**, the volume is there
-  and can be written. The node is Ready as before, so look yourself:
-  `talosctl read /proc/mdstat` has `[2/2]` for a whole mirror and `[2/1]`
-  for one that lost a disk.
-- **A new disk:** switch the machine off, take the dead disk out, and put
-  one in that has no partitions and is not smaller. Start the machine, and
-  put the new disk's link in the place of the dead one's with `talosctl
-  patch machineconfig`. Talos copies the data to it while the machine runs.
-  The mirror is whole when `/proc/mdstat` has `[2/2]` again. This worked
-  with 1.14.9 and 1.15.0, but Talos's page does not promise it: there you
-  wipe the mirror and make it again. So have a backup first.
-- **Erase a disk that was out before it comes back.** And never start the
-  machine with one of the two disks and then with the other, not even to
-  test the mirror. When both have run alone, Linux may take them for one
-  mirror again and say `[2/2]`, and they are not the same: a file can read
-  differently each time.
+  and can be written. The node is Ready as before, so [look
+  yourself](#see-a-lost-disk).
+- **A new disk** comes in [as with Talos's own mirror](#replace-a-disk), by
+  its link in the first document above, with the machine switched off. It may
+  not be smaller at all. This worked with 1.14.9 and 1.15.0, but Talos's page
+  does not promise it: there you wipe the mirror and make it again. So have a
+  backup first.
+- **Never start the machine with one of the two disks and then with the
+  other**, and erase a disk that was out before it comes back: [the same
+  happens here](#never-start-both-halves-alone).
 - **ump cannot install Talos again beside a mirror that Talos 1.15 made.**
   The Linux of UMP's rescue system is older and cannot open it. The
   installer says `the RAID array on ... cannot be looked into without a
@@ -894,7 +1246,8 @@ the next start with a disk missing it does not:**
 - **Never put `EPHEMERAL` on one**, with a `VolumeConfig` of that name. The
   cluster's database and all containers are there. With one of the two disks
   missing at the start there was no Kubernetes at all, for the 17 minutes
-  that it was watched (1.15.0). One disk without a mirror is better.
+  that it was watched (1.15.0). One disk without a mirror is better, and
+  [Talos on two](#two-disks-as-a-mirror) is what you are looking for.
 - ump refuses to install Talos beside such a volume.
 
 ### Copies on other servers
@@ -903,8 +1256,8 @@ In a cluster of several servers the storage can keep a copy of each volume
 on another server: Longhorn, LINSTOR, Mayastor or Ceph ([Talos's page on
 storage](https://docs.siderolabs.com/kubernetes-guides/csi/storage.md)).
 That helps when a whole server fails, and two disks in each server are
-enough: Talos on the first, the second for the storage. It is not tried yet
-on servers that ump installed.
+enough: Talos on the first, the second for the storage. Then none is left for
+a mirror. It is not tried yet on servers that ump installed.
 
 ## What ump does with a Talos server
 
@@ -924,8 +1277,10 @@ on servers that ump installed.
 
 The file you started from does not have what ump wrote. A later
 `talosctl apply-config` with that file **removes the host name and the
-network**, and the server may be gone. So fetch the configuration back
-once after the installation (step 9 above), and keep that one.
+network**, and the server may be gone. On [a mirror](#two-disks-as-a-mirror)
+it removes the `RAIDArrayConfig` as well: the mirror runs on, and takes no
+new disk any more. So fetch the configuration back once after the
+installation (step 9 above), and keep that one.
 
 `talosctl edit machineconfig` and `talosctl patch machineconfig` change
 the configuration that the machine has, so they keep what ump wrote.
@@ -970,6 +1325,11 @@ network. The long number is the image without extensions.
   --image-factory-host factory.talos.dev --talos-version 1.15.0`.
 - Go from one minor release to the next and leave none out.
 - A system that does not start goes back to the one before.
+- On [a mirror](#two-disks-as-a-mirror) the same command upgrades both
+  disks. [Look](#see-a-lost-disk) before it whether both are there: with one
+  disk lost no upgrade was tried. Never go back to a version before 1.14.5
+  there: ump does not see it, and [such a one](#install-on-two-disks) does not
+  bear a lost disk.
 - Kubernetes is upgraded on its own, with `talosctl upgrade-k8s`.
 - Back up the database first: `talosctl etcd snapshot FILE`.
 
@@ -997,6 +1357,13 @@ Talos lets nobody in over SSH, so ump goes through the provider's rescue
 system. Where the provider has none, it is as described
 [above](#what-you-need).
 
+**When this breaks off after `==> writing begins`, do not start the server from
+its disks.** What is left of Talos can start without its configuration, and
+whoever reaches port 50000 takes the server over. Leave the server in the rescue
+system, and run the same command again until it ends with `==> installed: ...`.
+This was seen in virtual machines, with Talos on one disk and on a mirror, when
+the installer of Debian was stopped while it erased.
+
 ## When it goes wrong
 
 **Before the line `==> writing begins`** nothing was written, and the old
@@ -1014,17 +1381,32 @@ again, unless it lost the connection to the installer. The usual reasons:
 | `Hetzner Robot reported no host key for its rescue system this time ...` | run it again. Or start the old system with the command that ump names, and take `--via direct` |
 | `the only way in is the provider's own installation, which erases every disk ...` | `--erase-all`, if every disk may go. Else let ump into the running system |
 | `this machine has 2 disks, and Talos takes one ...` | `--disks` with the path that stands there for the disk: [which disk](#which-disk) |
+| `--disks names 3 disks ...`, `--disks names one disk twice` | name one disk, or two different ones for a mirror |
+| `... a mirror takes two disks of one size ...`, `... has no path of its own below /dev/disk/by-id ...` | [which two disks can be a mirror](#install-on-two-disks). Take another pair, or one disk |
+| `... has a RAIDArrayConfig that is not the one of this mirror ...` | take that document out of the file. One for your data goes in after the first start; that of a mirror from earlier, with other disks, is not needed any more |
+| `... the RAID array boot is on ..., which would be erased, and on ..., which is left alone: take both, or neither` | an old mirror of Talos is on both disks: [name both](#install-again-over-a-mirror) |
+| `a RAID array "boot" is on ..., which is left alone ...` | an old mirror of Talos, or half of one, is on another disk: erase that disk as well (`--erase-all`), or take it out |
+| `the array /dev/md127 is in use ...` | somebody has opened the old mirror in the rescue system. Leave its directories and `umount` them, then run the command again. Where the provider has a rescue system, that also starts it anew |
+| `No mirror is offered: ...` | two disks could be one, and ump says there what is in the way. One disk can be chosen all the same |
+| `The installer in the storage makes no mirror for Talos yet ...`, `the installer in the storage is too old for this ...`, `this rescue system cannot make a mirror ...`, `this rescue system makes arrays that Talos 1.14 cannot open ...` | a storage of your own: publish the installer and the rescue system of this version of ump there |
 | `... holds the disk of a Talos machine ...`, `... still has an old partition table ...`, `... cannot be looked into ...` | [what must not be on a disk that stays](#what-must-not-be-on-a-disk-that-stays) |
 | `the machine configuration sets up the network for ..., and this server has ...` | the file is another server's, or its address is wrong. `--network-from-config` takes it as it is |
 | `the machine configuration is not valid for Talos 1.14.9: ...` | the file is for [another version](#versions-and-upgrades), or a key is misspelt |
 | `the storage ... is plain http ...` | a storage over `https` |
 | `Talos's files need ... MB of free memory ...`, `this processor has no x86-64-v2 ...`, `Secure Boot is on ...` | [what the server needs](#what-you-need) |
 
-**After that line**, when writing failed or Ctrl-C stopped it, the disk is
-not usable: the installer cleared its beginning, and it starts nothing. The
-other disks are as they were. The server is in the rescue system. Run the
-same command again. Without a provider's rescue system [another
-way](#what-you-need) is needed, or none is left.
+**After that line**, when writing Talos failed or Ctrl-C stopped it, the disk
+is not usable: the installer cleared its beginning, and it starts nothing. Of a
+mirror this holds for both disks. The other disks are as they were. The
+server is in the rescue system. Run the same command again. Without a
+provider's rescue system [another way](#what-you-need) is needed, or none is
+left. When you were putting **another system** over Talos, this does not hold:
+read [leaving Talos](#leaving-talos).
+
+There is one exception. When `--erase-all` puts Talos on one disk, and an
+older Talos was there on a mirror, the other half of that mirror may still be
+whole. A server that is started then runs **the old Talos**, with its old
+configuration. Run the installation again.
 
 Ctrl-C after `==> the image and the machine configuration are written` may
 come too late: Talos is on the disk, and ump did not record it. Run the same
@@ -1078,8 +1460,9 @@ answer](#talos-does-not-answer).
 
 ## What is not possible
 
-- RAID for the system disk: ump installs Talos on one disk and makes no
-  array for it, although Talos can run from one.
+- A mirror of three disks, or of two disks of different sizes, and one made
+  out of a Talos that runs on one disk already.
+- Volumes on Talos's own mirror that outlive a new installation.
 - An encrypted STATE partition.
 - `--keep-data`: Talos keeps data by leaving the other disks alone.
 - `--unattended`: the PXE server would have to keep the machine
@@ -1113,10 +1496,41 @@ In virtual machines, with Talos 1.14.9 and 1.15.0:
   but beside the mirror that 1.15.0 had made ump refused to install;
 - a volume group on a mirror, with 1.15.0, and a start without one of the
   two disks;
-- two disks of a mirror that had both run alone, put together again. That
-  mirror had Talos itself on it, and was not made by ump;
 - LVM's own mirror with both versions, and `EPHEMERAL` on one with 1.15.0;
 - the refusals above, with the disks compared afterwards.
+
+Talos on a mirror of two disks, in virtual machines too, on amd64, with both
+versions where no other is named:
+
+- the installation, starts, each disk alone, the upgrade to 1.15.0, a new
+  disk that was 40 MiB smaller in the place of a lost one, and a start from
+  that one alone: on NVMe disks with UEFI and on SATA disks with BIOS. After
+  the starts and the upgrade both disks held the same;
+- the installation over old data, over an old mirror, over half of one, over
+  two halves that had both run alone, and on one disk over an old mirror;
+- the installer killed after each of its commands that write, over an old
+  mirror, and the machine started from either disk (1.15.0): the old Talos came
+  up, or the new one, or nothing. None came up without its configuration;
+- the commands [above](#when-the-disks-are-not-in-step), as they stand there: on
+  halves that had each run alone, on one that had been away, and on a copy that
+  a power cut had ended, which went on at the next start. One half was erased by
+  hand and taken in again. With BIOS the server did not start as long as the
+  erased disk was the first in the boot order;
+- a used disk with partitions, a volume group and an array on it as the new one.
+  Talos left it alone until it was emptied with those commands;
+- a disk that gave errors while Talos ran. The node went on, but with a SATA
+  disk the Kubernetes API stood still for almost three minutes. The NVMe disk
+  was changed while the machine ran, the SATA disk with the machine switched
+  off;
+- two halves that had both run alone, put together again: a file of 400 MiB
+  read differently each time. In another trial what only one half had was gone.
+
+For the last two a script had made the mirror in the rescue system, before the
+installer could.
+
+The installer of Debian, stopped while it erased a Talos: on a mirror with BIOS
+and UEFI, and on one disk with UEFI, that Talos could start without its
+configuration afterwards.
 
 On a real server, a small one at Hetzner Cloud (amd64 with BIOS, one
 disk, 4 GB of memory):
@@ -1136,8 +1550,9 @@ disk, 4 GB of memory):
   reset or out of UMP's rescue system. All but one took about 20 seconds.
   In that one the kernel stood still after 1.4 seconds; a reset helped.
 
-Not tried yet: a dedicated server, a real server with several disks, a disk
-of a mirror for data that fails while the machine runs, how long the copy to
-a new one takes at a real size, copies of volumes on other servers, three
-control planes and an address in front of them, an upgrade on arm64, a
-server with IPv6 only.
+Not tried yet: a dedicated server, a real server with several disks, and so
+no mirror on one: whether its firmware starts from the second disk, and how
+long the copy to a new disk takes at a real size. A mirror for Talos on
+arm64, a disk of a mirror for data that fails while the machine runs, copies
+of volumes on other servers, three control planes and an address in front of
+them, an upgrade on arm64, a server with IPv6 only.

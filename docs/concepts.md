@@ -160,17 +160,18 @@ No passwords are set anywhere. See [keys](keys.md) and
 
 Steps 3 and 4 are identical at every provider; that is where the
 homogeneity comes from. For [Talos](talos.md) step 3 writes its disk image
-and your machine configuration to one disk, and step 4 asks Talos for its
-certificate in place of the login. Programs run steps 2 to 4 through ump's
-library, step by step with a checkpoint to resume from; the library
-asks nothing, so the program asks for the confirmation ([the
-installation](library.md#the-installation)).
+and your machine configuration to one disk, or to two as a mirror, and
+step 4 asks Talos for its certificate in place of the login. Programs run
+steps 2 to 4 through ump's library, step by step with a checkpoint to
+resume from; the library asks nothing, so the program asks for the
+confirmation ([the installation](library.md#the-installation)).
 
 ## Safety
 
-Installing erases every disk of a server; Talos takes one, and `--disks`
-and `--keep-data` leave some or all of the data alone. ump makes that hard to do by
-accident: `--dry-run` shows the plan without touching a disk; the
+Installing erases every disk of a server; Talos takes one, or two for a
+mirror, and `--disks` and `--keep-data` leave some or all of the data
+alone. ump makes that hard to do by accident: `--dry-run` shows the plan
+without touching a disk; the
 question of `ump server reinstall` says what is on the disks, where the
 running system lets ump look; a name such as `/dev/sda` in `--disks` has to be
 the same disk in the rescue system as before
