@@ -1,0 +1,6 @@
+# an array whose data does not begin where the disks begin goes as every other
+# system's: wiped while it runs
+disk nvme0n1 960197124096 serial=S1
+disk nvme1n1 960197124096 serial=S2
+mirror md127 nvme0n1,nvme1n1 metadata=1.2
+talos='.erase_others = true'

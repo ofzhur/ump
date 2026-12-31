@@ -1,0 +1,4 @@
+# two disks of 8 GB
+disk nvme0n1 8000000000 serial=S1 links=by-id/nvme-EXAMPLE_S1
+disk nvme1n1 8000000000 serial=S2 links=by-id/nvme-EXAMPLE_S2
+spec=spec-mirror.json

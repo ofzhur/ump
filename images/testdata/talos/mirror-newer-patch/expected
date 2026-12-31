@@ -1,0 +1,41 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM
+==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disks: /dev/nvme0n1 (894G SSD nvme EXAMPLE-960, serial number EXAMPLE-0001) and /dev/nvme1n1 (894G SSD nvme EXAMPLE-960, serial number EXAMPLE-0002), both erased whole, as a mirror of 960 GB
+==> repair: Talos knows the two by /dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0001 and /dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0002
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+==> system: Talos 1.14.10 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst
+==> fetching talosctl (159 MB) into memory
+==> talosctl has the checksum of the manifest
+==> machine configuration: 1 KB, valid for Talos 1.14.10
+==> dry run: stopping here, no disk was touched
+(exit status 0)
+--- added to the machine configuration
+---
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: uplink
+selector:
+  match: mac(link.permanent_addr) == "52:54:00:12:34:56"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: uplink
+up: true
+addresses:
+  - address: 192.0.2.10/32
+routes:
+  - destination: 192.0.2.1/32
+  - gateway: 192.0.2.1
+---
+apiVersion: v1alpha1
+kind: RAIDArrayConfig
+name: boot
+level: raid1
+metadata: "1.0"
+provisioning:
+  volumeSelector:
+    match: "'/dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0001' in disk.symlinks || '/dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0002' in disk.symlinks"

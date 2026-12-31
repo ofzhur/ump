@@ -35,8 +35,10 @@
     dd of=/dev/nvme0n1 bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none
     dd if=/run/ump-talos/state.img of=/dev/nvme0n1 bs=1M seek=4303355904 oflag=seek_bytes conv=notrunc,fsync status=none
 install.sh: the machine configuration does not read back the same from /dev/nvme0n1
-    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
+    mdadm --zero-superblock /dev/nvme0n1
+    sync
     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=512109142016 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
 install.sh: /dev/nvme0n1 has no partition table now, and starts nothing
 (exit status 1)
 --- added to the machine configuration

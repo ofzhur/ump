@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: a mirror takes two disks, and the specification names 3: /dev/null, /dev/random, /dev/urandom
+install.sh: nothing was written to the disks
+(exit status 2)

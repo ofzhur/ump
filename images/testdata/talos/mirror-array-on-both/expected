@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: layout inline: the RAID array boot is on /dev/nvme1n1, which would be erased, and on /dev/nvme2n1, which is left alone: take both, or neither
+install.sh: nothing was written to the disks
+(exit status 2)
