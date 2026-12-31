@@ -104,7 +104,7 @@ func addServerFlags(sub *cobra.Command, o *installOptions) {
 	sub.Flags().StringArrayVar(&o.privateIPs, "private-ip", nil, "the server's address in a private network, NETWORK=ADDRESS, or ADDRESS alone in its only one (repeatable, or comma-separated; default: the one it has there, else the lowest free one)")
 	sub.Flags().StringVar(&o.storage, "storage", "", "base URL of the storage with the installer and the images (default: storage in the configuration)")
 	sub.Flags().StringVar(&o.timezone, "timezone", "", "time zone of the new system (default: the profile's)")
-	sub.Flags().StringVar(&o.disks, "disks", "", "the disks to use, comma-separated (default: every disk), best by their paths under /dev/disk/by-id; a name such as /dev/sda can be another disk after a restart: ump compares it with the running system, and stops before it erases another one; Talos takes one disk, by such a path (default: the only one)")
+	sub.Flags().StringVar(&o.disks, "disks", "", "the disks to use, comma-separated (default: every disk), best by their paths under /dev/disk/by-id; a name such as /dev/sda can be another disk after a restart: ump compares it with the running system, and stops before it erases another one; Talos takes one, or two of one size, which become a mirror, each by such a path (default: the only one)")
 	sub.Flags().StringArrayVar(&o.keyFiles, "ssh-key", nil, "another key for the administrator of the new system and the rescue system on the way: a named key, local, agent, a file or a key line (repeatable)")
 	sub.Flags().StringArrayVar(&o.users, "user", nil, "a user of the new system, with sudo, instead of the profile's: NAME:KEY[,KEY...] with key references (ump, local, agent, a named key, a file, a key line), or NAME from users.yaml; the first, root aside, is the administrator and gets UMP's key (repeatable)")
 	sub.Flags().StringArrayVar(&o.userdata, "userdata", nil, "the userdata instead of the profile's, by name from userdata.yaml, in order (repeatable, or comma-separated)")
@@ -119,7 +119,7 @@ func addServerFlags(sub *cobra.Command, o *installOptions) {
 	sub.Flags().StringArrayVar(&o.format, "format", nil, "with --keep-data: a mountpoint of the old fstab whose volume is formatted too and mounted there again (repeatable; /var: the new /var)")
 	sub.Flags().StringVar(&o.machineConfig, "machine-config", "", "Talos: the file with its machine configuration, which every installation of it needs; - is standard input, and needs --yes")
 	sub.Flags().BoolVar(&o.networkFromConfig, "network-from-config", false, "Talos: the network that the machine configuration sets up is right as it is: do not check it against the server's address")
-	sub.Flags().BoolVar(&o.eraseAll, "erase-all", false, "Talos: erase the other disks as well (otherwise one disk is erased, and the others stay as they are)")
+	sub.Flags().BoolVar(&o.eraseAll, "erase-all", false, "Talos: erase the other disks as well (otherwise one disk is erased, or two for a mirror, and the others stay as they are)")
 }
 
 func (a *app) newServerReinstallCmd() *cobra.Command {
@@ -270,7 +270,9 @@ anything restarts, sends it to the rescue system alone, once that has
 proved to be this server's, and removes it there. One disk is erased, the
 one of --disks, or the only one, or the one you name when ump asks in the
 rescue system; the others stay as they are, and --erase-all erases them
-as well. ump then waits until Talos shows a certificate of the cluster on
+as well. Two disks of one size, in --disks A,B or as the answer to that
+question, are both erased and become a mirror: each gets all of Talos,
+and one may die. ump then waits until Talos shows a certificate of the cluster on
 port 50000. A worker whose control plane it cannot reach yet shows none,
 which is no failure: ump says that it is not confirmed (exit status 0).
 Nothing provisions Talos, which has no SSH. Exit status 5 also means that
@@ -935,6 +937,11 @@ func (a *app) installServer(cmd *cobra.Command, ref string, o installOptions) er
 	}
 	question := fmt.Sprintf("Install %s on %s as %s? Every disk of the server is erased.", p.what(), describeRef(m), hostname) + a.voids(armed, "it")
 	if p.talos != nil {
+		if !o.yes && a.resolverUI(cmd) != nil {
+			if err := a.offerMirror(ctx, p); err != nil {
+				return err
+			}
+		}
 		if n := believedNote(m, prov, o.via); n != "" {
 			fmt.Fprintln(a.stderr, n+believedKeys)
 		}
@@ -1144,7 +1151,7 @@ func ownRecap(res *provisionResult, host string) bool {
 // installer's plan alone), without the reboot (the new system stays on
 // the disks), and with the provisioning to announce for after the first
 // boot (empty: none). choose says that a person may be asked which disk Talos
-// goes on (chooseDisk).
+// goes on, or which two (chooseDisk).
 type installRun struct {
 	dryRun   bool
 	noReboot bool
