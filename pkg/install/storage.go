@@ -27,11 +27,12 @@ var ErrStorage = errors.New("the storage does not answer")
 // do for an installation with a decision about the disks.
 var installerFeatures = []string{"exact-disks", "writing-begins", "checked"}
 
-// keepFeature is what it must be able to do besides for the way keep, and
-// talosFeature for Talos.
+// keepFeature is what it must be able to do besides for the way keep,
+// talosFeature for Talos, and mirrorFeature as well for Talos on two disks.
 const (
-	keepFeature  = "keep-plan"
-	talosFeature = "talos"
+	keepFeature   = "keep-plan"
+	talosFeature  = "talos"
+	mirrorFeature = "talos-mirror"
 )
 
 const (
@@ -84,10 +85,11 @@ func shown(c rune) rune {
 
 // CheckStorage asks the storage whether its installer can do what an
 // installation with a decision about the disks needs
-// (<Storage>/install/capabilities.json), and for Talos whether the storage
-// has the version of the specification for the machine
-// (<Storage>/os/<OS>/<arch>/manifest.json; for one arch at least where
-// Machine.Arch is empty). A program calls it before it restarts anything: an
+// (<Storage>/install/capabilities.json), a mirror for Talos among it
+// (TalosMirror), and for Talos whether the storage has the version of the
+// specification for the machine (<Storage>/os/<OS>/<arch>/manifest.json; for
+// one arch at least where Machine.Arch is empty), which has to be 1.14.5 or
+// newer for a mirror. A program calls it before it restarts anything: an
 // installer that is too old, or a version that is not there, is
 // ErrNotCovered, a storage that does not answer ErrStorage.
 // EnterProviderRescue, and LoadImage on the direct way, call it by themselves
@@ -152,15 +154,18 @@ func (in *Installation) fetch(ctx context.Context, address string) (data []byte,
 
 // checkInstaller asks what the installer in the storage can do.
 func (in *Installation) checkInstaller(address string, ask func(string) ([]byte, string, error)) error {
-	features, publish, also := installerFeatures, "ump v0.11.1 or newer", ""
+	features, publish := installerFeatures, "ump v0.11.1 or newer"
+	var also []string
 	switch {
 	case in.keeps():
-		also = keepFeature
+		also = []string{keepFeature}
+	case in.isTalos() && in.TalosMirror:
+		also = []string{talosFeature, mirrorFeature}
 	case in.isTalos():
-		also = talosFeature
+		also = []string{talosFeature}
 	}
-	if also != "" {
-		features, publish = append(slices.Clone(features), also), "the installer of this version of ump, or of a newer one"
+	if also != nil {
+		features, publish = slices.Concat(features, also), "the installer of this version of ump, or of a newer one"
 	}
 	old := func(why string) error {
 		return &worded{"the installer in the storage is too old for this: publish " + publish + " (" + address + " " + why + ")", []error{ErrNotCovered}}

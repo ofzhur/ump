@@ -8,7 +8,8 @@
 // provider's rescue system, UMP's rescue system (with the installer's
 // runner) and the system the installer puts on its disks, each with its
 // own host keys and keys it lets in; its provider's rescue system
-// answers pkg/install's wipe of the disks as Options.Wipe says. Each of them
+// answers pkg/install's wipe of the disks as Options.Wipe says, and plays its
+// erase of disks (Options.Erase). Each of them
 // answers a look at the disks (pkg/install's Survey), which SetDisks
 // describes and an installation changes. The installer also plans for a
 // system that replaces another one and keeps the data, and installs the
@@ -200,6 +201,11 @@ type Options struct {
 	// (pkg/install's Wipe), which it knows by the script's first line;
 	// the zero value reports DefaultDisks wiped, with exit status 0.
 	Wipe WipeAnswer
+	// Erase is how the provider's rescue system plays an erase of disks
+	// (pkg/install's Erase and StopErase). With the zero value it erases
+	// what the program names, and the call after the one that started it
+	// finds it over.
+	Erase EraseAnswer
 	// Talos is the cluster whose machine the server becomes when the
 	// installer puts Talos on it, and what answers there afterwards. Without
 	// it nothing does.
@@ -311,6 +317,12 @@ type Machine struct {
 	rescueUsers map[string][]string
 	armed       bool
 	disks       string // old, new, broken, wiped
+	// erases is the erase that was started last since the rescue system runs,
+	// eraseTurn how often one began or was stopped, and erased are the disks whose
+	// partitions an erase took away
+	erases    *eraseRun
+	eraseTurn int64
+	erased    map[string]bool
 	// survey is what is on the disks (SetDisks), boot the ID of this boot
 	survey   *disks.Survey
 	boot     string
@@ -365,10 +377,11 @@ func Start(opts Options) (*Machine, error) {
 	m := &Machine{
 		ln: ln, api: api, done: make(chan struct{}), opts: opts,
 		system: SystemRunning, disks: "old",
-		keys:  map[string]hostKeys{},
-		users: map[string]map[string][]string{},
-		conns: map[net.Conn]bool{},
-		files: map[string][]byte{},
+		keys:   map[string]hostKeys{},
+		users:  map[string]map[string][]string{},
+		conns:  map[net.Conn]bool{},
+		files:  map[string][]byte{},
+		erased: map[string]bool{},
 	}
 	for _, s := range []string{SystemRunning, SystemInstalled} {
 		if m.keys[s], err = newHostKeys(); err != nil {
@@ -526,7 +539,8 @@ func allow(users map[string][]string, user string, key ssh.PublicKey) {
 // Effects are the side effects so far, in order: arm, disarm, reset,
 // power-on, power-off, shutdown (over SSH), entry (the jump into UMP's
 // rescue system), install (the installer writes the disks; its plan is
-// none), reboot (over SSH) and wipe (the wipe script, unless it refused).
+// none), reboot (over SSH), wipe (the wipe script, unless it refused) and
+// erase (one that began).
 func (m *Machine) Effects() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -567,7 +581,7 @@ func (m *Machine) Entries() []string {
 // Problems: the arm, the shutdown and the reset at enter-provider-rescue,
 // the jump at load-image, the installer at run-installer, the reboot (and
 // a reset) at reboot, a reset at boot-from-disks (Provider.ArmReboots), and
-// the wipe at in-rescue with the wipe started. A
+// the wipe and the erase at in-rescue with the wipe started. A
 // reset while the record is at in-rescue or done is the program's own, and
 // not checked.
 func (m *Machine) Record(cp any) {
@@ -609,9 +623,9 @@ func (m *Machine) sideLocked(name string) {
 		"install":  {"run-installer"},
 		"reboot":   {"reboot"},
 	}[name]
-	if name == "wipe" {
+	if name == "wipe" || name == "erase" {
 		if m.last.Step != "in-rescue" || m.last.Wipe == nil || !m.last.Wipe.Started {
-			m.problems = append(m.problems, fmt.Sprintf("wipe while the last record is at %s, without the wipe started", m.last.Step))
+			m.problems = append(m.problems, fmt.Sprintf("%s while the last record is at %s, without the wipe started", name, m.last.Step))
 		}
 		return
 	}
@@ -764,8 +778,10 @@ func (m *Machine) goDownLocked(next string) {
 	m.boot = newUUID()
 }
 
-// forgetLocked forgets what UMP's rescue system holds in RAM.
+// forgetLocked forgets what UMP's rescue system holds in RAM, and the
+// provider's.
 func (m *Machine) forgetLocked() {
+	m.erases, m.eraseTurn = nil, 0
 	m.installer, m.run, m.rec, m.attached, m.planFile = false, nil, nil, false, nil
 	clear(m.files)
 	m.runs++
@@ -1021,6 +1037,8 @@ func (m *Machine) exec(c *Command) result {
 		return m.readPlan(c)
 	case cmd == iinst.WipeCommand && c.System == SystemRescue && bytes.HasPrefix(script, []byte(iinst.WipeHead+"\n")):
 		return m.wipe(c)
+	case cmd == iinst.EraseCommand && c.System == SystemRescue && bytes.HasPrefix(script, []byte(iinst.EraseHead+"\n")):
+		return m.erase(c, string(script))
 	case cmd == iinst.RescueProbe, cmd == iinst.DirectProbe:
 		uid := "0"
 		if c.User != "root" {
@@ -1314,7 +1332,7 @@ func (m *Machine) installLocked(spec installSpec, keep *keepPlan) error {
 	}
 	if spec.isTalos() {
 		// no users, no SSH, and nothing of it can be read afterwards
-		facts = talosFacts(spec)
+		facts = talosFacts(spec, m.arrayLocked(spec))
 		m.inst, m.rec = &installed{spec: spec, facts: facts}, &record{facts: facts}
 		return nil
 	}

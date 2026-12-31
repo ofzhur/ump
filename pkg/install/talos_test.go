@@ -212,7 +212,7 @@ func TestTalosInstall(t *testing.T) {
 					if cp.Step != StepRunInstaller || cp.Run != nil && cp.Run.Ended {
 						r.gone("the record of " + string(cp.Step))
 					}
-					if cp.Format != CheckpointFormatTalos || cp.Talos == nil || cp.Talos.Config != configSum(r.in.MachineConfig) {
+					if cp.Format != CheckpointFormatTalos || cp.Talos == nil || cp.Talos.Config != r.in.configSum() {
 						t.Errorf("the record of %s: format %d, %+v", cp.Step, cp.Format, cp.Talos)
 					}
 					return record(ctx, cp)
@@ -747,6 +747,94 @@ func TestTalosResume(t *testing.T) {
 	}
 }
 
+// TestTalosProviderID: the installer gets the machine configuration with the
+// provider ID, in the form that the file has. Until it is done a step refuses
+// another ID, or none, as it refuses another file; so does a version of ump
+// that knows of none, since the checkpoint's hash is not the file's alone.
+func TestTalosProviderID(t *testing.T) {
+	const id = "meshi://hetzner-robot/2345678"
+	for form, c := range map[string]struct{ document, want, says string }{
+		"machine.kubelet":  {"", "    kubelet:\n        extraConfig:\n            providerID: \"" + id + "\"\n", "provider ID: added"},
+		"KubeletConfig":    {"config: {}\n", "\nconfig:\n    providerID: \"" + id + "\"\n", "provider ID: added"},
+		"it has the ID":    {"config:\n    providerID: " + id + "\n", "\nconfig:\n    providerID: " + id + "\n", "provider ID: as the machine configuration has it"},
+		"no ID is given":   {"config: {}\n", "\nconfig: {}\n", ""},
+		"the file's alone": {"config:\n    providerID: " + id + "\n", "\nconfig:\n    providerID: " + id + "\n", ""},
+	} {
+		t.Run(form, func(t *testing.T) {
+			r := newTalosRig(t, "controlplane", installtest.TalosConfirmed, installtest.Options{})
+			if c.document != "" {
+				r.in.MachineConfig = append(r.in.MachineConfig, "---\napiVersion: v1alpha1\nkind: KubeletConfig\nimage: ghcr.io/siderolabs/kubelet:v1.38.0\n"+c.document...)
+			}
+			if c.says != "" {
+				r.in.ProviderID = id
+			}
+			file := sha256.Sum256(r.in.MachineConfig)
+			r.to(StepRunInstaller)
+			cp := r.last() // (as it is read back)
+			if (cp.Talos.Config == hex.EncodeToString(file[:])) != (c.says == "") {
+				t.Errorf("the checkpoint has the hash %s, and the file %x", cp.Talos.Config, file)
+			}
+
+			var errs []error
+			effects := r.effects()
+			for _, other := range []string{"", id, id + "9"} {
+				if other == r.in.ProviderID || form == "it has the ID" && other == id+"9" || form == "the file's alone" && other == id+"9" {
+					continue
+				}
+				in := *r.in
+				in.ProviderID = other
+				err := Run(context.Background(), &in, &cp)
+				want := "it was started with another machine configuration"
+				if other != "" {
+					want += " or provider ID"
+				}
+				if !errors.Is(err, ErrCheckpoint) || !strings.HasSuffix(err.Error(), want) {
+					t.Errorf("with the provider ID %q: %v, want %q", other, err, want)
+				}
+				errs = append(errs, err)
+			}
+			if cp.Step != StepRunInstaller || r.effects() != effects || r.m.Spec() != nil {
+				t.Errorf("a step that was refused did something: %s", r.effects())
+			}
+
+			if err := Run(context.Background(), r.in, &cp); err != nil || cp.Step != StepDone {
+				t.Fatalf("%v\n%s", err, r.lines())
+			}
+			var spec struct {
+				Talos struct {
+					Config []byte `json:"machine_config"`
+				}
+			}
+			if err := json.Unmarshal(r.m.Spec(), &spec); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(spec.Talos.Config), c.want) || strings.Count(string(spec.Talos.Config), "providerID") != strings.Count(c.want, "providerID") {
+				t.Errorf("the installer got the file\n%s\nwant in it\n%s", spec.Talos.Config, c.want)
+			}
+			if lines := r.lines(); strings.Count(lines, "provider ID") != strings.Count(c.says, "provider ID") || !strings.Contains(lines, c.says) || strings.Contains(lines, id) {
+				t.Errorf("the progress:\n%s", lines)
+			}
+			r.check(errs...)
+		})
+	}
+
+	// nothing is asked of the server where the file has another one, and the
+	// steps after the installer need no ID
+	r := newTalosRig(t, "controlplane", installtest.TalosConfirmed, installtest.Options{})
+	r.in.MachineConfig = append(r.in.MachineConfig, "---\napiVersion: v1alpha1\nkind: KubeletConfig\nimage: ghcr.io/siderolabs/kubelet:v1.38.0\nconfig: {providerID: other}\n"...)
+	r.in.ProviderID = id
+	if _, err := Start(r.in); err == nil || !strings.HasSuffix(err.Error(), " is another provider ID than the installation's: leave it out on one side") || r.effects() != "" {
+		t.Errorf("another provider ID in the file: %v, %s", err, r.effects())
+	}
+	r = newTalosRig(t, "controlplane", installtest.TalosConfirmed, installtest.Options{})
+	r.in.ProviderID = id
+	cp := r.to(StepVerify)
+	r.in.MachineConfig, r.in.ProviderID, r.in.Disks = nil, "", nil
+	if err := Run(context.Background(), r.in, &cp); err != nil {
+		t.Errorf("without the ID after the installer: %v", err)
+	}
+}
+
 // TestTalosRecordUnread: a call that finds the installer done removes the
 // file and reads the record, without the machine configuration.
 func TestTalosRecordUnread(t *testing.T) {
@@ -1255,6 +1343,14 @@ func TestCheckTalos(t *testing.T) {
 		{"another host name", config("cluster:\n", "    network:\n        hostname: node-7\ncluster:\n"), true, file},
 		{"a network that leaves the server without its address", dhcp, false, "the machine configuration sets up the network itself and does not name 203.0.113.10: the server may not come back. Give the address to one of its links, or say that its network is right as it is (NetworkFromConfig)"},
 		{"such a network that is right", func(r *talosRig) { dhcp(r); r.in.NetworkFromConfig = true }, true, ""},
+		{"a provider ID", func(r *talosRig) { r.in.ProviderID = "meshi://hetzner-robot/2345678" }, true, ""},
+		{"a provider ID that is blank, and no file", func(r *talosRig) { r.in.ProviderID, r.in.MachineConfig = " ", nil }, true, "install: the provider ID is empty (ProviderID)"},
+		{"a provider ID of two lines", func(r *talosRig) { r.in.ProviderID = "meshi://1\nx: 1" }, true, "install: the provider ID has a character that cannot be printed (ProviderID)"},
+		{"a provider ID and no file", func(r *talosRig) { r.in.ProviderID, r.in.MachineConfig = "meshi://hetzner-robot/2345678", nil }, true, "install: Talos needs a machine configuration (MachineConfig)"},
+		{"another provider ID", func(r *talosRig) {
+			config("cluster:\n", "    kubelet:\n        extraConfig:\n            providerID: "+installtest.PlantedToken+"\ncluster:\n")(r)
+			r.in.ProviderID = "meshi://hetzner-robot/2345678"
+		}, true, "install: the machine configuration: machine.kubelet.extraConfig.providerID (line "},
 		{"more authorities than a checkpoint keeps", func(r *talosRig) {
 			var more strings.Builder
 			for range 16 {

@@ -127,49 +127,80 @@ func partOf(t *testing.T, input []byte) (part map[string]any, config string) {
 	return all.Talos, string(data)
 }
 
-// TestTalosInput: the installer's input is the example that install.sh is
-// tested with, but for the machine configuration.
+// TestTalosInput: the installer's input is the examples that install.sh is
+// tested with, but for the machine configuration: Talos on one disk, and as a
+// mirror on two.
 func TestTalosInput(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "talos-spec.json"))
-	if err != nil {
-		t.Fatal(err)
+	for file, mirror := range map[string]bool{"talos-spec.json": false, "talos-spec-mirror.json": true} {
+		t.Run(file, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want map[string]any
+			if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			spec := map[string]any{}
+			for k, v := range want {
+				if k != "talos" {
+					spec[k] = v
+				}
+			}
+			given, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanTalos(parseTalos(t, newTalosCA(t).file(t, talos.ControlPlane, "")), TalosOptions{Provider: "hetzner-robot", Address: netip.MustParseAddr("192.0.2.10"), Hostname: "web-01"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.SetMirror(!mirror) // (the last word counts)
+			plan.SetMirror(mirror)
+			input, err := plan.Input(given)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, config := partOf(t, input); config != string(plan.config.Bytes()) || !strings.Contains(config, "web-01") {
+				t.Errorf("the machine configuration of the input is not the finished one:\n%s", config)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(input, &got); err != nil {
+				t.Fatal(err)
+			}
+			part := got["talos"].(map[string]any)
+			part["machine_config"] = "bWFjaGluZToK"
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the input:\n%v\nwant\n%v", got, want)
+			}
+			// an installer from before the mirror refuses a field that it does
+			// not know
+			if _, there := part["mirror"]; there != mirror {
+				t.Errorf("mirror is in the input: %v", there)
+			}
+			for _, bad := range []string{"", "[]", "null", "{"} {
+				if _, err := plan.Input([]byte(bad)); err == nil {
+					t.Errorf("a specification %q is taken", bad)
+				}
+			}
+		})
 	}
-	var want map[string]any
-	if err := json.Unmarshal(data, &want); err != nil {
-		t.Fatal(err)
-	}
-	spec := map[string]any{}
-	for k, v := range want {
-		if k != "talos" {
-			spec[k] = v
+}
+
+// TestTalosExamples: install.sh and this package are tested with the same
+// examples, byte for byte.
+func TestTalosExamples(t *testing.T) {
+	for ours, theirs := range map[string]string{"talos-spec.json": "spec.json", "talos-spec-mirror.json": "spec-mirror.json"} {
+		a, err := os.ReadFile(filepath.Join("testdata", ours))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	given, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := PlanTalos(parseTalos(t, newTalosCA(t).file(t, talos.ControlPlane, "")), TalosOptions{Provider: "hetzner-robot", Address: netip.MustParseAddr("192.0.2.10"), Hostname: "web-01"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, err := plan.Input(given)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, config := partOf(t, input); config != string(plan.config.Bytes()) || !strings.Contains(config, "web-01") {
-		t.Errorf("the machine configuration of the input is not the finished one:\n%s", config)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(input, &got); err != nil {
-		t.Fatal(err)
-	}
-	got["talos"].(map[string]any)["machine_config"] = "bWFjaGluZToK"
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the input:\n%v\nwant\n%v", got, want)
-	}
-	for _, bad := range []string{"", "[]", "null", "{"} {
-		if _, err := plan.Input([]byte(bad)); err == nil {
-			t.Errorf("a specification %q is taken", bad)
+		b, err := os.ReadFile(filepath.Join("..", "..", "images", "testdata", "talos", theirs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(a, b) {
+			t.Errorf("images/testdata/talos/%s and internal/install/testdata/%s differ", theirs, ours)
 		}
 	}
 }
@@ -184,6 +215,7 @@ func TestPlanTalos(t *testing.T) {
 		other   = "    network:\n        interfaces:\n            - interface: eth0\n              dhcp: true\n"
 		named   = "    network:\n        hostname: node-7\n"
 		vlan    = "---\napiVersion: v1alpha1\nkind: VLANConfig\nname: uplink.4000\nvlanID: 4000\nparent: uplink\naddresses: [{address: 10.0.0.2/24}]\n"
+		kubelet = "    kubelet:\n        extraConfig: {providerID: meshi://hetzner-robot/2345678}\n"
 		volumes = "---\napiVersion: v1alpha1\nkind: VolumeConfig\nname: ETCD\nprovisioning: {minSize: 1GiB}\n"
 	)
 	for _, c := range []struct {
@@ -211,6 +243,10 @@ func TestPlanTalos(t *testing.T) {
 			`{"platform":"metal","network":"add","address":"","host_route":true,"erase_others":false,"volume_labels":[]}`, "web-01", []string{"host name: web-01, added"}},
 		{"a host name of the file's own", ca.file(t, talos.ControlPlane, named) + volumes, TalosOptions{Provider: "pxe", Address: server, Nameservers: []netip.Addr{netip.MustParseAddr("192.0.2.53")}},
 			`{"platform":"metal","network":"add","address":"","host_route":false,"erase_others":false,"volume_labels":["ETCD"]}`, "node-7", []string{"host name: node-7, as the machine configuration has it"}},
+		{"a provider ID", ca.file(t, talos.ControlPlane, static), TalosOptions{Provider: "hetzner-robot", Address: server, ProviderID: "meshi://hetzner-robot/2345678"},
+			`{"platform":"metal","network":"keep","address":"192.0.2.10","host_route":false,"erase_others":false,"volume_labels":[]}`, "web-01", []string{"host name: web-01, added", "provider ID: added", "network: "}},
+		{"a provider ID that the file has", ca.file(t, talos.Worker, kubelet), TalosOptions{Provider: "pxe", Address: server, ProviderID: "meshi://hetzner-robot/2345678"},
+			`{"platform":"metal","network":"add","address":"","host_route":false,"erase_others":false,"volume_labels":[]}`, "web-01", []string{"host name: web-01, added", "provider ID: as the machine configuration has it"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.o.Hostname = "web-01"
@@ -232,6 +268,9 @@ func TestPlanTalos(t *testing.T) {
 			}
 			if len(c.o.Nameservers) > 0 != strings.Contains(text, "192.0.2.53") {
 				t.Errorf("the resolvers in the file:\n%s", text)
+			}
+			if (c.o.ProviderID != "") != strings.Contains(text, "meshi://hetzner-robot/2345678") {
+				t.Errorf("the provider ID in the file:\n%s", text)
 			}
 			if plan.Platform() != part["platform"] || len(plan.Authorities()) != 1 || !plan.Authorities()[0].Equal(ca.cert) {
 				t.Errorf("platform %s, %d authorities", plan.Platform(), len(plan.Authorities()))
@@ -270,6 +309,10 @@ func TestPlanTalos(t *testing.T) {
 	// another name than the caller gave
 	if _, err := PlanTalos(parseTalos(t, ca.file(t, talos.ControlPlane, named)), TalosOptions{Provider: "pxe", Address: server, Hostname: "web-01", OwnHostname: true}); err == nil || holdsToken(err.Error()) {
 		t.Errorf("another host name: %v", err)
+	}
+	// another provider ID than the caller's
+	if _, err := PlanTalos(parseTalos(t, ca.file(t, talos.ControlPlane, kubelet)), TalosOptions{Provider: "pxe", Address: server, Hostname: "web-01", ProviderID: "meshi://hetzner-robot/1"}); err == nil || !strings.Contains(err.Error(), "machine.kubelet.extraConfig.providerID (line ") || strings.Contains(err.Error(), "://") {
+		t.Errorf("another provider ID: %v", err)
 	}
 }
 

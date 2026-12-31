@@ -1,0 +1,50 @@
+word      has-data
+sentence  vfat "EFI", xfs "BOOT" and 5 more, at least 346 MB used
+look      rescue, root true, amd64, bios, up 7
+disk      vda: has-data, virtual 12884901888 "" serial-udev=d1
+disk      vdb: has-data, virtual 12884901888 "" serial-udev=d2
+thing     vda1: partition on vda, data holds "vfat", 2203058176 used -1 label "EFI"
+            fs=1234-abcd | start=vda:2048
+thing     vda2: partition on vda, closed holds "bytes", 1048576 used -1
+            - | start=vda:4304896
+thing     vda3: partition on vda, data holds "xfs", 2097152000 used 114966528 label "BOOT"
+            fs=24c73076-4092-85dd-9d98-686a2dbf6d81 | start=vda:4306944
+thing     vda4: partition on vda, closed holds "bytes", 1048576 used -1
+            - | start=vda:8402944
+thing     vda5: partition on vda, data holds "xfs", 104857600 used 294912 label "STATE"
+            fs=8bb7aac8-d931-483f-a531-639a090551c1 | start=vda:8404992
+thing     vdb: whole-disk on vdb, carrier holds "linux_raid_member", 12884901888 used -1 label "talos:boot"
+            md=dcb89e17d612eaf1bacb506b7c650137 | start=vdb:0
+thing     vdb1: partition on vdb, boot holds "vfat", 2203058176 used -1 label "EFI"
+            fs=1234-abcd | part=e90064df-0336-4ecd-9621-c4c1e15c0db9 start=vdb:2048
+thing     vdb2: partition on vdb, boot holds "bytes", 1048576 used -1
+            - | part=0f7ec060-a371-4aad-a2a3-2840acc8552d start=vdb:4304896
+thing     vdb3: partition on vdb, data holds "xfs", 2097152000 used 114835456 label "BOOT"
+            fs=24c73076-4092-85dd-9d98-686a2dbf6d81 | part=ab0085dc-05d8-410d-bda3-ff8f4f154127 start=vdb:4306944
+thing     vdb5: partition on vdb, data holds "xfs", 104857600 used 163840 label "STATE"
+            fs=8bb7aac8-d931-483f-a531-639a090551c1 | part=ded337d5-4348-4703-bd88-7cd04c09b5f1 start=vdb:8404992
+thing     md127: array on vdb, carrier holds "gpt", 12817793024 used -1
+            md=dcb89e17d612eaf1bacb506b7c650137 fs=c87a9201-ce7d-4eb5-ac50-411e7c5c99c0 | -
+thing     md127p1: partition on md127, boot holds "vfat", 2203058176 used -1 label "EFI"
+            fs=1234-abcd | part=e90064df-0336-4ecd-9621-c4c1e15c0db9
+thing     md127p2: partition on md127, boot holds "bytes", 1048576 used -1
+            - | part=0f7ec060-a371-4aad-a2a3-2840acc8552d
+thing     md127p3: partition on md127, data holds "xfs", 2097152000 used 114966528 label "BOOT"
+            fs=24c73076-4092-85dd-9d98-686a2dbf6d81 | part=ab0085dc-05d8-410d-bda3-ff8f4f154127
+thing     md127p4: partition on md127, closed holds "bytes", 1048576 used -1
+            - | part=3e809476-451a-4ee9-841b-fd1e11fd0063
+thing     md127p5: partition on md127, data holds "xfs", 104857600 used 294912 label "STATE"
+            fs=8bb7aac8-d931-483f-a531-639a090551c1 | part=ded337d5-4348-4703-bd88-7cd04c09b5f1
+group     md raid1 boot dcb89e17d612eaf1bacb506b7c650137, 12817793024 free -1, on vdb, with md127,vdb, missing 1
+note      bytes: vda2 holds bytes that nothing here knows [vda2]
+note      bytes: vda4 holds bytes that nothing here knows [vda4]
+note      bytes: md127p4 holds bytes that nothing here knows [md127p4]
+note      unread: vdb3 could not be mounted: whether a system is on it is not known [vdb3]
+note      unread: vdb5 could not be mounted: whether a system is on it is not known [vdb5]
+note      missing: the array "boot" misses 1 disk []
+note      clone: vda1 and vdb1 have the same UUID: one is a copy of the other, or both are one [vdb1]
+note      clone: vda3 and vdb3 have the same UUID: one is a copy of the other, or both are one [vdb3]
+note      clone: vda5 and vdb5 have the same UUID: one is a copy of the other, or both are one [vdb5]
+note      clone: vda1 and md127p1 have the same UUID: one is a copy of the other, or both are one [md127p1]
+note      clone: vda3 and md127p3 have the same UUID: one is a copy of the other, or both are one [md127p3]
+note      clone: vda5 and md127p5 have the same UUID: one is a copy of the other, or both are one [md127p5]

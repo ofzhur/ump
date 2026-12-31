@@ -14,3 +14,9 @@ import _ "embed"
 //
 //go:embed survey.sh
 var Survey string
+
+// Erase is erase.sh, the erase of a server's disks: internal/install sends
+// it, for pkg/install's Erase.
+//
+//go:embed erase.sh
+var Erase string

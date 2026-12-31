@@ -1,0 +1,24 @@
+word      has-data
+sentence  xfs "BOOT" and xfs "STATE", at least 115 MB used
+look      rescue, root true, amd64, bios, up 6
+disk      vda: has-data, virtual 12884901888 "" serial-udev=d1
+disk      vdb: has-data, virtual 12884901888 "" serial-udev=d2
+thing     vda: whole-disk on vda, carrier holds "linux_raid_member", 12884901888 used -1 label "talos:boot"
+            md=5e239472c33ac7a7a538d01fdf3ce1b4 | start=vda:0
+thing     vdb: whole-disk on vdb, carrier holds "linux_raid_member", 12884901888 used -1 label "talos:boot"
+            md=5e239472c33ac7a7a538d01fdf3ce1b4 | start=vdb:0
+thing     md127: array on vda,vdb, carrier holds "gpt", 12817793024 used -1
+            md=5e239472c33ac7a7a538d01fdf3ce1b4 fs=5c677364-879c-4688-a7a8-523074025c3c | -
+thing     md127p1: partition on md127, boot holds "vfat", 2203058176 used -1 label "EFI"
+            fs=1234-abcd | part=374bebd2-6e0a-4298-bed4-5e4486f735ba
+thing     md127p2: partition on md127, boot holds "bytes", 1048576 used -1
+            - | part=9bace85c-4691-43d5-8166-1dbf136469b6
+thing     md127p3: partition on md127, data holds "xfs", 2097152000 used 114966528 label "BOOT"
+            fs=24c73076-4092-85dd-9d98-686a2dbf6d81 | part=7c3994a7-d567-4ea2-8c39-3f75f8e01ddb
+thing     md127p4: partition on md127, closed holds "bytes", 1048576 used -1
+            - | part=bf7bd63a-3116-42dd-9dbf-b14096d839a6
+thing     md127p5: partition on md127, data holds "xfs", 104857600 used 294912 label "STATE"
+            fs=4d260d9b-36ca-46f4-9750-2029b33f1686 | part=62e1063c-43da-425e-a06b-6a088a627cbe
+group     md raid1 boot 5e239472c33ac7a7a538d01fdf3ce1b4, 12817793024 free -1, on vda,vdb, with md127,vda,vdb, missing 1
+note      bytes: md127p4 holds bytes that nothing here knows [md127p4]
+note      apart: the disks of the array "boot", vda and vdb, are not in step: one ran alone, or was away, or is still being copied. Each may hold what the other has not, and the first write copies one over the other: mount nothing of it before you have saved what you need (docs/talos.md) []

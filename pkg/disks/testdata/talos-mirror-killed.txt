@@ -1,0 +1,37 @@
+0123456789abcdef0123456789abcdef about
+format	1
+mode	rescue
+uid	0
+arch	x86_64
+firmware	bios
+boot	2816b7d2-59a5-4ff1-86b2-a621a6108b3d
+uptime	29
+now	1798704991
+machine	vendor=QEMU	product=Standard\040PC\040(Q35\040+\040ICH9,\0402009)
+tools	blkid	lvs	mdadm	btrfs	dumpe2fs	xfs_db	sha256sum	timeout
+0123456789abcdef0123456789abcdef devices
+dev	md127	dev=9:127	size=25034752	writes=0	slaves=vda,vdb	virtual=1	md=raid1	mdmeta=1.0	mdmissing=0	rotational=1
+dev	vda	dev=253:0	size=25165824	writes=5533819	rotational=1	vendor=0x1af4	serial=D1	links=by-path/pci-0000:01:00.0\040by-path/virtio-pci-0000:01:00.0\040by-id/virtio-D1
+dev	vdb	dev=253:16	size=25165824	writes=5533819	rotational=1	vendor=0x1af4	serial=D2	links=by-path/virtio-pci-0000:02:00.0\040by-id/virtio-D2\040by-path/pci-0000:02:00.0
+0123456789abcdef0123456789abcdef mounts
+0123456789abcdef0123456789abcdef signatures
+sig	md127	status=2
+sig	vda	status=0	uuid=0f0e0d0c-1b2a-4394-8877-665544332211	sub=ca6ff111-86c8-0a98-75f8-fe09cf775060	label=talos:boot	type=linux_raid_member
+sig	vdb	status=0	uuid=0f0e0d0c-1b2a-4394-8877-665544332211	sub=b84ed5f4-b968-357e-9369-34962c148bdc	label=talos:boot	type=linux_raid_member
+0123456789abcdef0123456789abcdef volumes
+ran	pvs	0
+ran	vgs	0
+ran	lvs	0
+0123456789abcdef0123456789abcdef sets
+array	md127	level=raid1	devices=2	uuid=0f0e0d0c:1b2a4394:88776655:44332211	name=talos:boot
+member	vda	level=raid1	devices=2	name=talos:boot	uuid=0f0e0d0c:1b2a4394:88776655:44332211
+member	vdb	level=raid1	devices=2	name=talos:boot	uuid=0f0e0d0c:1b2a4394:88776655:44332211
+0123456789abcdef0123456789abcdef unmounted
+0123456789abcdef0123456789abcdef systems
+0123456789abcdef0123456789abcdef samples
+sample	md127	75497472	75497472	16767061	c5fc1f542bfe0d04761901e9fde60e41c4d21051a64f5f7294f5e7f607dc5dcc
+0123456789abcdef0123456789abcdef writes
+writes	md127	0
+writes	vda	5533819
+writes	vdb	5533819
+0123456789abcdef0123456789abcdef end ok

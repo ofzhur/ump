@@ -23,7 +23,9 @@ to one disk, with the machine configuration beside it, see
 server for `ump server disks` and the Go library (`pkg/disks`), and
 writes nothing. It is compiled into them (`embed.go`) and goes to the
 server over SSH with each look, so it is not in the storage, and
-nothing is uploaded when it changes.
+nothing is uploaded when it changes. [`erase.sh`](erase.sh) goes the same
+way: it is the erase of the library
+([erasing disks](../docs/library.md#erasing-disks)).
 
 ## What it does
 

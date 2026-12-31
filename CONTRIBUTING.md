@@ -31,7 +31,9 @@ writable (the group `kvm`) to be fast. ump builds no image of Talos:
 `images/talos/build.sh VERSION` writes its manifests, and `make
 talos-test` installs it in QEMU and starts it, which every new minor
 version of Talos has to pass before its manifests are uploaded
-([Talos](images/talos/README.md)). See
+([Talos](images/talos/README.md)). A change of `install/erase.sh` has to
+pass `make erase-test` (QEMU, about 40 minutes) and `make erase-loop-test`
+(loop devices, as root or in a privileged container). See
 [the rescue image](images/rescue/README.md) and
 [the base images](images/base/README.md).
 

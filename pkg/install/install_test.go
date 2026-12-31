@@ -146,6 +146,7 @@ func TestCheck(t *testing.T) {
 		}, false, "ubuntu-26.04 with a layout that takes a finished image, as Talos alone is installed"},
 		{"a machine configuration for another system", func(in *Installation) { in.MachineConfig = []byte("version: v1alpha1\n") }, true, "install: a machine configuration (MachineConfig, NetworkFromConfig) is Talos's, and the specification's OS is ubuntu-26.04"},
 		{"a network of one", func(in *Installation) { in.NetworkFromConfig = true }, true, "is Talos's, and the specification's OS is ubuntu-26.04"},
+		{"a provider ID for another system", func(in *Installation) { in.ProviderID = "meshi://hetzner-robot/2345678" }, true, "install: a provider ID (ProviderID) goes into the machine configuration of Talos, and the specification's OS is ubuntu-26.04"},
 		{"keep-data", func(in *Installation) { in.KeepData = true }, false, "keep-data"},
 		{"keep-data layout", func(in *Installation) { in.Spec.Layout = &profile.Layout{Name: "keep-data"} }, false, "keep-data"},
 		{"unattended", func(in *Installation) { in.Unattended = true }, false, "unattended installation"},

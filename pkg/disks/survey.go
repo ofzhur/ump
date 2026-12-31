@@ -345,6 +345,10 @@ const (
 	// NoteMissing: a part of a group, or what something needs, is not
 	// here, or a ZFS pool is not whole.
 	NoteMissing = "missing"
+	// NoteApart: the disks of a mirror are all here, and not all of them in
+	// step: one may hold what the others have not. Where the system that runs
+	// has mounted something of it, the note is NoteMissing.
+	NoteApart = "apart"
 	// NoteTwice: one disk under several names.
 	NoteTwice = "twice"
 	// NoteClone: two things with the same identity on different disks.
