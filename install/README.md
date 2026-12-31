@@ -750,9 +750,10 @@ partition named `STATE`, where Talos looks for it at its first start.
    it holds: a RAID volume, a mirror, a volume with snapshots, one that
    `pvmove` was moving, a thin one whose pool lies on such a volume or
    behind a cache, an array with a journal or a partial parity log, or one
-   whose shape was being changed. So is an array that does not start, and
-   a disk that cannot be read. User volumes of Talos (`u-…`) stay, and the
-   plan names them.
+   whose shape was being changed. So is an array that does not start, such
+   as one that Talos 1.15 made (its Linux is newer than the rescue
+   system's), and a disk that cannot be read. User volumes of Talos (`u-…`)
+   stay, and the plan names them.
 
    A disk that got a new partition table or a file system may still hold
    an old one, which Linux does not use any more: a GPT without the MBR

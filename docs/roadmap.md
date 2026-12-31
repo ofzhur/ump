@@ -173,8 +173,11 @@ As of December 2026, ump does what the [README](../README.md) and the
   storage (`ofzhur.ansible.facts`) and the server's own secrets, so
   that a server provisioned by ump stays configured
   ([provisioning](provisioning.md#servers-that-pull)).
-- **Talos, the rest.** Real servers: a dedicated server with several
-  disks, a cluster of more than one node ([what was
+- **Talos, the rest.** A mirror of two equal disks for Talos itself, made by
+  ump when it installs: planned and agreed, not built. Talos can run from
+  a mirror, but today ump puts it on one disk ([what a second disk can
+  do](talos.md#a-second-disk)). Real servers: a dedicated server with
+  several disks, a cluster of more than one node ([what was
   tried](talos.md#what-was-tried)).
 - **More images.** Ubuntu, Debian, NixOS, Arch Linux, CachyOS and
   FreeBSD are there; cloud-init images may follow, with a userdata type
