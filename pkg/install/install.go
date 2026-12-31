@@ -127,6 +127,15 @@ type Installation struct {
 	// gets the server's either way. Only with Talos; at Hetzner Cloud it says
 	// nothing, since Talos asks the provider there.
 	NetworkFromConfig bool
+	// ProviderID is the provider ID that the machine's node gets in its
+	// cluster (spec.providerID of the Node): what a program knows it by, as
+	// Cluster API does. The installation puts it into MachineConfig as it
+	// is, so the node is registered with it. A file that has the same one
+	// keeps it, and Check refuses another one there: a node's ID cannot be
+	// changed. Check also refuses an ID that is blank, has more than 512
+	// characters, or one that cannot be printed. Empty: nothing is added.
+	// Only with Talos.
+	ProviderID string
 	// Half is what an earlier installation with the same decision wrote
 	// to (Checkpoint.Written), where it may have written
 	// (Checkpoint.MayHaveWritten): what it left on those disks may be
@@ -514,6 +523,8 @@ func (in *Installation) check(installed bool) error {
 		return fmt.Errorf("%w: %s with a layout that takes a finished image, as Talos alone is installed", ErrNotCovered, spec.OS)
 	case len(in.MachineConfig) > 0 || in.NetworkFromConfig:
 		return fmt.Errorf("install: a machine configuration (MachineConfig, NetworkFromConfig) is Talos's, and the specification's OS is %s", spec.OS)
+	case in.ProviderID != "":
+		return fmt.Errorf("install: a provider ID (ProviderID) goes into the machine configuration of Talos, and the specification's OS is %s", spec.OS)
 	}
 	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
 		if in.isTalos() {
@@ -1091,7 +1102,7 @@ func FromRunningSystem(in *Installation, user string, hostKey ssh.PublicKey) (Ch
 // first finishes the first checkpoint of the installation.
 func (in *Installation) first(cp *Checkpoint) error {
 	if in.isTalos() {
-		cp.Format, cp.Talos = CheckpointFormatTalos, &TalosCheckpoint{Config: configSum(in.MachineConfig)}
+		cp.Format, cp.Talos = CheckpointFormatTalos, &TalosCheckpoint{Config: in.configSum()}
 	}
 	return cp.decided(in.Disks != nil)
 }
