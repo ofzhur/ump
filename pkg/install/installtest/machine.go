@@ -1314,7 +1314,7 @@ func (m *Machine) installLocked(spec installSpec, keep *keepPlan) error {
 	}
 	if spec.isTalos() {
 		// no users, no SSH, and nothing of it can be read afterwards
-		facts = talosFacts(spec)
+		facts = talosFacts(spec, m.arrayLocked(spec))
 		m.inst, m.rec = &installed{spec: spec, facts: facts}, &record{facts: facts}
 		return nil
 	}

@@ -68,8 +68,10 @@ type Difference struct {
 }
 
 // Written is what an installation that began to write left: the disks, and
-// the GUIDs that it gave their partition tables. Another attempt with the
-// same decision passes it to Check.
+// the GUIDs that it gave their partition tables. A mirror of whole disks has
+// one of these GUIDs as the UUID of its array, and as that of the table in it;
+// its disks have no table of their own. Another attempt with the same decision
+// passes it to Check.
 type Written struct {
 	Disks  []DiskRef `json:"disks"`
 	Tables []string  `json:"tables"`
@@ -232,6 +234,7 @@ type compare struct {
 	// them for each pair takes minutes.
 	here, then map[string]*content
 	halves     map[string]bool     // leftBy, by the key of a disk
+	mirrors    map[string]string   // the UUID of the array that a whole disk is a part of, by the key of the disk
 	on         map[string][]string // written, by the key of a thing
 	lay        map[*Item]map[string]bool
 	parts      map[string]int // how many partitions have a GUID
@@ -253,7 +256,7 @@ func (d *Decision) compare(now *Survey, half *Written) *compare {
 		now = &Survey{}
 	}
 	c := &compare{d: d, now: now, x: now.lookup(), half: half, use: map[string]string{}, at: map[string]string{}, left: map[string]bool{},
-		here: map[string]*content{}, then: map[string]*content{}, halves: map[string]bool{}, on: map[string][]string{}, lay: map[*Item]map[string]bool{}, parts: map[string]int{},
+		here: map[string]*content{}, then: map[string]*content{}, halves: map[string]bool{}, mirrors: map[string]string{}, on: map[string][]string{}, lay: map[*Item]map[string]bool{}, parts: map[string]int{},
 		twice: map[Identity]bool{}, copied: map[Identity]bool{}, covers: map[string]*cover{}, told: map[string]bool{}}
 	for i := range d.Gone {
 		c.items = append(c.items, namesOf(d.Gone[i].Kind, d.Gone[i].Contents))
@@ -270,6 +273,11 @@ func (d *Decision) compare(now *Survey, half *Written) *compare {
 	for i := range now.Things {
 		t := &now.Things[i]
 		c.parts[id(t.Place, IDPartition)]++
+		if t.Kind == KindWholeDisk && t.Holds == "linux_raid_member" {
+			for _, k := range t.On {
+				c.mirrors[k] = id(t.Contents, IDArray)
+			}
+		}
 		if !listed(t) {
 			continue // as in the decision, which has no word about it
 		}
@@ -526,8 +534,9 @@ func (c *compare) usable() {
 
 // leftBy says whether a disk is as an earlier attempt left it: it is one
 // that the attempt wrote to, its partition table has a GUID that the
-// attempt gave, or it has no table and nothing with a name, and nobody
-// uses it: no system runs from it, and nothing on it is mounted.
+// attempt gave, or it has no table and nothing with a name but the attempt's
+// mirror, and nobody uses it: no system runs from it, and nothing on it is
+// mounted.
 func (c *compare) leftBy(b *Disk) bool {
 	v, ok := c.halves[b.Key]
 	if !ok {
@@ -550,16 +559,54 @@ func (c *compare) findLeft(b *Disk) bool {
 		return false
 	}
 	if b.Table != "" {
-		return c.given(b)
+		return c.gave(b.Table)
+	}
+	if array := c.mirrors[b.Key]; c.gave(array) {
+		return c.onlyMirror(b, array)
 	}
 	return !slices.ContainsFunc(c.now.Things, func(t Thing) bool {
 		return slices.Contains(t.On, b.Key) && t.Role != RoleEmpty && (t.Kind != KindWholeDisk || t.Holds != HoldsBytes)
 	})
 }
 
-// given says whether the earlier attempt made the disk's partition table.
-func (c *compare) given(b *Disk) bool {
-	return c.half != nil && b.Table != "" && slices.ContainsFunc(c.half.Tables, func(t string) bool { return strings.EqualFold(t, b.Table) })
+// onlyMirror says whether a disk without a table has nothing but the mirror
+// that the earlier attempt made: in the array lies the attempt's own table,
+// or nothing with a name. That the disk is a part of the array does not say
+// so. The superblock is at the disk's end, where it stays when a person
+// writes an image on the disk, or gives it another table. What the array has
+// the kernel may show on the disk as well: such partitions have the GUIDs of
+// those under a table that the attempt made.
+func (c *compare) onlyMirror(b *Disk, array string) bool {
+	own := map[string]bool{}
+	for i := range c.now.Things {
+		t := &c.now.Things[i]
+		if part := id(t.Place, IDPartition); part != "" && slices.ContainsFunc(t.On, func(k string) bool {
+			on, under := c.x.disk[k], c.x.thing[k]
+			return on != nil && c.gave(on.Table) || under != nil && under.Kind == KindArray && c.gave(id(under.Contents, IDFS))
+		}) {
+			own[part] = true
+		}
+	}
+	return !slices.ContainsFunc(c.now.Things, func(t Thing) bool {
+		switch {
+		case t.Role == RoleEmpty:
+			return false
+		case t.Kind == KindArray && id(t.Contents, IDArray) == array:
+			return t.Holds != HoldsBytes && !c.gave(id(t.Contents, IDFS))
+		}
+		return slices.Contains(t.On, b.Key) && t.Kind != KindWholeDisk && !own[id(t.Place, IDPartition)]
+	})
+}
+
+// given says whether the earlier attempt made the disk's partition table,
+// or the mirror that the whole disk is a part of: then it is one of the
+// disks that the attempt wrote to, whatever is on it now.
+func (c *compare) given(b *Disk) bool { return c.gave(b.Table) || c.gave(c.mirrors[b.Key]) }
+
+// gave says whether a partition table or an array has a GUID that the
+// earlier attempt gave. That of an array has no dashes.
+func (c *compare) gave(uuid string) bool {
+	return c.half != nil && uuid != "" && slices.ContainsFunc(c.half.Tables, func(t string) bool { return strings.EqualFold(t, uuid) || hexOnly(t) == uuid })
 }
 
 // wroteTo says whether a disk is one that the earlier attempt wrote to. One

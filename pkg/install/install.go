@@ -136,6 +136,13 @@ type Installation struct {
 	// characters, or one that cannot be printed. Empty: nothing is added.
 	// Only with Talos.
 	ProviderID string
+	// TalosMirror makes the two disks that the decision (Disks, of the way
+	// disks) has for the system a mirror: each gets all of Talos, and either
+	// may die. Without it two disks are refused. The storage must hold an
+	// installer that can, and Talos 1.14.5 or newer: CheckStorage. The machine
+	// configuration may have no software RAID (RAIDArrayConfig) but the one
+	// that the installer adds, "boot". Only with Talos.
+	TalosMirror bool
 	// Half is what an earlier installation with the same decision wrote
 	// to (Checkpoint.Written), where it may have written
 	// (Checkpoint.MayHaveWritten): what it left on those disks may be
@@ -374,8 +381,9 @@ var (
 	// rescue system set up with a private key file (Linode's, through the
 	// Lish console), and an image of UMP's rescue system without the
 	// installer's runner where DetachedOnly is set. For Talos also a
-	// decision about the disks that is missing or has two disks for the
-	// system, a network in the machine configuration that leaves the server
+	// decision about the disks that is missing, or has two disks for the
+	// system without TalosMirror, or any other number with it, a network in
+	// the machine configuration that leaves the server
 	// without its address, and a storage that does not have the version for
 	// the machine (CheckStorage). With a decision about
 	// the disks (Installation.Disks) also one whose way this version does
@@ -525,6 +533,8 @@ func (in *Installation) check(installed bool) error {
 		return fmt.Errorf("install: a machine configuration (MachineConfig, NetworkFromConfig) is Talos's, and the specification's OS is %s", spec.OS)
 	case in.ProviderID != "":
 		return fmt.Errorf("install: a provider ID (ProviderID) goes into the machine configuration of Talos, and the specification's OS is %s", spec.OS)
+	case in.TalosMirror:
+		return fmt.Errorf("install: a mirror for Talos (TalosMirror) is Talos's, and the specification's OS is %s", spec.OS)
 	}
 	if in.KeepData || spec.Layout != nil && spec.Layout.Name == iprof.KeepDataLayout {
 		if in.isTalos() {

@@ -160,6 +160,9 @@ type talosPart struct {
 	HostRoute     bool     `json:"host_route"`
 	EraseOthers   bool     `json:"erase_others"`
 	VolumeLabels  []string `json:"volume_labels"`
+	// Mirror is left out where it is off: an installer from before it
+	// refuses a key that it does not know, and gets today's input.
+	Mirror bool `json:"mirror,omitempty"`
 }
 
 // TalosPlan is what the installer gets for Talos: the finished machine
@@ -286,6 +289,10 @@ func (p *TalosPlan) Info() talos.Info { return p.config.Info() }
 // Authorities are the certificates of the authorities that sign the
 // machine's own (talos.MachineConfig.Authorities).
 func (p *TalosPlan) Authorities() []*x509.Certificate { return p.config.Authorities() }
+
+// SetMirror says, before Input, whether the installer makes the two disks
+// for the system a mirror.
+func (p *TalosPlan) SetMirror(on bool) { p.part.Mirror = on }
 
 // Says are lines for the person who installs. They hold no secret.
 func (p *TalosPlan) Says() []string { return slices.Clone(p.says) }

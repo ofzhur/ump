@@ -127,49 +127,80 @@ func partOf(t *testing.T, input []byte) (part map[string]any, config string) {
 	return all.Talos, string(data)
 }
 
-// TestTalosInput: the installer's input is the example that install.sh is
-// tested with, but for the machine configuration.
+// TestTalosInput: the installer's input is the examples that install.sh is
+// tested with, but for the machine configuration: Talos on one disk, and as a
+// mirror on two.
 func TestTalosInput(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "talos-spec.json"))
-	if err != nil {
-		t.Fatal(err)
+	for file, mirror := range map[string]bool{"talos-spec.json": false, "talos-spec-mirror.json": true} {
+		t.Run(file, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want map[string]any
+			if err := json.Unmarshal(data, &want); err != nil {
+				t.Fatal(err)
+			}
+			spec := map[string]any{}
+			for k, v := range want {
+				if k != "talos" {
+					spec[k] = v
+				}
+			}
+			given, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanTalos(parseTalos(t, newTalosCA(t).file(t, talos.ControlPlane, "")), TalosOptions{Provider: "hetzner-robot", Address: netip.MustParseAddr("192.0.2.10"), Hostname: "web-01"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan.SetMirror(!mirror) // (the last word counts)
+			plan.SetMirror(mirror)
+			input, err := plan.Input(given)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, config := partOf(t, input); config != string(plan.config.Bytes()) || !strings.Contains(config, "web-01") {
+				t.Errorf("the machine configuration of the input is not the finished one:\n%s", config)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(input, &got); err != nil {
+				t.Fatal(err)
+			}
+			part := got["talos"].(map[string]any)
+			part["machine_config"] = "bWFjaGluZToK"
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("the input:\n%v\nwant\n%v", got, want)
+			}
+			// an installer from before the mirror refuses a field that it does
+			// not know
+			if _, there := part["mirror"]; there != mirror {
+				t.Errorf("mirror is in the input: %v", there)
+			}
+			for _, bad := range []string{"", "[]", "null", "{"} {
+				if _, err := plan.Input([]byte(bad)); err == nil {
+					t.Errorf("a specification %q is taken", bad)
+				}
+			}
+		})
 	}
-	var want map[string]any
-	if err := json.Unmarshal(data, &want); err != nil {
-		t.Fatal(err)
-	}
-	spec := map[string]any{}
-	for k, v := range want {
-		if k != "talos" {
-			spec[k] = v
+}
+
+// TestTalosExamples: install.sh and this package are tested with the same
+// examples, byte for byte.
+func TestTalosExamples(t *testing.T) {
+	for ours, theirs := range map[string]string{"talos-spec.json": "spec.json", "talos-spec-mirror.json": "spec-mirror.json"} {
+		a, err := os.ReadFile(filepath.Join("testdata", ours))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	given, err := json.Marshal(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := PlanTalos(parseTalos(t, newTalosCA(t).file(t, talos.ControlPlane, "")), TalosOptions{Provider: "hetzner-robot", Address: netip.MustParseAddr("192.0.2.10"), Hostname: "web-01"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, err := plan.Input(given)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, config := partOf(t, input); config != string(plan.config.Bytes()) || !strings.Contains(config, "web-01") {
-		t.Errorf("the machine configuration of the input is not the finished one:\n%s", config)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(input, &got); err != nil {
-		t.Fatal(err)
-	}
-	got["talos"].(map[string]any)["machine_config"] = "bWFjaGluZToK"
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the input:\n%v\nwant\n%v", got, want)
-	}
-	for _, bad := range []string{"", "[]", "null", "{"} {
-		if _, err := plan.Input([]byte(bad)); err == nil {
-			t.Errorf("a specification %q is taken", bad)
+		b, err := os.ReadFile(filepath.Join("..", "..", "images", "testdata", "talos", theirs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(a, b) {
+			t.Errorf("images/testdata/talos/%s and internal/install/testdata/%s differ", theirs, ours)
 		}
 	}
 }

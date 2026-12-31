@@ -280,10 +280,17 @@ type talosSpec struct {
 	HostRoute     bool      `json:"host_route"`
 	EraseOthers   bool      `json:"erase_others"`
 	VolumeLabels  *[]string `json:"volume_labels"`
+	Mirror        bool      `json:"mirror"`
 }
 
 // isTalos says whether the specification is Talos's.
 func (s installSpec) isTalos() bool { return strings.HasPrefix(s.OS, "talos") }
+
+// isMirror says whether it puts Talos on two disks as a mirror.
+func (s installSpec) isMirror() bool {
+	p, _ := s.talosPart(false)
+	return p != nil && p.Mirror
+}
 
 // talosPart reads the part talos, and says why the installer refuses it, as
 // install.sh words it; empty when it does not.
@@ -313,7 +320,9 @@ func (s installSpec) talosPart(checked bool) (*talosSpec, string) {
 		return nil, bad + "volume_labels is not a list"
 	case p.EraseOthers && checked:
 		return nil, "install.sh: erase_others does not go with --checked: erase names the disks"
-	case checked && len(s.Disks) != 1:
+	case p.Mirror && len(s.Disks) != 2:
+		return nil, fmt.Sprintf("install.sh: a mirror takes two disks, and the specification names %d", len(s.Disks))
+	case checked && !p.Mirror && len(s.Disks) != 1:
 		return nil, "install.sh: Talos takes one disk, and the specification names " + fmt.Sprint(len(s.Disks))
 	}
 	return &p, ""
@@ -322,8 +331,9 @@ func (s installSpec) talosPart(checked bool) (*talosSpec, string) {
 // talosSchematic is the one of Talos's own images.
 const talosSchematic = "376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba"
 
-// talosFacts are the installer's record of a Talos.
-func talosFacts(spec installSpec) map[string]string {
+// talosFacts are the installer's record of a Talos. array is the UUID of its
+// mirror.
+func talosFacts(spec installSpec, array string) map[string]string {
 	p, _ := spec.talosPart(false)
 	if p == nil {
 		return nil // (refused before)
@@ -336,6 +346,9 @@ func talosFacts(spec installSpec) map[string]string {
 		"os": spec.OS, "image_version": strings.TrimPrefix(spec.OS, "talos-") + ".0", "installed": "2026-12-29T12:00:00Z",
 		"layout": "inline", "disks": disk, "boot_disk": disk, "hostname": spec.Hostname,
 		"talos_platform": *p.Platform, "talos_schematic": talosSchematic,
+	}
+	if p.Mirror {
+		facts["disks"], facts["talos_mirror"] = strings.Join(spec.Disks, ","), array
 	}
 	if *p.Network == "add" {
 		facts["interfaces"], facts["uplink"] = "uplink=52:54:00:12:34:56", "uplink"

@@ -1,0 +1,11 @@
+{
+  "os": "talos-1.15", "hostname": "web-01", "timezone": "UTC", "storage": "https://storage.example.com/ump",
+  "kernel": {"mitigations": true, "ipv6": true},
+  "layout": {"name": "inline", "parts": [{"type": "image", "target": ["first"], "size": "all", "filesystem": ""}]},
+  "disks": ["/dev/nvme0n1", "/dev/nvme1n1"], "users": [], "userdata": [],
+  "firewall": {"policy": "accept", "allow": []}, "network": {"rename": false}, "profile": {"name": "talos-1.15"},
+  "talos": {
+    "platform": "metal", "machine_config": "bWFjaGluZToK", "network": "add", "address": "", "host_route": true,
+    "erase_others": false, "volume_labels": [], "mirror": true
+  }
+}
