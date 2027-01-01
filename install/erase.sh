@@ -31,11 +31,17 @@
 # were not empty, both with commas. The answer is lines "ump-erase", a tab and
 # words; the last one is "end".
 #
-# The order of an erase: the first and the last MiB of all disks, so that
-# nothing starts from them any more; then all small partitions, where Talos
-# has its keys; then each disk as a whole, side by side. A discard counts
-# only when the places that held something right before it read back empty;
-# else, and where these are not known, every byte is overwritten.
+# The order of an erase: what starts the old system, on all disks; then the
+# first and the last MiB of all disks, where the partition tables are; then all
+# small partitions, where Talos has its keys; then each disk as a whole, side
+# by side. A discard counts only when the places that held something right
+# before it read back empty; else, and where these are not known, every byte is
+# overwritten.
+#
+# So the old system is whole until nothing starts it any more. A Talos that
+# starts and does not find its configuration is open to everybody, and one on a
+# mirror starts from either disk: an erase that was cut off when the first was
+# empty and the second not would leave just that.
 #
 # Whoever may write to a disk has the file "lock" open and locked, the dd and
 # the blkdiscard of an erase too: when the lock is free, nothing writes, also
@@ -204,12 +210,17 @@ gpt() {
 		}'
 }
 
+# sector: $lb, the bytes of a sector as the partition table counts them
+sector() {
+	lb=512
+	! rd "$root/sys/class/block/$name/queue/logical_block_size" || lb=$R
+}
+
 # begins: what the disk begins with, as gpt says it. When the first 4 KiB are
 # empty the GUID is that of the GPT at the end of the disk: so one is known
 # whose first MiB was overwritten, or half of it, and whose last one was not.
 begins() {
-	lb=512
-	! rd "$root/sys/class/block/$name/queue/logical_block_size" || lb=$R
+	sector
 	set -- $(gpt 0 "$lb")
 	if [ "$1" = blank ]; then
 		set -- $(gpt $((size - 8192)) $((8192 - lb)))
@@ -747,24 +758,31 @@ failed() { note failed "$1" "$2"; }
 items() { [ "$1" = - ] || printf '%s\n' "$1" | tr , '\n'; }
 
 # gate N SECONDS: opens gate N once all disks have come to it, or without the
-# late ones after a time: a disk that hangs keeps no other from its erase
+# late ones after a time: a disk that hangs keeps no other from its erase. The
+# gates after the first do not wait a second time for one that was late ($late).
+late=
 gate() {
 	g_i=0
-	while [ $g_i -lt $((50 + $2)) ]; do
-		g_n=1
-		while [ $g_n -le $total ] && [ -e "$d/at.$1.$g_n" ]; do g_n=$((g_n + 1)); done
-		[ $g_n -le $total ] || break
+	while :; do
+		g_n=1 g_late=
+		while [ $g_n -le $total ]; do
+			case "$late " in *" $g_n "*) ;; *) [ -e "$d/at.$1.$g_n" ] || g_late="$g_late $g_n" ;; esac
+			g_n=$((g_n + 1))
+		done
+		[ -n "$g_late" ] && [ $g_i -lt $((50 + $2)) ] || break
 		g_i=$((g_i + 1))
 		moment $g_i
 	done
 	if [ "$1" = 1 ]; then
 		for x in "$d"/why.*; do ! rd "$x" || return 1; done
+	else
+		late=$late$g_late
 	fi
 	: >"$d/gate.$1"
 }
 
 # pass N: this disk has come to gate N, and waits for it to open. 1: the
-# erase does not begin.
+# erase does not begin, or nobody is there who opens it.
 pass() {
 	: >"$d/at.$1.$n"
 	p_i=0
@@ -813,18 +831,123 @@ life() {
 	x=$(ready)
 	[ -z "$x" ] || { unfit "$x"; return; }
 	pass 1 || return 0
+	disarm
+	# (when nobody opens it, another disk may still start the old system)
+	pass 2 || return 0
 	sound=1
 	ends || sound=0
 	blockdev --rereadpt "$at" >/dev/null 2>&1
 	flock -u 8
-	pass 2
+	pass 3
 	smalls || sound=0
 	if [ $sound = 1 ]; then
 		: >"$d/cut.$n"
 		case $phase in zeros) note zeros "$from" ;; *) note unbootable 0 ;; esac
 	fi
-	pass 3
+	pass 4
 	whole
+}
+
+# partitions FROM UPTO: those in the GPT of the disk, or of a part of it that
+# has one of its own: a line "KIND AT BYTES" each. KIND is 1 for an EFI system
+# partition, 2 for one that a BIOS starts from (GRUB's, FreeBSD's), 3 for BOOT
+# beside STATE, where Talos has its kernel for a BIOS, and 4 for any other; but
+# nothing else of a Talos is named. Of the two tables it is the one that
+# firmware takes: the first whose entries have the sum that its header says.
+# Where neither has, it is the first that has a header. Never both: an old
+# one at the end of the disk may name places where META and STATE are now.
+partitions() {
+	use=
+	for x in $(($1 + lb)) $(($2 - lb)); do
+		# (it says itself where it is: one that an array left at the end of its
+		# disk says something else.) Where the entries are, how many bytes, of
+		# 256 as Linux has it, how many each has, and their sum
+		set -- "$1" "$2" $(get "$x" "$lb" | od -An -v -tx1 | awk -v here="$x" -v from="$1" -v upto="$2" -v lb="$lb" "$numbers"'
+			END {
+				at = from + num(72, 8) * lb; each = num(84, 4); all = num(80, 4) * each
+				if (hex(0, 8) == "4546492050415254" && from + num(24, 8) * lb == here && each >= 128 && at < upto) printf "%.0f %.0f %.0f %s", at, (all > 32768 ? 32768 : all), each, hex(88, 4)
+			}')
+		[ $# = 6 ] || continue
+		use=${use:-$3 $4 $5}
+		[ "$(crc "$3" "$4")" != "$6" ] || { use="$3 $4 $5"; break; }
+	done
+	set -- "$1" "$2" $use
+	[ $# = 5 ] || return 0
+	get "$3" $((($4 + lb - 1) / lb * lb)) | od -An -v -tx1 | awk -v from="$1" -v upto="$2" -v lb="$lb" -v each="$5" "$numbers"'
+		END {
+			for (e = 0; e + 128 <= n; e += each) if (hex(e + 56, 12) == "530054004100540045000000") talos = 1
+			for (e = 0; e + 128 <= n; e += each) {
+				type = hex(e, 16); name = hex(e + 56, 12)
+				if (type == "28732ac11ff8d211ba4b00a0c93ec93b") kind = 1
+				else if (type == "4861682149646f6e744e656564454649" || type == "9d6bbd83417fdc11be0b001560b84f0f") kind = 2
+				else if (talos && name == "42004f004f00540000000000") kind = 3
+				else if (talos || type !~ /[1-9a-f]/) continue
+				else kind = 4
+				at = from + num(e + 32, 8) * lb; end = from + (num(e + 40, 8) + 1) * lb
+				if (end > upto) end = upto
+				if (at > from && at < end) printf "%d %.0f %.0f\n", kind, at, end - at
+			}
+		}'
+}
+
+# crc FROM BYTES: the CRC-32 of a part of the disk in hex, as a GPT has it:
+# gzip writes the same one behind what it packs
+crc() { get "$1" "$2" | gzip -c 2>/dev/null | tail -c 8 | od -An -v -tx1 | tr -d ' \n' | sed 's/........$//'; }
+
+# mbr AT [EXTENDED DEPTH]: the partitions of a disk that has an MBR and no GPT,
+# in the same way: 1 for an EFI system partition, 4 for any other. An extended
+# one begins with a sector of this kind too, which has one partition and says
+# where the next such sector is, counted from where the extended one (EXTENDED)
+# begins. Nothing where a partition of the type ee stands for a GPT, and where
+# a boot sector has something else in the place of the partitions.
+mbr() {
+	get "$1" "$lb" | od -An -v -tx1 | awk -v at="$1" -v extended="$2" -v upto="$size" -v lb="$lb" "$numbers"'
+		END {
+			if (b[510] b[511] != "55aa") exit
+			for (e = 446; e < 510; e += 16) if (b[e] != "00" && b[e] != "80" || b[e + 4] == "ee") exit
+			for (e = 446; e < 510; e += 16) {
+				type = b[e + 4]; kind = (type == "05" || type == "0f" || type == "85") ? 5 : type == "ef" ? 1 : 4
+				from = (kind == 5 ? extended : at) + num(e + 8, 4) * lb; end = from + num(e + 12, 4) * lb
+				if (end > upto) end = upto
+				if (type == "00" || from <= at || from >= end || kind == 5 && at > 0 && more++) continue
+				printf "%d %.0f %.0f\n", kind, from, end - from
+			}
+		}' | while read -r kind at_x len_x; do
+		if [ "$kind" != 5 ]; then echo "$kind $at_x $len_x"
+		elif [ "${3:-0}" -lt $most ]; then mbr "$at_x" "${2:-$at_x}" $((${3:-0} + 1)); fi
+	done
+}
+
+# what awk needs for these: b, the n bytes that od gives; hex, some of them as
+# digits; and num, a number, which has its last byte first
+numbers='
+	{ for (i = 1; i <= NF; i++) b[n++] = $i }
+	function hex(at, len,   r) { while (len-- > 0) r = r b[at++]; return r }
+	function digit(x, i) { return index("0123456789abcdef", substr(x, i, 1)) - 1 }
+	function num(at, len,   r) { while (len-- > 0) r = r * 256 + digit(b[at + len], 1) * 16 + digit(b[at + len], 2); return r }'
+
+# starters: what starts the system on the disk, as mbr or partitions says it, in
+# the order in which it goes. It is read from the disk: the kernel may show no
+# partitions of one that is half of a mirror. Half of a mirror over partitions
+# begins with a table of its own, and UEFI starts from what that names too. A
+# GPT beside an MBR with partitions is an old one, which no firmware reads.
+starters() {
+	sector
+	x=$(mbr 0)
+	if [ -n "$x" ]; then printf '%s\n' "$x"; else partitions 0 "$size"; fi | while read -r kind at_x len_x; do
+		echo "$kind $at_x $len_x"
+		[ "$kind" != 4 ] || partitions "$at_x" $((at_x + len_x))
+	done | awk '$1 < 4' | sort -k 1,1n -k 2,2n
+}
+
+# disarm: nothing starts from the disk any more, and all the rest of it is as it
+# was. The first MiB of a partition is enough: there a file system has its head,
+# and a boot loader its beginning. A disk that takes no zeros there goes on.
+disarm() {
+	starters | while read -r _ at_x len_x; do
+		[ "$len_x" -le $mib ] || len_x=$mib
+		zero "$at_x" "$len_x" 1M
+	done
 }
 
 # ends: the first and the last MiB, where the partition tables are
@@ -975,7 +1098,7 @@ run() {
 				# (it cannot even be opened: the others can)
 				! pass 1 || failed 0 "it cannot be opened"
 			fi
-			for x in 1 2 3; do : >"$d/at.$x.$n"; done
+			for x in 1 2 3 4; do : >"$d/at.$x.$n"; done
 		} &
 	done <"$d/job"
 	if ! gate 1 $readies; then
@@ -991,6 +1114,7 @@ run() {
 	fi
 	gate 2 $steps
 	gate 3 $steps
+	gate 4 $steps
 	n=1
 	while [ $n -le $total ] && [ -e "$d/cut.$n" ]; do n=$((n + 1)); done
 	[ $n -le $total ] || : >"$d/unbootable"

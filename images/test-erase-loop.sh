@@ -88,7 +88,7 @@ disk() {
 # plant DISK: the partitions of a Talos disk, small ones and a large one, and
 # secrets in all of them
 plant() {
-	divide "$1" -n 1:0:+40M -c 1:EFI -n 2:0:+1M -c 2:META -n 3:0:+20M -c 3:STATE -n 4:0:0 -c 4:EPHEMERAL
+	divide "$1" -n 1:0:+40M -c 1:EFI -t 1:ef00 -n 2:0:+1M -c 2:META -n 3:0:+20M -c 3:STATE -n 4:0:0 -c 4:EPHEMERAL
 	local p
 	for p in 1 2 3; do yes "$SECRET-$p" | dd of="$1" bs=1M seek="$(($(cat "/sys/class/block/${1##*/}/${1##*/}p$p/start") * 512))" oflag=seek_bytes count=1 iflag=fullblock conv=notrunc,fsync status=none 2>/dev/null || true; done
 	mkfs.ext4 -q -F "${1}p4"
@@ -260,9 +260,9 @@ case_kinds() { # discard, none, lies
 		blank "$d"
 		# (after the discards the disk is told to keep them, by a dd too)
 		case $kind in
-		discard) [ "$(writes dd)" = 6 ] && [ "$(writes blkdiscard)" = 3 ] ;;
-		none) [ "$(writes dd)" = 10 ] && [ "$(writes blkdiscard)" = 0 ] ;;
-		lies) [ "$(writes dd)" = 11 ] && [ "$(writes blkdiscard)" = 3 ] ;;
+		discard) [ "$(writes dd)" = 7 ] && [ "$(writes blkdiscard)" = 3 ] ;;
+		none) [ "$(writes dd)" = 11 ] && [ "$(writes blkdiscard)" = 0 ] ;;
+		lies) [ "$(writes dd)" = 12 ] && [ "$(writes blkdiscard)" = 3 ] ;;
 		esac || fail "$kind: $(writes dd) writes and $(writes blkdiscard) discards"
 	done
 	[ "$(sum "$C")" = "$was" ] || fail "a disk that nobody named is not what it was"

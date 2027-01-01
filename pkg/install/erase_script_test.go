@@ -7,8 +7,10 @@ package install
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"os/exec"
@@ -112,11 +114,11 @@ func newLab(t *testing.T, shell []string, disks ...*labDisk) *lab {
 	for _, d := range []string{"run", "bin", "sys/class/block", "seen"} {
 		os.MkdirAll(l.path(d), 0o755)
 	}
-	for _, name := range []string{"awk", "cat", "mkdir", "mv", "od", "readlink", "rm", "sort", "tr", "wc", "sed", "tail", "ls"} {
+	for _, name := range []string{"awk", "cat", "mkdir", "mv", "od", "readlink", "rm", "sort", "tr", "wc", "sed", "tail", "ls", "gzip"} {
 		l.link(name)
 	}
 	// (a second of the script is a moment here)
-	l.tool("sleep", `exec `+l.look("sleep")+` 0.05`)
+	l.tool("sleep", `echo $PPID >>"$M/sleeps"; exec `+l.look("sleep")+` 0.05`)
 	l.tool("sh", `exec '`+strings.Join(shell, "' '")+`' "$@"`)
 	l.tool("id", `echo 0`)
 	l.lockTools()
@@ -139,6 +141,7 @@ esac
 `+labStop)
 	// the kernel reads the table again: of an empty one no partition is left
 	l.tool("blockdev", `[ "$1" = --rereadpt ] || exit 0
+while [ -e "$M/silent.${2##*/}" ]; do "$SLEEP" 0.05; done
 [ ! -e "$M/busy.${2##*/}" ] || { echo "blockdev: ioctl error on $2: Device or resource busy" >&2; exit 1; }
 [ "$("$DD" if="$2" bs=1024 count=1 2>/dev/null | tr -d '\000' | wc -c)" -gt 0 ] || rm -rf "$M/sys/class/block/${2##*/}/${2##*/}"?* "$M/sys/class/block/${2##*/}"[0-9]`)
 	l.write("count", `c=1
@@ -175,9 +178,12 @@ const labHangs = `echo $$ >>"$M/hanging"; exec "$SLEEP" 1000`
 
 // labDD does what the script asks of dd with a dd that knows no flags, and
 // counts what it writes: number stop-at is the last one, or half of it, and
-// takes the whole erase with it. A disk hangs, cannot be read (unread), takes no
+// takes the whole erase with it. A disk hangs, cannot be read (unread), has a
+// part that cannot be read before it is written to (unreadable), takes no
 // write in a part of it (unwritten), or says that it took one and keeps what
-// it had there (keeps); a part is its first byte and the one after its last.
+// it had there (keeps); a part is its first byte and the one after its last. It
+// notes when a write begins and ends, which on a disk may take a while (late)
+// or have no end (stuck).
 const labDD = `if=- of=- bs=512 count=0 skip=0 seek=0
 for a; do case $a in if=*) if=${a#if=} ;; of=*) of=${a#of=} ;; count=*) count=${a#count=} ;; skip=*) skip=${a#skip=} ;; seek=*) seek=${a#seek=} ;; iflag=*) iflag=${a#iflag=} ;; oflag=*) oflag=${a#oflag=} ;; conv=*) conv=${a#conv=} ;; bs=*) bs=${a#bs=} ;; esac; done
 case $if in "$M"/dev/*)
@@ -187,6 +193,7 @@ case $if in "$M"/dev/*)
 	[ ! -e "$M/unread.$n" ] || { echo "dd: error reading '$if': Input/output error" >&2; exit 1; }
 	[ ! -e "$M/old-dd" ] || case $iflag in *skip_bytes*) echo "dd: invalid input flag: 'skip_bytes'" >&2; exit 1 ;; esac
 	case $iflag in *count_bytes*) ;; *) count=$bs ;; esac
+	if [ -e "$M/unreadable.$n" ] && read -r from to <"$M/unreadable.$n" && [ "$skip" -lt "$to" ] && [ $((skip + count)) -gt "$from" ]; then echo "dd: error reading '$if': Input/output error" >&2; exit 1; fi
 	exec "$DD" if="$if" bs=512 skip=$((skip / 512)) count=$((count / 512)) 2>/dev/null ;;
 esac
 n=${of##*/}
@@ -194,6 +201,9 @@ case ,$conv, in *,fsync,*) ;; *) echo "written and not flushed: $*" >>"$M/wrong"
 [ "$if" != /dev/null ] || { rm -f "$M/volatile.$n"; exit 0; }
 case ,$oflag, in *,direct,*) ;; *) echo "written to the memory of the kernel: $*" >>"$M/wrong" ;; esac
 . "$M/count"
+echo "begins $n $seek $count" >>"$M/writes"
+[ ! -e "$M/late.$n" ] || "$SLEEP" 0.3
+[ ! -e "$M/stuck.$n" ] || { ` + labHangs + `; }
 # touches FILE: whether this write touches the part that a file names
 touches() { [ -e "$1" ] && read -r from to <"$1" && [ "$seek" -lt "$to" ] && [ $((seek + count)) -gt "$from" ]; }
 if touches "$M/unwritten.$n"; then echo "dd: error writing '$of': Input/output error" >&2; exit 1; fi
@@ -205,6 +215,8 @@ kept=
 "$DD" if=/dev/zero of="$of" bs=$b seek=$((seek / b)) count=$((count / b)) conv=notrunc 2>/dev/null
 [ -z "$kept" ] || "$DD" if="$M/kept.$n" of="$of" bs=512 seek=$kept conv=notrunc 2>/dev/null
 rm -f "$M/volatile.$n"
+! touches "$M/unreadable.$n" || rm "$M/unreadable.$n"
+echo "ended $n $seek $count" >>"$M/writes"
 ` + labStop
 
 // labStop is after a write: the last one that there is to be ends the erase.
@@ -324,6 +336,108 @@ func (l *lab) fill(d *labDisk) {
 	}
 }
 
+// labPart is a partition in a table that a test makes, in bytes: its type, as
+// parseGUID takes it, its name, where it begins and how large it is.
+type labPart struct {
+	kind, name string
+	at, size   int64
+}
+
+const (
+	labEFI     = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+	labBIOS    = "21686148-6449-6e6f-744e-656564454649"
+	labFreeBSD = "83bd6b9d-7f41-11dc-be0b-001560b84f0f"
+	labLinux   = "0fc63daf-8483-4772-8e79-3d69d8477de4"
+	labRAID    = "a19d880f-05fc-4d3b-a006-743f0f84911e"
+)
+
+// labTalos is a disk of a Talos node, of so many bytes. Its partitions have
+// another order than they have to go in, and the one for a BIOS is smaller than
+// a MiB, right before META.
+func labTalos(size int64) []labPart {
+	return []labPart{
+		{labLinux, "BOOT", labMiB, 5 * labMiB},
+		{labEFI, "EFI", 6 * labMiB, 3 * labMiB},
+		{labBIOS, "BIOS", 9 * labMiB, labMiB / 2},
+		{labLinux, "META", 9*labMiB + labMiB/2, labMiB},
+		{labLinux, "STATE", 10*labMiB + labMiB/2, 2*labMiB + labMiB/2},
+		{labLinux, "EPHEMERAL", 13 * labMiB, size - 14*labMiB},
+	}
+}
+
+// table makes a disk new, or the size bytes of it from byte from on: a GPT at
+// their beginning, behind the MBR that protects it, and one at their end, for
+// sectors of so many bytes, and something at the beginning and in the middle of
+// each partition. The kernel shows none of them.
+func (l *lab) table(d *labDisk, sector, from, size int64, parts ...labPart) {
+	l.t.Helper()
+	l.put(d, from, make([]byte, size))
+	os.WriteFile(l.path("sys/class/block/"+d.name+"/queue/logical_block_size"), fmt.Appendln(nil, sector), 0o644)
+	for i := range 3 {
+		os.RemoveAll(l.path(fmt.Sprintf("sys/class/block/%s/%s%d", d.name, d.name, i+1)))
+		os.Remove(l.path(fmt.Sprintf("sys/class/block/%s%d", d.name, i+1)))
+	}
+	le := binary.LittleEndian
+	entries := make([]byte, 128*128)
+	for i, p := range parts {
+		e := entries[128*i:]
+		kind, _ := parseGUID(p.kind)
+		copy(e, kind)
+		e[16] = byte(i + 1)
+		le.PutUint64(e[32:], uint64(p.at/sector))
+		le.PutUint64(e[40:], uint64((p.at+p.size)/sector-1))
+		for j, c := range []byte(p.name) {
+			e[56+2*j] = c
+		}
+		if p.at+p.size > p.at && from+p.at+p.size/2 < d.size {
+			l.put(d, from+p.at, []byte(labSecret))
+			l.put(d, from+p.at+min(p.size, labMiB)/2, []byte(labSecret))
+		}
+	}
+	guid, _ := parseGUID(d.table)
+	sum := crc32.ChecksumIEEE(entries)
+	head := func(at, entries int64) []byte {
+		h := make([]byte, sector)
+		copy(h, "EFI PART")
+		le.PutUint64(h[24:], uint64(at/sector))
+		copy(h[56:], guid)
+		le.PutUint64(h[72:], uint64(entries/sector))
+		le.PutUint32(h[80:], 128)
+		le.PutUint32(h[84:], 128)
+		le.PutUint32(h[88:], sum)
+		return h
+	}
+	protects := make([]byte, 66)
+	protects[4], protects[8] = 0xee, 1
+	le.PutUint32(protects[12:], uint32(size/sector-1))
+	protects[64], protects[65] = 0x55, 0xaa
+	l.put(d, from+446, protects)
+	l.put(d, from+sector, head(sector, 2*sector))
+	l.put(d, from+2*sector, entries)
+	l.put(d, from+size-sector-int64(len(entries)), entries)
+	l.put(d, from+size-sector, head(size-sector, size-sector-int64(len(entries))))
+}
+
+// mbr puts an MBR at byte at, with up to four partitions, whose types are bytes
+// in hex. They count from byte at, and what an extended one has next from byte
+// extended.
+func (l *lab) mbr(d *labDisk, at, extended int64, parts ...labPart) {
+	l.t.Helper()
+	b := make([]byte, 66)
+	for i, p := range parts {
+		kind, _ := strconv.ParseUint(p.kind, 16, 8)
+		from := at
+		if kind == 0x0f {
+			from = extended
+		}
+		b[16*i+4] = byte(kind)
+		binary.LittleEndian.PutUint32(b[16*i+8:], uint32((p.at-from)/512))
+		binary.LittleEndian.PutUint32(b[16*i+12:], uint32(p.size/512))
+	}
+	b[64], b[65] = 0x55, 0xaa
+	l.put(d, at+446, b)
+}
+
 // parseGUID gives a GUID in the order of a GPT.
 func parseGUID(s string) ([]byte, error) {
 	var b []byte
@@ -414,7 +528,11 @@ func (l *lab) exec(c *installtest.Command) (int, bool) {
 	// small disks have a large partition, and take more than one step
 	change := [][2]string{{"\nsmall=268435456\n", "\nsmall=8388608\n"}, {"\npiece=1073741824\n", "\npiece=16777216\n"}, {"\ndiscard_piece=17179869184\n", "\ndiscard_piece=33554432\n"}}
 	if l.short {
-		change = append(change, [2]string{"\nlooks=120\n", "\nlooks=100\n"}, [2]string{"\ncloses=60\n", "\ncloses=40\n"}, [2]string{"\nreadies=60\n", "\nreadies=100\n"}, [2]string{"\nsteps=600\n", "\nsteps=60\n"})
+		change = append(change, [2]string{"\nlooks=120\n", "\nlooks=100\n"}, [2]string{"\ncloses=60\n", "\ncloses=40\n"}, [2]string{"\nreadies=60\n", "\nreadies=100\n"}, [2]string{"\nsteps=600\n", "\nsteps=150\n"})
+	} else {
+		// a second is short here, and a busy machine needs more of them until each
+		// disk has said whether something uses it
+		change = append(change, [2]string{"\nreadies=60\n", "\nreadies=2000\n"})
 	}
 	for _, x := range change {
 		if strings.Count(script, x[0]) != 1 {
@@ -698,6 +816,193 @@ func TestEraseCutOff(t *testing.T) {
 				l.blank(a)
 				l.blank(b)
 				l.r.check()
+			})
+		}
+	}
+}
+
+// first checks the order of the writes: these are the first ones on each disk,
+// "DISK BYTE BYTES" each, and all of them are at their end before any other write
+// begins on any disk. The next one on each is its first MiB.
+func (l *lab) first(want ...string) {
+	l.t.Helper()
+	data, _ := os.ReadFile(l.path("writes"))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	of, next := map[string][]string{}, map[string]string{}
+	last, other := -1, len(lines)
+	for i, line := range lines {
+		what, write, _ := strings.Cut(line, " ")
+		disk, _, _ := strings.Cut(write, " ")
+		switch {
+		case slices.Contains(want, write) && what == "ended":
+			last = max(last, i)
+		case slices.Contains(want, write):
+			of[disk] = append(of[disk], write)
+		default:
+			other = min(other, i)
+			if next[disk] == "" {
+				next[disk] = write
+			}
+		}
+	}
+	var got []string
+	for _, d := range l.disks {
+		got = append(got, of[d.name]...)
+		if want := d.name + " 0 " + fmt.Sprint(labMiB); next[d.name] != want {
+			l.t.Errorf("after what starts the old system %q is written, and not %q", next[d.name], want)
+		}
+	}
+	if !slices.Equal(got, want) || last > other {
+		l.t.Errorf("first of all\n%s\nare written, and not\n%s\nand another write begins at line %d of\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), other+1, strings.Join(lines[:min(len(lines), last+4)], "\n"))
+	}
+}
+
+// TestEraseStarters: what starts the old system goes on every disk before
+// anything else goes on any, whichever disk is the slow one: an erase that is
+// cut off leaves a system that starts nowhere, or one that is whole.
+func TestEraseStarters(t *testing.T) {
+	const size = 64 * labMiB
+	talos := func(from int64) []string {
+		return []string{fmt.Sprint(from+6*labMiB, " ", labMiB), fmt.Sprint(from+9*labMiB, " ", labMiB/2), fmt.Sprint(from+labMiB, " ", labMiB)}
+	}
+	for name, c := range map[string]struct {
+		change func(l *lab, d *labDisk)
+		want   []string
+	}{
+		// an array ends before its disk does, and so does its table
+		"a mirror": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size-2*labMiB, labTalos(size-2*labMiB)...)
+		}, talos(0)},
+		"sectors of 4 KiB": {func(l *lab, d *labDisk) {
+			l.table(d, 4096, 0, size, labTalos(size)...)
+		}, talos(0)},
+		"a mirror over partitions": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labPart{labEFI, "esp", labMiB, 4 * labMiB}, labPart{labRAID, "raid", 5 * labMiB, size - 6*labMiB})
+			l.table(d, 512, 5*labMiB, size-7*labMiB, labTalos(size-7*labMiB)...)
+		}, append([]string{fmt.Sprint(labMiB, " ", labMiB)}, talos(5*labMiB)...)},
+		// an erase of before began with the first MiB
+		"only the second table is left": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labTalos(size)...)
+			l.put(d, 0, make([]byte, labMiB))
+		}, talos(0)},
+		// firmware asks the second table when the entries of the first are not
+		// what its header says: here the EFI system partition is another one
+		"a damaged first table": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labTalos(size)...)
+			l.put(d, 1024+128+32, []byte{0, 0x38})
+		}, talos(0)},
+		"a first table that cannot be read": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labTalos(size)...)
+			l.write("unreadable."+d.name, "1024 1536\n")
+		}, talos(0)},
+		"a first table of another place": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labTalos(size)...)
+			end := l.bytes(d)[size-labMiB/2:]
+			l.table(d, 512, 0, size, labPart{labEFI, "efi", 20 * labMiB, 2 * labMiB})
+			l.put(d, 512+24, []byte{7})
+			l.put(d, size-labMiB/2, end)
+		}, talos(0)},
+		// no firmware starts that, as far as anybody knows: the first one counts
+		"two damaged tables": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labPart{labEFI, "efi", 11 * labMiB, 3 * labMiB})
+			end := l.bytes(d)[size-labMiB/2:]
+			l.table(d, 512, 0, size, labTalos(size)...)
+			l.put(d, size-labMiB/2, end)
+			l.put(d, 512+88, []byte{1, 2, 3, 4})
+			l.put(d, size-512+88, []byte{1, 2, 3, 4})
+		}, talos(0)},
+		// the one at the end is from a system before, and has its EFI system
+		// partition where STATE is now
+		"an old second table": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labPart{labEFI, "efi", 11 * labMiB, 3 * labMiB})
+			end := l.bytes(d)[size-labMiB/2:]
+			l.table(d, 512, 0, size-labMiB, labTalos(size-labMiB)...)
+			l.put(d, size-labMiB/2, end)
+		}, talos(0)},
+		// with a GPT from before, whose EFI system partition was where STATE is
+		"a mirror over partitions of an MBR": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labPart{labEFI, "efi", 16 * labMiB, 2 * labMiB})
+			l.table(d, 512, 5*labMiB, size-7*labMiB, labTalos(size-7*labMiB)...)
+			l.put(d, labMiB, []byte(labSecret))
+			l.mbr(d, 0, 0, labPart{"ef", "", labMiB, 4 * labMiB}, labPart{"fd", "", 5 * labMiB, size - 6*labMiB})
+		}, append([]string{fmt.Sprint(labMiB, " ", labMiB)}, talos(5*labMiB)...)},
+		// the third partition of an extended one; the fourth is not in it
+		"a mirror over partitions in an extended one": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size)
+			l.table(d, 512, 30*labMiB, 30*labMiB, labTalos(30*labMiB)...)
+			l.mbr(d, 0, 0, labPart{"83", "", labMiB, 9 * labMiB}, labPart{"0f", "", 10 * labMiB, size - 11*labMiB})
+			l.mbr(d, 10*labMiB, 10*labMiB, labPart{"ef", "", 12 * labMiB, 2 * labMiB}, labPart{"0f", "", 20 * labMiB, 4 * labMiB})
+			l.mbr(d, 20*labMiB, 10*labMiB, labPart{"83", "", 21 * labMiB, 3 * labMiB}, labPart{"0f", "", 29 * labMiB, 32 * labMiB})
+			l.mbr(d, 29*labMiB, 10*labMiB, labPart{"fd", "", 30 * labMiB, 31 * labMiB}, labPart{"0f", "", 10 * labMiB, 32 * labMiB})
+		}, append([]string{fmt.Sprint(12*labMiB, " ", labMiB)}, talos(30*labMiB)...)},
+		"extended partitions without an end": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size)
+			l.mbr(d, 0, 0, labPart{"ef", "", labMiB, labMiB}, labPart{"0f", "", 20 * labMiB, size - 20*labMiB})
+			for i := range int64(40) {
+				at := 20*labMiB + i*4096
+				l.mbr(d, at, 20*labMiB, labPart{"0f", "", at + 4096, labMiB}, labPart{"0f", "", at + 8192, labMiB})
+			}
+			l.mbr(d, 20*labMiB+40*4096, 20*labMiB, labPart{"ef", "", 30 * labMiB, labMiB})
+		}, []string{fmt.Sprint(labMiB, " ", labMiB)}},
+		// the code of a boot sector is where an MBR has its partitions
+		"a file system on the whole disk": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size)
+			l.put(d, 0, make([]byte, labMiB))
+			l.put(d, size-labMiB, make([]byte, labMiB))
+			l.mbr(d, 0, 0, labPart{"ef", "", 4 * labMiB, labMiB}, labPart{"ef", "", 5 * labMiB, labMiB})
+			l.put(d, 446+16, []byte{0xeb})
+		}, nil},
+		"another system": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labPart{labFreeBSD, "boot", labMiB, labMiB / 2}, labPart{labEFI, "efi", 5 * labMiB, 2 * labMiB},
+				labPart{labLinux, "BOOT", 7 * labMiB, 8 * labMiB}, labPart{labLinux, "root", 15 * labMiB, size - 16*labMiB})
+		}, []string{fmt.Sprint(5*labMiB, " ", labMiB), fmt.Sprint(labMiB, " ", labMiB/2)}},
+		// nothing outside of the disk, or of the partition that has the table
+		"a table that lies": {func(l *lab, d *labDisk) {
+			l.table(d, 512, 0, size, labPart{labEFI, "beyond", size - labMiB/2, size}, labPart{labEFI, "outside", 2 * size, labMiB},
+				labPart{labBIOS, "no end", 20 * labMiB, -10 * labMiB}, labPart{labEFI, "the table itself", 0, labMiB}, labPart{labRAID, "raid", 5 * labMiB, 10 * labMiB})
+			l.table(d, 512, 5*labMiB, 10*labMiB, labPart{labEFI, "outside", 12 * labMiB, labMiB})
+			for _, at := range []int64{512, size - 512} {
+				l.put(d, at+80, []byte{0xff, 0xff, 0xff, 0xff})
+			}
+		}, []string{fmt.Sprint(size-labMiB/2, " ", labMiB/2)}},
+	} {
+		for i := range 2 {
+			if i == 1 && !strings.HasPrefix(name, "a mirror") {
+				// (how a table is read has nothing to do with the slow disk)
+				continue
+			}
+			t.Run(fmt.Sprint(name, "/", i), func(t *testing.T) {
+				t.Parallel()
+				a, b := two()
+				l := newLab(t, oneShell(t), a, b)
+				var want []string
+				for _, d := range l.disks {
+					c.change(l, d)
+					for _, w := range c.want {
+						want = append(want, d.name+" "+w)
+					}
+				}
+				l.write("late."+l.disks[i].name, "")
+				if s, err := l.until(func(s EraseState) bool { return s.Unbootable }); err != nil {
+					t.Fatalf("%v %+v", err, s)
+				}
+				// (one of them to its end: the others take long enough)
+				if name == "a mirror" {
+					if s, err := l.until(finished); err != nil {
+						t.Fatalf("%v %+v", err, s)
+					}
+				} else if err := StopErase(context.Background(), l.r.e, &l.cp); err != nil {
+					t.Error(err)
+				}
+				l.first(want...)
+				for _, d := range l.disks {
+					if name == "a mirror" {
+						l.blank(d)
+					}
+					if n := len(l.bytes(d)); n != size {
+						t.Errorf("%s has %d bytes now", d.name, n)
+					}
+				}
 			})
 		}
 	}
@@ -1555,6 +1860,104 @@ func TestEraseHangs(t *testing.T) {
 			}
 			l.blank(b)
 		})
+	}
+}
+
+// TestEraseHangsFirst: a disk hangs when what starts the old system is to go.
+// The others go on without it, and wait for it only once.
+func TestEraseHangsFirst(t *testing.T) {
+	t.Parallel()
+	a, b := two()
+	l := newLab(t, oneShell(t), a, b)
+	l.short = true
+	l.table(b, 512, 0, b.size, labTalos(b.size)...)
+	before := l.bytes(b)
+	l.write("stuck.sdb", "")
+	s, err := l.until(func(s EraseState) bool { return s.Disks[0].Phase == EraseDone })
+	if err != nil || s.Finished || s.Unbootable || s.Disks[1].Phase != EraseWaiting {
+		t.Errorf("%v %+v", err, s)
+	}
+	l.blank(a)
+	pid, _ := os.ReadFile(l.path("run/ump-erase/pid"))
+	sleeps, _ := os.ReadFile(l.path("sleeps"))
+	if n := bytes.Count(sleeps, pid); n < 100 || n >= 200 {
+		t.Errorf("the erase waited %d times, not the 150 or so of one step", n)
+	}
+	if err := StopErase(context.Background(), l.r.e, &l.cp); err != nil {
+		t.Error(err)
+	}
+	if !bytes.Equal(before, l.bytes(b)) {
+		t.Error("something was written to the disk that hangs")
+	}
+	os.Remove(l.path("stuck.sdb"))
+	if s, err := l.until(finished); err != nil || !s.Unbootable {
+		t.Errorf("%v %+v", err, s)
+	}
+	l.blank(b)
+}
+
+// TestEraseLeftAlone: the shell that opens the gates dies, and it alone, while
+// one disk still waits for the other. Nothing more goes on the first then: what
+// starts the old system may be on the other still.
+func TestEraseLeftAlone(t *testing.T) {
+	t.Parallel()
+	a, b := two()
+	l := newLab(t, oneShell(t), a, b)
+	for _, d := range l.disks {
+		l.table(d, 512, 0, d.size, labTalos(d.size)...)
+	}
+	l.write("stuck.sdb", "")
+	if _, err := l.erase(); err != nil {
+		t.Fatal(err)
+	}
+	wait := func(what string, is func() bool) {
+		t.Helper()
+		for start := time.Now(); !is(); time.Sleep(10 * time.Millisecond) {
+			if time.Since(start) > time.Minute {
+				t.Fatal(what)
+			}
+		}
+	}
+	there := func(name string) bool { _, err := os.Stat(l.path(name)); return err == nil }
+	wait("sda does not come to the second gate", func() bool { return there("run/ump-erase/at.2.1") })
+	pid, _ := os.ReadFile(l.path("run/ump-erase/pid"))
+	if err := exec.Command("/bin/kill", "-KILL", strings.TrimSpace(string(pid))).Run(); err != nil {
+		t.Fatal(err)
+	}
+	wait("sda does not come to an end", func() bool { return there("run/ump-erase/at.4.1") })
+	writes, _ := os.ReadFile(l.path("writes"))
+	if n := bytes.Count(writes, []byte("begins sda ")); n != 3 {
+		t.Errorf("%d writes to sda, and not its first three:\n%s", n, writes)
+	}
+}
+
+// TestEraseUnfitLater: a disk answers when the others have gone on without it,
+// and cannot be erased. Nobody waits for it at any gate after that.
+func TestEraseUnfitLater(t *testing.T) {
+	t.Parallel()
+	a, b := two()
+	l := newLab(t, oneShell(t), a, b)
+	l.short = true
+	l.write("busy.sdb", "")
+	l.write("silent.sdb", "")
+	before := l.bytes(b)
+	s, err := l.until(func(s EraseState) bool {
+		if _, err := os.Stat(l.path("run/ump-erase/gate.1")); err == nil {
+			os.Remove(l.path("silent.sdb"))
+		}
+		return s.Disks[0].Phase == EraseDone
+	})
+	l.blank(a)
+	pid, _ := os.ReadFile(l.path("run/ump-erase/pid"))
+	sleeps, _ := os.ReadFile(l.path("sleeps"))
+	if n := bytes.Count(sleeps, pid); n < 100 || n >= 200 {
+		t.Errorf("the erase waited %d times, not the 100 or so of the first gate", n)
+	}
+	if s.Finished || s.Unbootable || s.Disks[1].Phase != EraseFailed || !strings.Contains(s.Disks[1].Reason, "something uses sdb") {
+		t.Errorf("%v %+v", err, s)
+	}
+	if !bytes.Equal(before, l.bytes(b)) {
+		t.Error("something was written to the disk that is used")
 	}
 }
 

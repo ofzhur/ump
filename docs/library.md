@@ -1930,11 +1930,25 @@ err = install.LeaveRescue(ctx, e, &cp)
   written. Then:
   1. What the rescue system opened on these disks is closed: swap,
      mounts, ZFS pools, md arrays, volume groups.
-  2. The first and the last MiB of all disks are overwritten with zeros,
+  2. What starts the old system is overwritten with zeros on all disks:
+     the first MiB of each EFI system partition and each BIOS boot
+     partition, and of Talos's `BOOT`. They are found in the GPT or the
+     MBR of the disk, and in the GPT that a partition begins with that is
+     half of a mirror. Everything else stays as it was until all disks are
+     through this step. So an erase that is cut off leaves an old system
+     that is whole, or none that starts: a Talos that starts without its
+     configuration would let everybody in, and one on a mirror starts from
+     either disk. The exception is a disk that hangs in this step for more
+     than ten minutes, or takes no zeros there: the others go on, and the
+     old system may start from that disk until `Unbootable` is true. A
+     Talos may then be open to everybody.
+  3. The first and the last MiB of all disks are overwritten with zeros,
      then every partition of 256 MiB at most, and all of it is read back.
      Now `Unbootable` is true: no firmware finds a system, and the machine
-     configuration of a Talos node with its keys is gone.
-  3. Each disk is discarded as a whole, all of them side by side, told to
+     configuration of a Talos node with its keys is gone. (The kernel
+     shows no partitions of disks that are a mirror as a whole while it is
+     open: there the keys go with the next step.)
+  4. Each disk is discarded as a whole, all of them side by side, told to
      keep that, and read back.
 - **A discard counts only when it is read back**, from the disk and not
   from the kernel's memory of it: the small partitions as a whole, the
@@ -1944,8 +1958,11 @@ err = install.LeaveRescue(ctx, e, &cp)
   happens where the disk or the rescue system knows no discard, and where
   nothing would prove one, because none of the places is known to hold data
   right before it: a disk whose first MiB was empty already, more than 32
-  small partitions, a record that was lost, or an overwrite that was cut
-  off. An SSD that was blank is therefore overwritten once.
+  small partitions, a record that was lost, an overwrite that was cut off,
+  or a disk where the only data that the look found was what the second
+  step overwrites, as in an EFI system partition of more than 256 MiB with
+  next to nothing in it. An SSD that was blank is therefore overwritten
+  once.
 - **The record** is text of 16 KiB at most (`MaxEraseRecord`): where the
   partitions were, which places held data, and how far the erase came. Of
   what was on a disk it has the GUID of the partition table and nothing
@@ -1992,11 +2009,14 @@ err = install.LeaveRescue(ctx, e, &cp)
   that it could not write.
 - **What hangs.** A disk that does not answer any more holds up no other:
   after two minutes a look counts it as one that cannot be read, and the
-  erase of the others begins and goes on without it. The erase as a whole
-  does not end then, and its phase stays what it was; `StopErase` ends the
-  erase, once the disk lets go. While somebody's start waits for something,
-  the other calls find nothing new; after five minutes they say with
-  `ErrFailed` what it waits for, and so does `StopErase`.
+  erase of the others begins and goes on without it; after ten minutes
+  where the erase has begun. The erase as a whole does not end then, and
+  the phase of that disk stays what it was; `StopErase` ends the erase,
+  once the disk lets go. What starts the old system may still be on it:
+  until `Unbootable` is true the server may start from there. While
+  somebody's start waits for something, the other calls find nothing new;
+  after five minutes they say with `ErrFailed` what it waits for, and so
+  does `StopErase`.
 
 A disk that is done is erased and reads back empty. More than that nobody
 should say: a drive may keep copies in blocks that it replaced or put
