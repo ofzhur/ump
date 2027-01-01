@@ -312,7 +312,7 @@ guard_format() {
 # in keep mode
 guard_whole_disks() {
 	local f rc
-	for f in wipe_disks release_disks stop_arrays make_layout; do
+	for f in wipe_disks release_disks old_talos_away stop_arrays make_layout; do
 		eval "$(fn "$f")"
 		[ "$(type -t "$f")" = function ] || { echo "no $f() in install.sh"; return 1; }
 		keep=1; wrote=0; disks=(/dev/vda /dev/vdb); P_DISK=(/dev/vda); P_INDEX=(1); P_SIZE=(rest); P_FS=(ext4); P_MOUNT=(/); P_LABEL=(""); P_VG=(""); P_MD=(""); P_DEV=(/dev/vda1)
@@ -425,7 +425,8 @@ guard_verify() {
 # guard_commands: the commands that erase, delete, move and overwrite, and
 # where the script has them: those of whole disks in the whole-disk steps
 # and format() alone (and the swap file NixOS is built with, on the new
-# root), and in Talos's (tl_prepare makes its table and its file system in
+# root), in old_talos_away, which wipe_disks and Talos's steps begin with,
+# and in Talos's (tl_prepare makes its table and its file system in
 # files, tl_make and tl_try_away have the small mirror in memory as well,
 # tl_put_back stops the arrays that the look started); those
 # keep-data works with (subvolumes deleted and renamed, arrays made
@@ -446,7 +447,7 @@ guard_commands() {
 		name == "tl_old_table_away" {gsub(/"[^"(`]*"/, "")}
 		{ where = (name == "" ? "the main script" : name); line = $0; sub(/[ \t]+#.*$/, "", line) }
 		/wipefs|sgdisk|mdadm --create|mdadm --stop|zero-superblock|pvcreate|vgcreate|lvcreate|vgremove|lvremove|pvremove|mkfs\.|mkswap|of="\$(x|1|p|b|d|disk|boot_disk|tl_dev)"|blkdiscard|luksFormat|zpool (create|destroy|labelclear)/ {
-			if (name !~ /^(wipe_disks|stop_arrays|make_layout|format|swap_on_target|tl_prepare|tl_make|tl_try_away|tl_write|tl_stop_arrays|tl_no_half|tl_halves|tl_wipe|tl_array|tl_second|tl_first|tl_ends|tl_end|tl_zero|tl_put_back)$/) { print "line " NR " (" where "): " $0; bad = 1 }
+			if (name !~ /^(wipe_disks|old_talos_away|stop_arrays|make_layout|format|swap_on_target|tl_prepare|tl_make|tl_try_away|tl_write|tl_stop_arrays|tl_no_half|tl_halves|tl_wipe|tl_array|tl_second|tl_first|tl_ends|tl_end|tl_zero|tl_put_back)$/) { print "line " NR " (" where "): " $0; bad = 1 }
 			else seen[name]++
 		}
 		/btrfs subvolume (delete|create|set-default|snapshot)|mdadm --readwrite/ {
@@ -468,7 +469,7 @@ guard_commands() {
 		/blockdev --set(ro|rw)/ {count("blockdev --setro, --setrw")}
 		END {
 			for (f in seen) k++
-			print "the commands that erase are in " k " functions (wipe_disks, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_make, tl_try_away, tl_write, tl_stop_arrays, tl_no_half, tl_halves, tl_wipe, tl_array, tl_second, tl_first, tl_ends, tl_end, tl_zero, tl_put_back)"
+			print "the commands that erase are in " k " functions (wipe_disks, old_talos_away, stop_arrays, make_layout, format, swap_on_target; tl_prepare, tl_make, tl_try_away, tl_write, tl_stop_arrays, tl_no_half, tl_halves, tl_wipe, tl_array, tl_second, tl_first, tl_ends, tl_end, tl_zero, tl_put_back)"
 			for (x in n) print "  " x ": " n[x] > counts
 			exit bad
 		}

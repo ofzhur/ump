@@ -275,6 +275,7 @@ tl_room=67108864    # what it leaves free at the end of the smaller disk: a new 
 tl_links=()         # the two disks as Talos knows them
 tl_uuid=""          # the array's, as 32 hexadecimal digits
 tl_busy=""          # the array that tl_stop_arrays could not stop
+tl_places=""        # where the disks that are erased start an old Talos from (old_talos)
 # what tl_look started, and nothing else, is stopped by tl_put_back
 tl_md_had=""; tl_md_new=""; tl_md_was=""; tl_lv_new=(); tl_pvs=""; tl_volumes=""
 declare -A tl_users=()   # disk that stays -> Talos's user volumes on it
@@ -381,9 +382,12 @@ tl_end() {
 	umount -l "$TL/efi" 2>/dev/null || true
 	umount -l "$TL/state" 2>/dev/null || true
 	if [ "$wrote$tl_armed" = 11 ]; then
+		# (first what still starts an old one, also from a disk that is only
+		# erased. Where such a disk does not take that, its table goes as well)
+		old_talos_away "$tl_places" || true
 		# (an array that runs would write its superblock again when it stops)
 		tl_stop_arrays $chosen_disks || true
-		for x in "${disks[@]}"; do
+		for x in $(printf '%s\n' $old_talos_on "${disks[@]}" | awk '!seen[$0]++'); do
 			# (the superblock before the table. mdadm does not take it from a disk
 			# in use: then tl_zero does)
 			mdadm --zero-superblock "$x" >/dev/null 2>&1 || true
@@ -1355,9 +1359,15 @@ tl_write() {
 	release_disks
 	check_expected
 	old="$(tl_old_mirrors)"
+	# (while every array runs: of one over partitions nothing else may show
+	# that a Talos is in it)
+	tl_places="$(old_talos)"
 	tl_stop_old "$old"
 	tl_armed=1
 	writing_begins
+	old_talos_away "$tl_places" || die "$(and_list $old_talos_on) cannot be erased"
+	# (udev starts an old mirror again whose disks were written to)
+	[ -z "$old" ] || tl_stop_arrays $old || die "the array $tl_busy cannot be stopped"
 	tl_halves "$old"
 	stop_arrays
 	for x in "${disks[@]}" "${erase[@]}"; do tl_wipe "$x"; done
@@ -1573,12 +1583,11 @@ tl_stop_arrays() {
 	return 1
 }
 # tl_halves MIRRORS: the old mirrors go disk by disk, and of each disk the
-# superblock before the table (the rule above), whatever Talos goes on:
-# ended in between, the old Talos starts from the other disk with its
-# configuration, or nothing does. stop_arrays would begin with the last
-# partition of the array, which can be STATE, and leave what starts it.
-# (Then the beginnings of the partitions, as tl_wipe has them: without a
-# table the kernel shows none)
+# superblock before the table, whatever Talos goes on: nothing starts from
+# either disk by then (old_talos_away), and the order is there for the rule
+# above. (stop_arrays knows only an array that runs, and takes no
+# superblock.) Then the beginnings of the partitions, as tl_wipe has them:
+# without a table the kernel shows none
 tl_halves() {
 	local members d at x
 	while read -r members; do
@@ -4943,6 +4952,58 @@ done
 return 0
 }
 
+# tl_fact_table DEVICE: the partitions in the table that lies on it, whether
+# the kernel shows them or not: the number, where it begins and how long it
+# is, in bytes, and the name
+tl_fact_table() { { tl_lim 20 partx -g -s -o NR,START,SECTORS,NAME - "$1" 2>/dev/null || true; } | awk '$1 ~ /^[0-9]+$/ {printf "%d %.0f %.0f %s\n", $1, $2 * 512, $3 * 512, $4}'; }
+# old_talos: where the disks that are erased start an old Talos from, one
+# place per line: the partition's number, the disk, the byte, and how much
+# goes there: the first MiB, or all of a partition that is smaller. It is
+# every partition but those of its configuration and its data, by the table
+# on the disk itself: so each half of a mirror over whole disks has them,
+# whether the array runs or not. A Talos in an array over partitions is
+# started from others beside it, which can be a mirror too; and UEFI also
+# finds the table that begins such a partition: there those are taken that
+# lie within
+old_talos() {
+	local x n p at size names members within
+	for x in $chosen_disks; do
+		members="$(lsblk -nr -o PATH,TYPE,PKNAME,FSTYPE "$x" | awk -v d="${x#/dev/}" '$2 == "part" && $3 == d && $4 == "linux_raid_member" {n = $1; sub(/.*[^0-9]/, "", n); print n, $1}')"
+		names="$(lsblk -nr -o PARTLABEL "$x"; for p in "$x" $(awk '{print $2}' <<< "$members"); do tl_fact_names "$p"; done)"
+		grep -xF STATE <<< "$names" >/dev/null || continue
+		tl_fact_table "$x" | while read -r n at size names; do
+			p="$(awk -v n="$n" '$1 == n {print $2}' <<< "$members")"
+			if [ -n "$p" ]; then
+				within="$(tl_fact_table "$p")"
+				[ -z "$within" ] || { awk -v x="$x" -v at="$at" '{printf "%d %s %.0f %.0f %s\n", $1, x, at + $2, $3, $4}' <<< "$within"; continue; }
+				# (the beginning of the array that STATE is in)
+				! grep -xF STATE <<< "$(lsblk -nr -o PARTLABEL "$p")" >/dev/null || continue
+			fi
+			echo "$n $x $at $size $names"
+		done
+	done | awk '$5 !~ /^(STATE|META|EPHEMERAL|IMAGECACHE|[a-z]-.*)$/ {print $1, $2, $3, ($4 < 1048576 ? $4 : "1M")}' | sort -n -s
+}
+# old_talos_away PLACES: the beginning of each of these (old_talos) is
+# zeroed, EFI on every disk before the next partition on any: until nothing
+# starts it any more, the old Talos is whole. A run that is cut off after
+# its configuration is gone would leave one that starts open to everybody.
+# A disk that does not take it keeps no other from losing its own: then 1,
+# and old_talos_on names the disks that may start it still
+old_talos_away() {
+	local d at size
+	[ "$keep" = 0 ] || die "keep-data: the disks are never wiped"
+	old_talos_on=""
+	[ -n "$1" ] || return 0
+	while read -r _ d at size; do
+		dd if=/dev/zero of="$d" bs="$size" count=1 seek="$at" oflag=seek_bytes conv=notrunc,fsync status=none || old_talos_on="$old_talos_on $d"
+	done <<< "$1"
+	old_talos_on="$(printf '%s\n' $old_talos_on | sort -u)"
+	# (udev reads the table of a disk again that was open for writing, and for
+	# a moment the partitions are gone: who asks for them then sees none)
+	udevadm settle || true
+	[ -z "$old_talos_on" ]
+}
+
 # stop_arrays: the arrays on the chosen disks, wiped while they run: what
 # one holds (a volume group) would be there again when the new one is made
 # at the same place. Then they are stopped, the upper of two before the
@@ -4977,6 +5038,7 @@ release_disks
 check_expected
 writing_begins
 log "wiping the disks"
+old_talos_away "$(old_talos)" || die "$(and_list $old_talos_on) cannot be erased"
 stop_arrays
 for x in "${disks[@]}" "${erase[@]}"; do
 	for p in $(lsblk -nr -o PATH "$x" | tail -n +2); do wipefs -af "$p" >/dev/null 2>&1 || true; done

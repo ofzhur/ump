@@ -1,0 +1,13 @@
+# the first disk does not take the write to its EFI partition: the other
+# disk loses what starts it all the same. Then the run ends, and the rest of
+# the old Talos is as it was
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE serial=EX0001 wwid=eui.0000000000000001 fs=linux_raid_member table=EFI,BIOS,BOOT,META,STATE,EPHEMERAL
+disk nvme1n1 512110190592 tran=nvme model=EXAMPLE serial=EX0002 wwid=eui.0000000000000002 fs=linux_raid_member table=EFI,BIOS,BOOT,META,STATE,EPHEMERAL
+arrays='ARRAY /dev/md/talos  level=raid1 metadata=1.0 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41 name=talos
+   devices=/dev/nvme1n1,/dev/nvme0n1'
+wanted=/dev/nvme0n1; checked=1; erased=/dev/nvme1n1; takes_not="/dev/nvme0n1 1048576"
+install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

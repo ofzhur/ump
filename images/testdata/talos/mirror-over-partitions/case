@@ -1,0 +1,18 @@
+# a new mirror over an old Talos in an array over partitions, with metadata
+# 1.2: STATE shows only while the array runs, and it is stopped before the
+# first write. What starts that Talos goes first all the same: the EFI
+# partition beside the array on each disk
+spec=spec-mirror.json
+disk nvme0n1 960197124096 serial=S1 links=by-id/nvme-EXAMPLE_S1 table=EFI-0,raid-0
+disk nvme1n1 960197124096 serial=S2 links=by-id/nvme-EXAMPLE_S2 table=EFI-1,raid-1
+dev nvme0n1p1 part nvme0n1 partn=1 partlabel=EFI-0 fs=vfat
+dev nvme0n1p2 part nvme0n1 partn=2 partlabel=raid-0 fs=linux_raid_member
+dev nvme1n1p1 part nvme1n1 partn=1 partlabel=EFI-1 fs=vfat
+dev nvme1n1p2 part nvme1n1 partn=2 partlabel=raid-1 fs=linux_raid_member
+mirror md127 nvme0n1p2,nvme1n1p2 metadata=1.2
+dev md127p1 part md127 partn=1 partlabel=EFI
+dev md127p2 part md127 partn=2 partlabel=BIOS
+dev md127p3 part md127 partn=3 partlabel=BOOT
+dev md127p4 part md127 partn=4 partlabel=META
+dev md127p5 part md127 partn=5 partlabel=STATE
+dev md127p6 part md127 partn=6 partlabel=EPHEMERAL

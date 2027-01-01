@@ -67,9 +67,21 @@
 #   mirror-kill   the installer is killed at each of these over an old
 #                 mirror, and four machines start from what is there: each
 #                 disk first, both firmwares. None may be one that is open.
-#                 Then one disk with erase_others over the same mirror, and
-#                 over one that the rescue system does not open, up to the
-#                 image. STEPS=1/4 does the first of four parts of it
+#                 Then one disk with erase_others over the same mirror, over
+#                 one that the rescue system does not open, and over one that
+#                 is still being copied to a new disk, up to the image.
+#                 STEPS=1/4 does the first of four parts of it
+# and for another system over an old Talos:
+#   other-kill    Debian's specification over a mirror, over one that is still
+#                 being copied to a new disk, over one disk, and over an
+#                 array of partitions beside an EFI partition on each disk:
+#                 the installer is killed at each command that takes away
+#                 what starts the old Talos, at the two after them and at the
+#                 last two before the new partitions, and what is on the
+#                 disks then is started, each disk first, with both
+#                 firmwares: the old Talos with its configuration, or
+#                 nothing. (The run itself ends at the image: a file that is
+#                 none stands in its place)
 #
 # Needs the rescue image in images/rescue/out/<arch> and the manifest of
 # images/talos/build.sh; QEMU, jq, python3, openssl, curl, ssh, fsck.fat,
@@ -121,8 +133,8 @@ if [ "$emulated" = 1 ]; then BOOTS="${BOOTS:-1}"; TIMEOUT="${TIMEOUT:-1500}"; el
 . "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
 if [ $# -gt 0 ]; then cases=("$@")
 elif [ "$ARCH" = arm64 ]; then cases=(uefi)
-else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk worker user-volume old-table old-talos look refused spoilt term kill mirror-uefi mirror-bios mirror-over mirror-refused mirror-term mirror-kill); fi
-for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused|mirror-uefi) ;; bios|which-disk|spoilt|term|kill|mirror-bios|mirror-over|mirror-refused|mirror-term|mirror-kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
+else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk worker user-volume old-table old-talos look refused spoilt term kill mirror-uefi mirror-bios mirror-over mirror-refused mirror-term mirror-kill other-kill); fi
+for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused|mirror-uefi) ;; bios|which-disk|spoilt|term|kill|mirror-bios|mirror-over|mirror-refused|mirror-term|mirror-kill|other-kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ump-talos-test.XXXXXX")"
 http_pid=""
@@ -315,9 +327,10 @@ state_of() {
 
 # ask NAME CFG SECONDS: who has port 50000: ours (a certificate of the
 # configuration's CA), another, open (a Talos without a configuration), or
-# nothing within the time, or before that when its firmware has given up
+# nothing within the time, or before that when its firmware has given up, or
+# no kernel runs after 45 s (known of the machines of started_two)
 ask() {
-	local end=$(($(now) + $3)) port got
+	local end=$(($(now) + $3)) silence=$(($(now) + (emulated ? 450 : 45))) port got
 	port="$(cat "$WORK/run/$1/api")"
 	while :; do
 		got="$(timeout 10 openssl s_client -connect "127.0.0.1:$port" -CAfile "$WORK/cfg/$2/ca.crt" </dev/null 2>/dev/null)" || true
@@ -330,6 +343,9 @@ ask() {
 			return 0
 		fi
 		if grep -qE 'No bootable (option or )?device' "$WORK/run/$1/serial.log" "$WORK/run/$1/bios.log" 2>/dev/null; then echo nothing; return 0; fi
+		# (a boot loader that is not whole says nothing; a kernel speaks to the
+		# network long before that. A file without a packet has 24 bytes)
+		if [ "$(now)" -ge "$silence" ] && [ -f "$WORK/run/$1/packets" ] && [ "$(wc -c < "$WORK/run/$1/packets")" -le 24 ]; then echo nothing; return 0; fi
 		runs "$1" && [ "$(now)" -lt "$end" ] || { echo silent; return 0; }
 		sleep 0.5
 	done
@@ -915,13 +931,13 @@ esac
 exec "$real" "$@"
 FAULT
 }
-# broken CFG HOW N [FILTER]: an installation with that fault, in a group of
-# its own
+# broken CFG HOW N [FILTER [ARGUMENTS]]: an installation with that fault, in
+# a group of its own
 broken() {
 	spec "$1" "${4:-.}" | r 'umask 077; cat > /tmp/ump-install.json'
 	rc=0
 	out="$(r "echo $2 > /run/how; echo $3 > /run/at; echo 0 > /run/n; : > /run/steps; : > /run/out; install -d -m 700 /run/ump-install
-		PATH=/run/wrap:\$PATH setsid bash -c 'echo \$\$ > /run/pid; exec bash /tmp/ump-install.sh --spec /tmp/ump-install.json --record /run/ump-install/record' > /run/out 2>&1 < /dev/null; rc=\$?
+		PATH=/run/wrap:\$PATH setsid bash -c 'echo \$\$ > /run/pid; exec bash /tmp/ump-install.sh --spec /tmp/ump-install.json --record /run/ump-install/record ${5:-}' > /run/out 2>&1 < /dev/null; rc=\$?
 		sleep 0.2; cat /run/out; exit \$rc" </dev/null 2>/dev/null)" || rc=$?
 	printf '%s %s:\n%s\n' "$2" "$3" "$out" >> "$WORK/run/rescue/install.txt"
 }
@@ -1100,13 +1116,16 @@ mirrored() {
 }
 # started_two CFG SECONDS: what starts from m-1 and m-2 as they are now,
 # while the rescue system goes on: four machines, each with both disks, for
-# each firmware the first disk first, and then the second
+# each firmware the first disk first, and then the second. With BIOS the
+# file packets gets what the machine sends to the network (UEFI sends by
+# itself, and says when it finds nothing)
 started_two() {
 	local f i t said=""
 	local -a try=()
 	for f in uefi bios; do for i in 1 2; do
 		t="try-$f-$i"; try+=("$t"); rm -rf "$WORK/run/$t"
-		start "$t" "$f" 2560 "$WORK/m-$i.img:boot:asis:serial=ump-test-$((i - 1)),$WORK/m-$((3 - i)).img:asis:serial=ump-test-$((2 - i))"
+		start "$t" "$f" 2560 "$WORK/m-$i.img:boot:asis:serial=ump-test-$((i - 1)),$WORK/m-$((3 - i)).img:asis:serial=ump-test-$((2 - i))" \
+			$([ "$f" = uefi ] || echo "-object filter-dump,id=f0,netdev=n0,queue=rx,file=$WORK/run/$t/packets")
 	done; done
 	for t in "${try[@]}"; do ask "$t" "$1" "$2" > "$WORK/run/$t/what" & asks[${#asks[@]}]=$!; done
 	wait "${asks[@]}"; asks=()
@@ -1245,6 +1264,24 @@ back() {
 		[ -n \"\$(cat /proc/mdstat | grep ^md)\" ] || { mdadm -I /dev/vda; mdadm -I /dev/vdb; }; udevadm settle; true"
 	[ "$(marks /dev/vda /dev/vdb)" = "TS TS" ] || { ok "the old mirror is on the disks again" false || true; return 1; }
 }
+# being_copied CFG: a copy of its ends, copied, for back: disk 1 is a new
+# one, and the mirror is still being copied to it, past its configuration.
+# So each disk has all of the old Talos, and disk 1 alone is no half that
+# starts. As a newer Linux writes it, where this Talos opens that: the
+# rescue system does not go on with the copy. (Else it does, slowly)
+being_copied() {
+	local d form=newer
+	case "$VERSION" in 1.14.*) form=end ;; esac
+	back "$1" || return 1
+	made 'mdadm --stop --scan; mdadm --zero-superblock /dev/vda; blkdiscard -f /dev/vda; blockdev --rereadpt /dev/vda; udevadm settle; mdadm --stop --scan
+		mdadm --assemble --run /dev/md/boot /dev/vdb; cd "/sys/block/$(basename "$(readlink -f /dev/md/boot)")/md"; echo 10000384 > sync_max; mdadm --manage /dev/md/boot --add /dev/vda
+		for i in $(seq 120); do read -r a _ < sync_completed; [ "$a" = none ] || [ "$a" -lt 10000384 ] || break; sleep 1; done; cat sync_completed; cd /; mdadm --stop /dev/md/boot
+		for x in min max; do echo 1 > /proc/sys/dev/raid/speed_limit_$x; done'
+	ok "the old mirror is being copied to a new disk 1: $(r "mdadm --examine /dev/vda | grep 'Recovery Offset' | tr -s ' '" </dev/null)" same "$(r "mdadm --examine /dev/vda | awk '/Recovery Offset/ {print \$4}'" </dev/null) $(marks /dev/vda /dev/vdb)" "10000384 TS TS" || return 1
+	for d in a b; do r "dd if=/dev/vd$d bs=1M skip=\$((\$(blockdev --getsize64 /dev/vd$d) / 1048576 - 65)) status=none" </dev/null > "$WORK/storage/files/copied.end-$d"; done
+	newer_field copied
+	for d in a b; do cp "$WORK/storage/files/copied.$form-$d" "$WORK/storage/files/$1.copied-$d"; done
+}
 running() { r "awk '/^md/ {print \$3, \$4}' /proc/mdstat 2>/dev/null | paste -sd' ' -" </dev/null; }
 
 # over WHAT [FILTER]: an installation over what is on the two disks: both are
@@ -1347,19 +1384,23 @@ DOC
 	rescue_off
 }
 
+# starts_away FILE: how many of the commands in it, from the first on, take
+# away what starts an old Talos (old_talos_away of install.sh)
+starts_away() { awk '!/^[0-9]+ dd if=\/dev\/zero of=\/dev\/[a-z0-9]+ bs=1M count=1 seek=/ {print $1 - 1; exit}' "$1"; }
 # each_write HOW WHAT FILTER COPY: over the old mirror, the fault at one
 # command that writes after the other; with one disk as the target up to the
 # image, where nothing of the mirror is left
 each_write() {
-	local how="$1" what="$2" filter="$3" copy="$4" n steps wiped got t say want mine good said=0
+	local how="$1" what="$2" filter="$3" copy="$4" n steps wiped away got t say want mine good said=0
 	echo "  $what"
 	back old "$copy" || return 0
 	broken new NONE 0 "$filter"
 	ok "without a fault: installed" same "$rc" 0 || { printf '%s\n' "$out" | tail -n 5; return 0; }
 	steps="$(r 'cat /run/n' </dev/null)"; r 'cat /run/steps' </dev/null > "$WORK/run/rescue/steps-$how-${what// /-}.txt"
 	wiped="$(awk '$2 == "zstd" {print $1; exit}' "$WORK/run/rescue/steps-$how-${what// /-}.txt")"
+	away="$(starts_away "$WORK/run/rescue/steps-$how-${what// /-}.txt")"
 	[ "$what" = "the mirror" ] || steps="$wiped"
-	echo "    $steps commands that write, the image is number $wiped; of these $STEPS"
+	echo "    $steps commands that write, the first $away take away what starts the old Talos, the image is number $wiped; of these $STEPS"
 	for ((n = ${STEPS%/*}; n <= steps; n += ${STEPS#*/})); do
 		back old "$copy" || continue
 		broken new "$how" "$n" "$filter"
@@ -1375,13 +1416,13 @@ each_write() {
 		fi
 		got="$(started_two new 110)"
 		# nothing, or a Talos that has its configuration: the older one
-		# (another) until the image comes, the new one (ours) after that; and
-		# never both superblocks with one table. (silent: a boot loader that
-		# finds nothing more. Later there is none on the disks: who says nothing
-		# then may be a Talos that waits)
+		# (another) until what starts it is gone from both disks, before
+		# anything else of it is; the new one (ours) from the image on; and
+		# never both superblocks with one table. (silent: a kernel runs, and may
+		# be a Talos that waits)
 		good=1; case "$mine" in "TS -S"|"-S TS") good=0 ;; esac
 		for want in ${got//\// }; do
-			case "$want:$((n < wiped))" in nothing:?|another:1|silent:1|ours:0) ;; *) good=0 ;; esac
+			case "$want:$((n < away))$((n < wiped))" in nothing:??|another:11|ours:?0) ;; *) good=0 ;; esac
 			[ "$want" != open ] || said=$((said + 1))
 		done
 		ok "$n$say: the disks have $mine, starts $got" [ "$good" = 1 ] || true
@@ -1412,7 +1453,139 @@ case_mirror_kill() {
 	each_write KILL "the mirror" "$(two /dev/vda /dev/vdb)" end
 	each_write KILL "one disk" '.talos.erase_others = true' end
 	each_write KILL "one disk over a mirror that does not run here" '.talos.erase_others = true' newer
+	if being_copied old; then each_write KILL "one disk over a mirror that is being copied" '.talos.erase_others = true' copied; fi
 	clean new; rescue_off
+}
+
+# --- another system over an old Talos ----------------------------------------
+
+# debian DISKS [ERASED]: the filter that makes a specification of Debian of
+# Talos's, checked, as ump asks for it. In the storage there is a manifest,
+# and a file that is no image: the installation ends there, long after the
+# disks were wiped
+debian() {
+	local d="$WORK/storage/near/os/debian-13/amd64" on
+	mkdir -p "$d"; echo "no image" > "$d/rootfs.tar.zst"
+	jq -n --arg sum "$(sha256 < "$d/rootfs.tar.zst")" '{family: "image", version: "test", kernel: "test", unpacked_mb: 800, files: {"rootfs.tar.zst": {sha256: $sum}}}' > "$d/manifest.json"
+	on="$(r "cat /proc/sys/kernel/random/boot_id; for d in $1 ${2:-}; do lsblk -bdnr -o PATH,SIZE,SERIAL \$d; done" </dev/null | jq -Rnc '{boot_id: input, disks: [inputs | split(" ") | {path: .[0], size: (.[1] | tonumber), serial: .[2], wwid: ""}]}')"
+	jq -nr --arg disks "$1" --arg erase "${2:-}" --arg key "$(cat "$WORK/key.pub")" --argjson on "$on" '
+		def list: split(" ") | map(select(. != ""));
+		[{os: "debian-13", profile: {name: "debian-13"}, disks: ($disks | list), erase: ($erase | list), table_guids: {}, expect: $on, firewall: {policy: "accept", allow: []},
+			users: [{name: "ump", sudo: true, groups: ["adm"], shell: "/bin/bash", keys: [$key]}],
+			layout: {name: "inline", parts: [{type: "slice", target: ["first"], size: "1M", filesystem: "bios"}, {type: "slice", target: ["first"], size: "512M", filesystem: "efi", mountpoint: "/boot/efi"},
+				{type: "slice", target: ["first"], size: "1G", filesystem: "ext4", mountpoint: "/boot"}, {type: "slice", target: [".*"], size: "rest", filesystem: "lvm", vg: "vg0"},
+				{type: "lvm", vg: "vg0", name: "root", size: "rest", filesystem: "ext4", mountpoint: "/"}]}}]
+		| "del(.talos) + \(.[0])"'
+}
+# content FILE FILE: on this machine, what the two disks hold, as one word:
+# where it is the same, the same starts. (Of their last 2 MiB, where the
+# kernel counts what it did with an array, only the places of superblocks and
+# of partition tables)
+cat > "$WORK/content.py" <<'PY'
+import hashlib, os, sys
+M = 1 << 20
+word = hashlib.sha256()
+for name in sys.argv[1:]:
+    f = os.open(name, os.O_RDONLY)
+    end, o = os.fstat(f).st_size - 2 * M, 0
+    while o < end:
+        try:
+            o = os.lseek(f, o, os.SEEK_DATA) // M * M
+        except OSError:
+            break
+        b = os.pread(f, min(M, end - o), o) if o < end else b''
+        if b.count(0) != len(b):
+            word.update(b'%d ' % o + b)
+        o += M
+    b = os.pread(f, 2 * M, end)
+    word.update(repr(([x for x in range(0, 2 * M, 4096) if b[x:x + 4] == b'\xfc\x4e\x2b\xa9'], [x for x in range(0, 2 * M, 512) if b[x:x + 8] == b'EFI PART'])).encode())
+print(word.hexdigest())
+PY
+content() { r 'sync; for d in /dev/vda /dev/vdb; do blockdev --flushbufs $d; done' </dev/null; python3 -I "$WORK/content.py" "$1" "$2"; }
+
+# emptied: what a run left mounted or running is stopped, and the two disks
+# are empty
+emptied() { made 'umount -R -l /mnt/target; vgchange -an; udevadm settle; for i in 1 2 3; do mdadm --stop --scan; sleep 0.5; done; for d in a b; do blkdiscard -f /dev/vd$d; blockdev --rereadpt /dev/vd$d; done; udevadm settle; mdadm --stop --scan'; }
+# keep_disks NAME: a copy of what is on the two disks, for old_again: all
+# that such an old Talos has, and the end of each disk
+keep_disks() {
+	local d
+	made 'mdadm --stop --scan; udevadm settle'; marks /dev/vda /dev/vdb > "$WORK/storage/files/$1.marks"
+	for d in a b; do
+		r "dd if=/dev/vd$d bs=4M count=1700 status=none | zstd -1 -c" </dev/null > "$WORK/storage/files/$1-$d.zst"
+		r "dd if=/dev/vd$d bs=1M skip=\$((\$(blockdev --getsize64 /dev/vd$d) / 1048576 - 65)) status=none" </dev/null > "$WORK/storage/files/$1-$d.end"
+	done
+}
+# old_again WHAT: the old Talos is on the two disks again, and the kernel
+# shows the partitions, also of a mirror that does not run
+old_again() {
+	local at="http://10.0.2.2:$HTTP/files"
+	emptied
+	case "$1" in
+	mirror) back old || return 1 ;;
+	copied) back old copied || return 1 ;;
+	*)
+		made "put() { curl -fsS $at/$1-\$2.zst | zstd -dc | dd of=\$1 bs=4M iflag=fullblock conv=sparse,notrunc && curl -fsS $at/$1-\$2.end | dd of=\$1 bs=1M seek=\$((\$(blockdev --getsize64 \$1) / 1048576 - 65)) iflag=fullblock conv=notrunc; }
+			put /dev/vda a & put /dev/vdb b & wait; sync; for d in a b; do blockdev --flushbufs /dev/vd\$d; done"
+		[ "$(marks /dev/vda /dev/vdb)" = "$(cat "$WORK/storage/files/$1.marks")" ] || { ok "the old Talos is on the disks again" false || true; return 1; }
+		;;
+	esac
+	made 'for d in a b; do blockdev --rereadpt /dev/vd$d; done; udevadm settle; lsblk -o NAME,SIZE,TYPE,FSTYPE,PARTLABEL'
+	r "$(case "$1" in mirror|parts) echo 'grep -q ^md /proc/mdstat' ;; *) echo '[ -e /sys/class/block/vda1 ] || grep -q ^md /proc/mdstat' ;; esac)" </dev/null || { ok "the rescue system shows the old Talos" false || true; return 1; }
+}
+# other_over WHAT TEXT DISKS ERASED STARTS: Debian over this old Talos, which
+# starts as STARTS says; every state of the disks that is another one than
+# before is started
+other_over() {
+	local what="$1" filter got steps="$WORK/run/rescue/steps-other-$1.txt" away new n say word want good seen="" t0
+	t0="$(now)"; echo "  over $2"
+	old_again "$what" || return 0
+	filter="$(debian "$3" "$4")"
+	echo "    running: $(running); shown: $(r 'ls /sys/class/block | grep ^vd | paste -sd" " -' </dev/null)"
+	got="$(started_two old 150)"; ok "before the installation it starts, each disk first, with either firmware: $got" same "$got" "$5" || return 0
+	broken old NONE 0 "$filter" --checked
+	r 'cat /run/steps' </dev/null > "$steps"
+	away="$(starts_away "$steps")"; new="$(awk '$2 == "sgdisk" && / -n / {print $1; exit}' "$steps")"
+	ok "without a fault it ends at the image, status $rc; ${away:-0} commands take away what starts the old Talos, and the new partitions come with number ${new:-?}" [ "$rc:$((${away:-0} > 0)):$((${new:-0} > ${away:-0} + 2))" = 1:1:1 ] || { printf '%s\n' "$out" | tail -n 5; [ -n "$new" ] || return 0; }
+	for n in $(seq 1 $((away + 2))) $((new - 2)) $((new - 1)); do
+		old_again "$what" || continue
+		broken old KILL "$n" "$filter" --checked
+		say="$(r "awk '\$1 == $n {\$1 = \"\"; print}' /run/steps" </dev/null | cut -c1-100)"
+		word="$(content "$WORK/m-1.img" "$WORK/m-2.img")"
+		if grep -q "^$word " <<< "$seen"; then ok "$n$say: the disks are as after number $(awk -v w="$word" '$1 == w {print $2}' <<< "$seen")" [ -n "$say" ] || true; continue; fi
+		seen="$seen$word $n"$'\n'
+		got="$(started_two old 150)"
+		# the old one with its configuration (ours) until what starts it is gone
+		# from both disks, or nothing. (silent: a kernel runs, and may be a Talos
+		# that waits)
+		good=1; [ -n "$say" ] || good=0
+		for want in ${got//\// }; do case "$want:$((n < away))" in nothing:?|ours:1) ;; *) good=0 ;; esac; done
+		ok "$n$say: starts $got" [ "$good" = 1 ] || true
+	done
+	echo "    it took $(($(now) - t0)) s"
+}
+case_other_kill() {
+	config old controlplane old-01 < /dev/null
+	disk m-1; disk m-2
+	rescue "$WORK/m-1.img,$WORK/m-2.img"
+	old_mirror old || { rescue_off; return 0; }; faults writes
+	other_over mirror "a mirror that runs" "/dev/vda /dev/vdb" "" ours/ours/ours/ours
+	if being_copied old; then other_over copied "a mirror that is being copied to a new disk 1, with disk 2 erased" /dev/vda /dev/vdb ours/ours/ours/ours; fi
+	emptied; install old .; done_well || { rescue_off; return 0; }; keep_disks one
+	other_over one "one disk" /dev/vda "" ours/ours/ours/nothing
+	rescue_off
+	# an array of partitions, as somebody makes it by hand: each disk has an EFI
+	# partition of its own, and the table of Talos begins the second one. (BIOS
+	# finds no boot loader on such a disk)
+	disk m-1 $((DISK + 3)); disk m-2 $((DISK + 3))
+	rescue "$WORK/m-1.img,$WORK/m-2.img"; faults writes
+	made "for i in a b; do sgdisk -n 1:1M:+2200M -t 1:ef00 -c 1:ESP-\$i -n 2:0:0 -t 2:fd00 -c 2:raid-\$i /dev/vd\$i; done; udevadm settle
+		mdadm --create /dev/md/boot --name=boot --homehost=talos --level=1 --raid-devices=2 --metadata=1.0 --bitmap=internal --assume-clean --run /dev/vda2 /dev/vdb2
+		curl -fsS http://10.0.2.2:$HTTP/files/one-a.zst | zstd -dc | dd of=/dev/md/boot bs=4M iflag=fullblock conv=fsync; sgdisk -e /dev/md/boot; blockdev --rereadpt /dev/md/boot; udevadm settle
+		for d in /dev/vda1 /dev/vdb1; do dd if=\$(lsblk -nr -o PATH,PARTLABEL /dev/md/boot | awk '\$2 == \"EFI\" {print \$1}') of=\$d bs=4M conv=fsync; done"
+	keep_disks parts
+	other_over parts "an array of partitions beside an EFI partition on each disk" "/dev/vda /dev/vdb" "" ours/ours/nothing/nothing
+	rescue_off
 }
 
 near_storage
