@@ -1,0 +1,96 @@
+    mdadm --stop /dev/md126
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM
+==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disks: /dev/nvme0n1 (894G SSD nvme EXAMPLE-960, serial number EXAMPLE-0001) and /dev/nvme1n1 (894G SSD nvme EXAMPLE-960, serial number EXAMPLE-0002), both erased whole, as a mirror of 960 GB
+==> repair: Talos knows the two by /dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0001 and /dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0002
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+==> system: Talos 1.15.0 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst
+==> fetching talosctl (159 MB) into memory
+==> talosctl has the checksum of the manifest
+==> machine configuration: 1 KB, valid for Talos 1.15.0
+==> fetching Talos's image (229 MB) into memory
+==> the image has the checksum of the manifest
+    sgdisk -e (the new table, in memory)
+    sgdisk -n 0:0:+100M -t 0:8300 -c 0:STATE (the new table, in memory)
+    sgdisk -G (the new table, in memory)
+    sgdisk -v /run/ump-talos/table
+    mdadm --create /dev/md/ump-try --name=ump-try --homehost=talos --uuid=12345678:9abc4def:81234567:89abcdef --level=1 --raid-devices=2 --metadata=1.0 --bitmap=internal --assume-clean --size=8192 --run /dev/loop0 /dev/loop1
+    mdadm --stop /dev/md127
+==> writing begins
+    sgdisk --zap-all /dev/nvme0n1
+    wipefs -af /dev/nvme0n1
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
+    sync
+    sgdisk --zap-all /dev/nvme1n1
+    wipefs -af /dev/nvme1n1
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 conv=notrunc,fsync status=none
+    sync
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=960196075520 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=960196075520 oflag=seek_bytes conv=notrunc,fsync status=none
+    mdadm --create /dev/md/boot --name=boot --homehost=talos --uuid=12345678:9abc4def:81234567:89abcdef --level=1 --raid-devices=2 --metadata=1.0 --bitmap=internal --assume-clean --size=937626624 --run /dev/nvme0n1 /dev/nvme1n1
+    dd of=/dev/md127 bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none
+    dd if=/run/ump-talos/state.img of=/dev/md127 bs=1M seek=4303355904 oflag=seek_bytes conv=notrunc,fsync status=none
+    mount -t vfat -o loop,offset=1048576,sizelimit=50151424,nodev,nosuid,noexec /dev/md127 /run/ump-talos/efi
+    dd if=/dev/zero of=/run/ump-talos/efi/loader/random-seed bs=32 count=1 conv=fsync status=none
+    dd if=/dev/urandom of=/run/ump-talos/efi/loader/boot-secret-mixin bs=32 count=1 conv=fsync status=none
+    (loader/boot-secret-mixin: -r--------, 32 bytes)
+    (loader/random-seed: -r--------, 32 bytes, all zero)
+    dd if=/run/ump-talos/table of=/dev/md127 bs=1M count=1 skip=960128614400 seek=960128614400 iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none
+    mdadm --wait-clean /dev/md127
+    mdadm --stop /dev/md127
+==> the image and the machine configuration are written, and the configuration reads back the same from both disks; the partition tables come last
+    mdadm --zero-superblock /dev/nvme1n1
+    sync
+    dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
+    mount -t xfs -o ro,norecovery,nouuid,nodev,nosuid,noexec /dev/nvme0n1p5 /run/ump-talos/state
+    dd if=/run/ump-talos/table of=/dev/nvme1n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
+    mount -t xfs -o ro,norecovery,nouuid,nodev,nosuid,noexec /dev/nvme1n1p5 /run/ump-talos/state
+    dd if=/run/ump-talos/super of=/dev/nvme1n1 bs=4096 seek=960197115904 oflag=seek_bytes conv=notrunc,fsync status=none
+    sync
+==> record: /run/ump-install/record
+==> installed: talos-1.15 1.15.0 as web-01 on /dev/nvme0n1 and /dev/nvme1n1, mirrored; reboot to start it
+(exit status 0)
+--- the record
+os=talos-1.15
+image_version=1.15.0
+installed=THEN
+profile=talos-1.15
+layout=inline
+disks=/dev/nvme0n1,/dev/nvme1n1
+boot_disk=/dev/nvme0n1
+hostname=web-01
+talos_platform=metal
+talos_schematic=376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba
+talos_mirror=123456789abc4def8123456789abcdef
+interfaces=uplink=52:54:00:12:34:56
+uplink=uplink
+--- added to the machine configuration
+---
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: uplink
+selector:
+  match: mac(link.permanent_addr) == "52:54:00:12:34:56"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: uplink
+up: true
+addresses:
+  - address: 192.0.2.10/32
+routes:
+  - destination: 192.0.2.1/32
+  - gateway: 192.0.2.1
+---
+apiVersion: v1alpha1
+kind: RAIDArrayConfig
+name: boot
+level: raid1
+metadata: "1.0"
+provisioning:
+  volumeSelector:
+    match: "'/dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0001' in disk.symlinks || '/dev/disk/by-id/nvme-EXAMPLE-960_EXAMPLE-0002' in disk.symlinks"

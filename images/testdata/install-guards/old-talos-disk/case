@@ -1,0 +1,18 @@
+# an old Talos on one disk that is erased; the new system goes on the other.
+# It has run with BIOS: its data are on partition 1. They stay until nothing
+# starts it, as its other volumes do
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE serial=EX0001 wwid=eui.0000000000000001
+disk nvme1n1 512110190592 tran=nvme model=EXAMPLE serial=EX0002 wwid=eui.0000000000000002 table=EPHEMERAL,BIOS,BOOT,META,STATE,IMAGECACHE,u-files,r-ceph
+dev nvme1n1p1 part nvme1n1 label=EPHEMERAL
+dev nvme1n1p2 part nvme1n1 label=BIOS
+dev nvme1n1p3 part nvme1n1 label=BOOT
+dev nvme1n1p4 part nvme1n1 label=META
+dev nvme1n1p5 part nvme1n1 label=STATE
+dev nvme1n1p6 part nvme1n1 label=IMAGECACHE
+dev nvme1n1p7 part nvme1n1 label=u-files
+dev nvme1n1p8 part nvme1n1 label=r-ceph
+wanted=/dev/nvme0n1; checked=1; erased=/dev/nvme1n1; install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

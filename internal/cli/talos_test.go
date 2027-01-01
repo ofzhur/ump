@@ -41,9 +41,13 @@ import (
 	"github.com/ofzhur/ump/pkg/install/installtest"
 )
 
-// talosStorage is a storage with the repository's profiles, layouts and
-// capabilities and a manifest for each Talos, as images/upload.sh publishes
-// them. gone are the paths it does not have.
+// noMirror in the place of a path is an installer that puts Talos on one disk
+// alone (talosStorage), as that of ump v0.14.0.
+const noMirror = "talos-mirror"
+
+// talosStorage is a storage with the repository's profiles and layouts, what
+// the installer can do and a manifest for each Talos, as images/upload.sh
+// publishes them. gone are the paths it does not have.
 func talosStorage(t *testing.T, gone ...string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +57,12 @@ func talosStorage(t *testing.T, gone ...string) *httptest.Server {
 		case dir == "/profiles/":
 			file = filepath.Join("..", "..", "profiles", name)
 		case r.URL.Path == "/install/capabilities.json":
-			file = filepath.Join("..", "..", "install", name)
+			features := `"exact-disks", "writing-begins", "checked", "keep-plan", "talos"`
+			if !slices.Contains(gone, noMirror) {
+				features += `, "talos-mirror"`
+			}
+			fmt.Fprintf(w, `{"format": 1, "features": [%s]}`, features)
+			return
 		case strings.HasPrefix(dir, "/os/talos-1.") && name == "manifest.json":
 			system := strings.Split(dir, "/")[2]
 			fmt.Fprintf(w, `{"format": 1, "os": %q, "version": %q, "family": "talos", "platforms": {"metal": {"url": "https://example.com/metal.raw.zst"}, "hcloud": {"url": "https://example.com/hcloud.raw.zst"}}, "talosctl": {"url": "https://example.com/talosctl"}}`,
@@ -224,14 +233,24 @@ func (f *fakeTalos) remote(argv []string, stdin string) (stdout, stderr string, 
 		if x, ok := f.exits[addr]; ok {
 			exit = x
 		}
-		switch out := "==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM\n==> system disk: /dev/nvme0n1 (476G SSD EXAMPLE-1), erased whole\n"; {
+		// (the disks as they are named to it: ump reads none of these lines)
+		plan, on := "==> system disk: /dev/nvme0n1 (476G SSD EXAMPLE-1), erased whole\n", "/dev/nvme0n1"
+		var s sentTalos
+		switch err := json.Unmarshal([]byte(f.files[spec]), &s); {
+		case err != nil || (s.Talos.Mirror == true) != (len(s.Disks) == 2):
+			return "", "install.sh: a mirror takes two disks, and one disk takes no mirror\ninstall.sh: nothing was written to the disks\n", 2, true
+		case s.Talos.Mirror == true:
+			plan = "==> system disks: " + s.Disks[0] + " (476G SSD EXAMPLE-1) and " + s.Disks[1] + " (476G SSD EXAMPLE-1), both erased whole, as a mirror of 512 GB\n"
+			on = s.Disks[0] + " and " + s.Disks[1] + ", mirrored"
+		}
+		switch out := "==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM\n" + plan; {
 		case exit != 0:
 			return out, f.said, exit, true
 		case strings.Contains(cmd, "--dry-run"):
 			return out + "==> dry run: stopping here, no disk was touched\n", "", 0, true
 		default:
 			f.e.installed = true
-			return out + "==> writing begins\n==> installed: talos-1.15 1.15.0 as web-01 on /dev/nvme0n1; reboot to start it\n", "", 0, true
+			return out + "==> writing begins\n==> installed: talos-1.15 1.15.0 as web-01 on " + on + "; reboot to start it\n", "", 0, true
 		}
 	case "clean":
 		if f.cleanExit == 0 {
@@ -427,9 +446,11 @@ func addLayout(t *testing.T, entry string) {
 	}
 }
 
-// nvmeByID and volumeByID name the disks of aside and customers.
+// nvmeByID, secondByID and volumeByID name the disks of aside, second and
+// customers.
 const (
 	nvmeByID   = "/dev/disk/by-id/nvme-EXAMPLE_SSD_S4GENA0M100001"
+	secondByID = "/dev/disk/by-id/nvme-EXAMPLE_SSD_S4GENA0M100002"
 	volumeByID = "/dev/disk/by-id/scsi-0HC_Volume_12345670"
 )
 
@@ -553,6 +574,7 @@ type sentTalos struct {
 		Network       string `json:"network"`
 		Address       string `json:"address"`
 		EraseOthers   bool   `json:"erase_others"`
+		Mirror        any    `json:"mirror"` // (nil: not in it)
 	} `json:"talos"`
 }
 
@@ -700,7 +722,10 @@ func TestTalosQuestion(t *testing.T) {
 		more  []string
 		want  []string
 	}{
-		{"no disk is named", nil, nil, []string{" as web-01? One disk is erased: the only one, or the one you name once the rescue system runs; the others stay as they are. Control plane of "}},
+		{"no disk is named", nil, nil, []string{" as web-01? One disk is erased, the only one or the one you name once the rescue system runs, or two that you choose there for a mirror; the others stay as they are. Control plane of "}},
+		{"no disk is named, an installer without the mirror", func(e *testEnv) { e.storage(noMirror) }, nil, []string{" as web-01? One disk is erased: the only one, or the one you name once the rescue system runs; the others stay as they are. Control plane of "}},
+		{"two disks", nil, []string{"--disks", secondByID + "," + nvmeByID}, []string{" as web-01? Its disks " + secondByID + " and " + nvmeByID + " are erased and become a mirror; the other disks stay as they are. Control plane of "}},
+		{"every disk, and two named", nil, []string{"--erase-all", "--disks", nvmeByID + "," + secondByID}, []string{" as web-01? Every disk of the server is erased; Talos goes on " + nvmeByID + " and " + secondByID + " as a mirror. Control plane of "}},
 		{"every disk", nil, []string{"--erase-all"}, []string{" as web-01? Every disk of the server is erased; Talos goes on the first. Control plane of "}},
 		{"every disk, and one named", nil, []string{"--erase-all", "--disks", nvmeByID}, []string{" as web-01? Every disk of the server is erased; Talos goes on " + nvmeByID + ". Control plane of "}},
 		{"a layout that names one", func(e *testEnv) { addLayout(t, nodeDisk) }, []string{"--layout", "node-disk"}, []string{" as web-01? The disk that the layout names in the rescue system (nvme1n1$) is erased; the other disks stay as they are. "}},
@@ -708,6 +733,8 @@ func TestTalosQuestion(t *testing.T) {
 		{"a volume that stays, maybe", func(e *testEnv) { e.disks.answer = aside(true, volume) }, nil, []string{"3.1 GB used. " + yes}},
 		{"a volume that stays", func(e *testEnv) { e.disks.answer = aside(true, volume) }, []string{"--disks", nvmeByID}, []string{"3.1 GB used. " + yes}},
 		{"a volume that is named", func(e *testEnv) { e.disks.answer = aside(true, volume) }, []string{"--disks", volumeByID}, []string{`holds ext4 "customers", 412 GB used: it is erased too. ` + yes}},
+		{"a volume that is named second", func(e *testEnv) { e.disks.answer = aside(true, volume) }, []string{"--disks", nvmeByID + "," + volumeByID}, []string{`holds ext4 "customers", 412 GB used: it is erased too. ` + yes}},
+		{"a volume beside a mirror", func(e *testEnv) { e.disks.answer = aside(true, second, volume) }, []string{"--disks", nvmeByID + "," + secondByID}, []string{"3.1 GB used. " + yes}},
 		{"a volume among all", func(e *testEnv) { e.disks.answer = aside(true, volume) }, []string{"--erase-all"}, []string{`holds ext4 "customers", 412 GB used: it is erased too. Erase all of it? ` + yes}},
 		{"one disk alone", func(e *testEnv) { e.disks.answer = aside(true) }, nil, []string{"3.1 GB used. " + yes}},
 		{"a disk by its place", nil, []string{"--disks", "/dev/disk/by-path/pci-0000:01:00.0-nvme-1"}, []string{" as web-01? Its disk /dev/disk/by-path/pci-0000:01:00.0-nvme-1 is erased; the other disks stay as they are. "}},
@@ -766,7 +793,19 @@ func TestTalosRefused(t *testing.T) {
 			os.WriteFile(file, []byte("a: "+installtest.PlantedToken+"\n"), 0o600)
 		}, []string{"--profile", "talos-1.15", "--machine-config", "FILE"}, "the machine configuration", exitUsage},
 		{"standard input, and a question", nil, []string{"--profile", "talos-1.15", "--machine-config", "-"}, "--machine-config - reads the machine configuration from standard input, where no question can be answered then: add --yes\n", exitUsage},
-		{"two disks", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", "/dev/sda,/dev/sdb"}, "--disks names 2 disks, and Talos takes one\n", exitUsage},
+		{"three disks", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + "," + secondByID + "," + volumeByID}, "ump: --disks names 3 disks, and Talos takes one, or two as a mirror\n", exitUsage},
+		{"one disk twice", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + "," + nvmeByID}, "ump: --disks names one disk twice\n", exitUsage},
+		{"two disks by the kernel's names", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", "/dev/sda,/dev/sdb"}, "ump: --disks /dev/sda: name the disk by its path under /dev/disk/by-id. The kernel gives names such as /dev/sda anew at every start", exitUsage},
+		{"the second one by the kernel's name", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + ",/dev/sdb", "--erase-all"}, "ump: --disks /dev/sdb: name the disk by its path under /dev/disk/by-id. ", exitUsage},
+		{"a second one without a name", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + ","}, "ump: --disks " + nvmeByID + ",: name the disk by its path under /dev/disk/by-id. ", exitUsage},
+		{"a second one that may be several", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + ",/dev/disk/by-id/nvme-EXAMPLE_*"}, "ump: --disks: \"/dev/disk/by-id/nvme-EXAMPLE_*\" has a blank or a pattern in it: write the paths of both disks of a mirror in full, with nothing but a comma between them\n", exitUsage},
+		{"a blank after the comma", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + ", " + secondByID}, "ump: --disks: \" " + secondByID + "\" has a blank or a pattern in it: write the paths of both disks of a mirror in full, ", exitUsage},
+		{"a mirror, and an installer without it", func(e *testEnv, _ string) { e.storage(noMirror) }, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + "," + secondByID},
+			"/install/capabilities.json lacks talos-mirror). web-01 was not touched\n", exitUsage},
+		{"a mirror, and a Talos that is too old for it", nil, []string{"--profile", "talos-1.14", "--machine-config", "FILE", "--disks", nvmeByID + "," + secondByID},
+			"/os/talos-1.14/amd64/manifest.json has 1.14.0, which does not start from a mirror that has lost a disk: 1.14.5 is the first that does. web-01 was not touched\n", exitUsage},
+		{"a mirror, and an array of the file's own", func(_ *testEnv, file string) { addArray(file, "data") }, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", nvmeByID + "," + secondByID},
+			"ump: the machine configuration has a RAIDArrayConfig that is not the one of this mirror: take it out, and add it after the first start. web-01 was not touched\n", exitUsage},
 		{"a disk by the kernel's name", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", "/dev/sda"}, "ump: --disks /dev/sda: name the disk by its path under /dev/disk/by-id. The kernel gives names such as /dev/sda anew at every start", exitUsage},
 		{"a disk that is no path", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--disks", "nvme-EXAMPLE_1", "--erase-all"}, "ump: --disks nvme-EXAMPLE_1: name the disk by its path under /dev/disk/by-id. ", exitUsage},
 		{"keep data", nil, []string{"--profile", "talos-1.15", "--machine-config", "FILE", "--keep-data"}, "Talos keeps data by leaving the other disks alone: leave --keep-data out\n", exitUsage},
@@ -1003,6 +1042,7 @@ func TestTalosChoice(t *testing.T) {
 		{"a dry run, --yes", two, "", []string{"--dry-run", "--yes"}, nil, false, 0, "==> dry run: stopping here, no disk was touched\n"},
 		{"--yes", two, "", []string{"--yes"}, nil, false, 0, ""},
 		{"--disks", two, "y\n", []string{"--disks", volumeByID}, []string{volumeByID}, false, 0, ""},
+		{"--disks with a pattern, for one disk", two, "y\n", []string{"--disks", "/dev/disk/by-id/nvme-EXAMPLE_*"}, []string{"/dev/disk/by-id/nvme-EXAMPLE_*"}, false, 0, " Its disk /dev/disk/by-id/nvme-EXAMPLE_* is erased; the other disks stay as they are. "},
 		{"--erase-all", two, "y\n", []string{"--erase-all"}, nil, false, 0, ""},
 		{"a layout that names one", func(e *testEnv) { two(e); addLayout(t, nodeDisk) }, "y\n", []string{"--layout", "node-disk"}, nil, false, 0, ""},
 		{"one disk", func(e *testEnv) { e.disks.answer = one }, "y\n", nil, nil, false, 0, only},
@@ -1637,7 +1677,8 @@ func TestTalosMultiinstall(t *testing.T) {
 			want string
 		}{
 			{talos(file, "--yes", "--hosts", "web"), "--hosts and --playbook narrow the provisioning, and Talos has none: ump provision needs SSH\n"},
-			{talos(file, "--yes", "--disks", "/dev/sda,/dev/sdb"), "--disks names 2 disks, and Talos takes one\n"},
+			{talos(file, "--yes", "--disks", "/dev/sda,/dev/sdb,/dev/sdc"), "--disks names 3 disks, and Talos takes one, or two as a mirror\n"},
+			{talos(file, "--yes", "--disks", "/dev/sda,/dev/sdb"), "--disks /dev/sda: name the disk by its path under /dev/disk/by-id. "},
 			{talos(file, "--yes", "--disks", "/dev/nvme0n1"), "--disks /dev/nvme0n1: name the disk by its path under /dev/disk/by-id. "},
 			{talos(e.talos.named(t, "node-1"), "--yes"), "node-1"},
 			{talos("-"), "add --yes\n"},

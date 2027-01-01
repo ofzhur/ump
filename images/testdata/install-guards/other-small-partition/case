@@ -1,0 +1,12 @@
+# no Talos: one partition is called STATE, and the last one is smaller than
+# what is zeroed of a larger one. The disk ends there
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE serial=EX0001 wwid=eui.0000000000000001 table=boot,STATE,tail:256
+dev nvme0n1p1 part nvme0n1 label=boot
+dev nvme0n1p2 part nvme0n1 label=STATE
+dev nvme0n1p3 part nvme0n1 label=tail
+wanted=/dev/nvme0n1
+install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

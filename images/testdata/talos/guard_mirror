@@ -1,0 +1,82 @@
+1     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+2     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+3     mdadm --zero-superblock /dev/nvme0n1
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+4     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+5     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+6     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+7     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+8     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=7340032 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+9     mdadm --zero-superblock /dev/nvme1n1
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+10     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+11     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+12     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+13     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+14     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=7340032 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+15     sgdisk --zap-all /dev/nvme0n1
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+16     wipefs -af /dev/nvme0n1
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+17     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+18     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+19     sgdisk --zap-all /dev/nvme1n1
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+20     wipefs -af /dev/nvme1n1
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+21     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+22     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+23     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=960196075520 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+24     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=960196075520 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+25     mdadm --create /dev/md/boot --name=boot --homehost=talos --uuid=12345678:9abc4def:81234567:89abcdef --level=1 --raid-devices=2 --metadata=1.0 --bitmap=internal --assume-clean --size=937626624 --run /dev/nvme0n1 /dev/nvme1n1
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+26     dd of=/dev/md127 bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+27     dd if=/run/ump-talos/state.img of=/dev/md127 bs=1M seek=4303355904 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+28     mount -t vfat -o loop,offset=1048576,sizelimit=50151424,nodev,nosuid,noexec /dev/md127 /run/ump-talos/efi
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+29     dd if=/dev/zero of=/run/ump-talos/efi/loader/random-seed bs=32 count=1 conv=fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+30     dd if=/dev/urandom of=/run/ump-talos/efi/loader/boot-secret-mixin bs=32 count=1 conv=fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+31     dd if=/run/ump-talos/table of=/dev/md127 bs=1M count=1 skip=960128614400 seek=960128614400 iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+32     mdadm --wait-clean /dev/md127
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+33     mdadm --stop /dev/md127
+        fail: status 0, the new table, the new table; the new table, the new table; TERM: status 1, no table; no table
+34     mdadm --zero-superblock /dev/nvme1n1
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+35     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+36     dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+37     mount -t xfs -o ro,norecovery,nouuid,nodev,nosuid,noexec /dev/nvme0n1p5 /run/ump-talos/state
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+38     dd if=/run/ump-talos/table of=/dev/nvme1n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+39     mount -t xfs -o ro,norecovery,nouuid,nodev,nosuid,noexec /dev/nvme1n1p5 /run/ump-talos/state
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+40     dd if=/run/ump-talos/super of=/dev/nvme1n1 bs=4096 seek=960197115904 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; no table; TERM: status 1, no table; no table
+41     sync
+        fail: status 1, no table; no table; TERM: status 1, no table; no table

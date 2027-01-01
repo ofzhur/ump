@@ -415,8 +415,9 @@ type entryOptions struct {
 	// checks the host key of the running system it is loaded from, one that
 	// this run did not load is left again, and one that shows no word is an
 	// error. oneDisk says besides that the installation erases one disk
-	// alone: the provider's stock installation is not a way in then, and
-	// where it would be the only one the refusal says so.
+	// alone, or the two of a mirror: the provider's stock installation is
+	// not a way in then, and where it would be the only one the refusal
+	// says so.
 	proved, oneDisk bool
 	// look says, with keepData, that the way in is for a look at the
 	// disks (ump server disks --rescue): UMP's key is not added to the

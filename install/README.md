@@ -74,10 +74,16 @@ way: it is the erase of the library
 4. **Releases and wipes the disks:** swap on the chosen disks off,
    everything mounted from them unmounted, volume groups that lie on
    them alone deactivated. Up to here nothing was written. Then the line `==>
-   writing begins`; the md arrays that lie on chosen disks alone are
-   wiped and stopped, and the signatures inside the old partitions, the
-   partition tables and the signatures of the disks themselves are
-   cleared.
+   writing begins`. An old Talos on these disks first loses what starts
+   it, on every disk, before its configuration goes: the first MiB of
+   each partition of its boot loader is zeroed. A run that is cut off
+   leaves a Talos that still has its configuration, or one that does not
+   start. (One without it would be open to everybody.) A disk that does
+   not take these zeros ends the run, and the rest of the old Talos stays
+   then, with its configuration. Then the md arrays that lie on chosen
+   disks alone are wiped and stopped, and the signatures inside the old
+   partitions, the partition tables and the signatures of the disks
+   themselves are cleared.
 5. **Builds the layout:** GPT partitions (the one that takes the rest of
    a disk last), md arrays (`mdadm --create`, metadata 1.2; what an old
    array at the same place held is wiped from the new one), file systems
@@ -260,7 +266,7 @@ storage and says what that installer can do, for a program that has to
 know before it runs it:
 
 ```json
-{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan", "talos"]}
+{"format": 1, "features": ["exact-disks", "writing-begins", "checked", "keep-plan", "talos", "talos-mirror"]}
 ```
 
 | Feature | What it means |
@@ -270,6 +276,7 @@ know before it runs it:
 | `checked` | it knows `--checked` with `expect`, `erase` and `table_guids` ([checked disks](#checked-disks)) |
 | `keep-plan` | it knows `--keep-data` with `--plan` and `--confirm`, and its plans are of version 1 ([keeping the data](#keeping-the-data)) |
 | `talos` | it installs Talos, and knows the part `talos` of the specification as it is described [below](#the-part-talos) |
+| `talos-mirror` | it knows `mirror` in that part, and puts Talos on [two disks as a mirror](#talos-on-two-disks) |
 
 The header of `install.sh` names the same words (`# Features:`). A
 storage without the file has an older installer, which promises none of
@@ -718,12 +725,12 @@ partition named `STATE`, where Talos looks for it at its first start.
    `/run/ump-talos`, a file system in memory for root alone. Every end
    of the run removes that directory and the specification's file, also a
    refusal and a dry run.
-2. **Chooses one disk**: the one of `disks`; without it the only disk
-   there is. With several disks and none named it refuses, unless
-   `erase_others` is `true`: then Talos goes to the first, and every
-   other disk is erased. All other disks stay as they are. The plan has
-   the serial number of each disk, or its WWID, so that two equal ones can
-   be told apart.
+2. **Chooses one disk** (or two, for [a mirror](#talos-on-two-disks)):
+   the one of `disks`; without it the only disk there is. With several
+   disks and none named it refuses, unless `erase_others` is `true`:
+   then Talos goes to the first, and every other disk is erased. All
+   other disks stay as they are. The plan has the serial number of each
+   disk, or its WWID, so that two equal ones can be told apart.
 
    Some controllers show their disks seconds after SSH answers. A disk
    that is there before them would count as the only one, and an older
@@ -779,26 +786,84 @@ partition named `STATE`, where Talos looks for it at its first start.
 7. **Fetches the image**, checks its sum, and makes the partition table
    and the file system of `STATE` in memory. Up to here nothing was
    written.
-8. **Writes**, after `==> writing begins`: first it takes the old system
-   away, the partition that starts it before all others. Then it writes the
+8. **Writes**, after `==> writing begins`: first what starts an old Talos
+   goes from every disk that is erased, as with other systems ([step
+   4](#what-it-does)), and then the rest of the old system. Then it writes the
    image without its first MiB, then `STATE`, reads `STATE` back from the
    disk and compares it. The two copies of the partition table come last.
    Until then no firmware finds anything to start.
 
 If a step after `==> writing begins` fails, or a signal ends the run, the
 installer clears the first and the last MiB of the disk. The disk starts
-nothing then, and the exit status is 1.
+nothing then, and the exit status is 1. What starts an old Talos goes from
+the disks that are only erased too. Where one of them does not take that,
+it loses its partition table as well.
+
+An old mirror of Talos on the chosen disks goes before anything else on
+them, whether the rescue system could start it or not. If somebody still
+uses it, or one of its two disks alone, the installer refuses before the
+first write.
 
 The new system has no `/etc/ump`. What was installed stands in the
 record alone (`--record DIR`, the file `install`), with two lines more
 than for other systems: `talos_platform` and `talos_schematic`.
+
+### Talos on two disks
+
+With `"mirror": true` and two disks in `disks`, Talos goes onto a mirror: a
+RAID 1 of Linux over both whole disks. Each disk holds everything, also
+what starts the server. So the server goes on, and starts again, when one
+of the two is lost. Talos has done this since 1.14.5.
+
+What is different from one disk:
+
+- **The disks.** They have the same size, or differ by 64 MiB at most, and
+  each has a path of its own below `/dev/disk/by-id`. The mirror leaves
+  64 MiB of the smaller disk free, so that a new disk may be a little
+  smaller. No disk that stays may hold an array with the name `boot`. And
+  nobody may use the two: a shell in a directory of an old system there is
+  enough for a refusal.
+- **The configuration.** It gets a document `RAIDArrayConfig` with the name
+  `boot` and the paths of both disks. By that Talos takes a new disk into
+  the mirror once its path stands there in the place of the old one's. A
+  configuration that has this document already, such as one that was
+  fetched from the server, stays as it is. Any other `RAIDArrayConfig` is
+  a refusal: an array for other disks is added after the first start.
+- **The test before the first write.** The installer makes a small mirror
+  in memory. A rescue system that cannot make one, or makes one that Talos
+  cannot open, is a refusal. `--dry-run` ends before that.
+- **The writing.** The image and `STATE` go through the mirror to both
+  disks. Then the mirror is stopped, and the installer reads `STATE` back
+  from each disk. The partition tables come last, one disk after the other.
+- **The files of the boot loader.** `systemd-boot` writes to the disk that
+  it starts from, at each start, and the two halves would differ after
+  that. So the installer makes its two files `loader/random-seed` and
+  `loader/boot-secret-mixin` and marks them read-only, as Talos 1.15 does
+  on its own mirrors.
+
+The order of the writes keeps one rule: there is no moment in which both
+disks have the superblock of the array and only one has a partition table.
+Linux would make the mirror from the two then, and Talos would find no
+configuration on it and wait for anybody who sends one. So of an old mirror,
+once nothing starts it any more, each disk loses first its superblock and
+then its table. Of a new one the second disk gets its superblock back when
+both tables are there. A run that is cut off leaves disks that start
+nothing, or a Talos that has its configuration.
+
+If a step fails or a signal ends the run, both disks lose their superblocks
+and tables. Where a disk does not take the write that erases its superblock,
+its table stays too, and the installer says that this disk may still start.
+
+The record has both disks in `disks`, and one line more: `talos_mirror`,
+the UUID of the array.
 
 ### The part `talos`
 
 ```json
 "talos": {
   "platform": "metal", "machine_config": "bWFjaGluZToK", "network": "add",
-  "address": "", "host_route": true, "erase_others": false, "volume_labels": []
+  "address": "", "host_route": true, "erase_others": false, "volume_labels": [],
+  "mirror": false
 }
 ```
 
@@ -811,6 +876,7 @@ than for other systems: `talos_platform` and `talos_schematic`.
 | `host_route` | with `add`: the IPv4 address gets the prefix `/32`, and the gateway a route of its own, as Hetzner Robot's network needs it |
 | `erase_others` | every other disk is erased too. Not with `--checked`, where `erase` names them |
 | `volume_labels` | more names of partitions that must not be on a disk that stays, because the configuration has volumes with these names |
+| `mirror` | the two disks of `disks` become [a mirror](#talos-on-two-disks). An installer without the feature `talos-mirror` refuses this field |
 
 An unknown field is a refusal. The layout is one part, `{"type": "image",
 "target": ["first"], "size": "all"}`. `users`, `userdata`, `firewall` and

@@ -103,8 +103,8 @@ const maxVolumesNamed = 3
 // erased by the installation of p. A volume does not count for the word and
 // the sentence of a server, since a decision about the disks leaves it
 // alone, but an installer that is told no disks takes every one that is
-// neither USB nor read-only. Talos takes one, and is said to erase a volume
-// only where it is certain to.
+// neither USB nor read-only. Talos takes one, or two, and is said to erase a
+// volume only where it is certain to.
 func (p *installPlan) volumesErased(s *disks.Survey) []string {
 	var said []string
 	for i := range s.Disks {
@@ -129,7 +129,7 @@ func (p *installPlan) volumesErased(s *disks.Survey) []string {
 // mayErase says whether the installation may erase a disk that nobody named
 // (--disks): an unattended one has a rule of its own, and takes blank disks
 // alone, or those that the machine's last boot reported, by their WWN or
-// serial number; and Talos erases one disk (talosInstall.known).
+// serial number; and Talos erases one disk, or two (talosInstall.known).
 func (p *installPlan) mayErase(s *disks.Survey, d *disks.Disk) bool {
 	switch {
 	case p.talos != nil:

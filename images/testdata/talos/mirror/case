@@ -1,0 +1,6 @@
+# two equal disks as a mirror, over somebody's old system on both; a third
+# disk stays
+disk nvme0n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0001 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0001_1,by-id/nvme-eui.0025388b91c0a1b1,by-id/nvme-EXAMPLE-960_EXAMPLE-0001,by-path/pci-0000:01:00.0-nvme-1
+disk nvme1n1 960197124096 tran=nvme model=EXAMPLE-960 serial=EXAMPLE-0002 links=by-id/nvme-EXAMPLE-960_EXAMPLE-0002,by-id/nvme-EXAMPLE-960_EXAMPLE-0002_1,by-id/nvme-eui.0025388b91c0a1b2,by-path/pci-0000:02:00.0-nvme-1
+spec=spec-mirror.json
+disk sda 4000787030016 model=EXAMPLE-2 serial=EXAMPLE-0003 tran=sata rota=1 parts=1

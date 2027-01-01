@@ -47,10 +47,23 @@ $ images/test-talos.sh talos-1.16
 [`images/test-talos.sh`](../test-talos.sh) installs Talos in QEMU with
 the real files, starts it, and asks it for its certificate, its host name
 and its address. It also breaks the installation off at each step and
-looks at what the disk starts then. It needs Linux with `/dev/kvm` to be
-fast, and the [rescue image](../rescue/README.md) in `images/rescue/out`.
+looks at what the disk starts then. The cases whose names begin with
+`mirror-` do the same with two disks as a mirror, and also start each disk
+alone, upgrade Talos, and put a new disk in the place of a lost one.
+`other-kill` breaks off an installation of Debian over an old Talos. The
+test needs Linux with `/dev/kvm` to be fast, and the [rescue image](../rescue/README.md) in `images/rescue/out`.
 Its head lists the cases. For arm64 on another processor it runs one case
 in emulation, which takes about 20 minutes.
+
+All cases of one version take about 5 hours on a machine with four cores,
+and up to 20 GB in `/tmp`. The mirror needs 3 hours of that, `mirror-kill`
+alone 2 hours, and `other-kill` 35 minutes. Name cases to run only
+those. `STEPS=1/3` does every third command of `mirror-term` and
+`mirror-kill`; run `2/3` and `3/3` too, on other machines if you like:
+
+```console
+$ STEPS=1/3 images/test-talos.sh talos-1.16 mirror-kill
+```
 
 If it fails, the version stays out: no manifest and no profile.
 

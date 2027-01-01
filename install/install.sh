@@ -23,7 +23,8 @@
 #                   starts it, and the installer for FreeBSD
 #                   (install/freebsd/install.sh on the storage) makes the
 #                   layout, a ZFS one, and installs there
-#   talos           writes Talos's own disk image to one disk, and the
+#   talos           writes Talos's own disk image to one disk, or to a
+#                   mirror of two (talos.mirror), and the
 #                   machine configuration to a partition STATE beside it,
 #                   where Talos looks for it at its first start; no users,
 #                   userdata or layout of the profile's (README.md)
@@ -103,7 +104,7 @@
 #
 # What this installer can do, for a program that reads the storage: the
 # same words are in capabilities.json beside it (see README.md).
-# Features: exact-disks writing-begins checked keep-plan talos
+# Features: exact-disks writing-begins checked keep-plan talos talos-mirror
 set -Eeuo pipefail
 # the new system's files as a root shell over SSH makes them, whatever
 # umask the caller has (a PXE machine's runner has 077: /etc/ump would
@@ -249,6 +250,16 @@ TARGET=/mnt/target
 # from file to file in memory, and into no variable, argument, message or
 # record. What the machine holds comes through the tl_fact_ functions
 # alone (the test has its own), which only read.
+#
+# As a mirror it goes on a Linux RAID 1 over two whole disks. The array's
+# data begins with the disks' first byte, and its superblock is at their
+# end: to the firmware each half is a disk of its own, and Talos puts the
+# two together by the superblocks. There is one rule for them: at no
+# moment do both disks have a superblock and one alone a partition table.
+# Talos would start from the disk with the table, read the beginning of
+# the array from the other one, find no partitions there, and be open to
+# everybody. So a disk's superblock goes before its table, and comes after
+# it, in a new mirror and in an old one.
 
 TL=/run/ump-talos
 tl=0                # 1 when Talos is installed
@@ -257,6 +268,14 @@ tl_config=0         # 1 when machine_config was a text as it has to be
 tl_armed=0          # 1 while a failure has to take the partition table away again
 tl_network_was=""   # what the plan says about the network
 tl_added=0          # 1 when the uplink was added to the configuration
+tl_mirror=0         # 1 when Talos goes on two disks as a mirror
+tl_dev=""           # what its image is written to: the disk, or the array
+tl_size=0           # the array's size in bytes
+tl_room=67108864    # what it leaves free at the end of the smaller disk: a new disk of another make may have a little less
+tl_links=()         # the two disks as Talos knows them
+tl_uuid=""          # the array's, as 32 hexadecimal digits
+tl_busy=""          # the array that tl_stop_arrays could not stop
+tl_places=""        # where the disks that are erased start an old Talos from (old_talos)
 # what tl_look started, and nothing else, is stopped by tl_put_back
 tl_md_had=""; tl_md_new=""; tl_md_was=""; tl_lv_new=(); tl_pvs=""; tl_volumes=""
 declare -A tl_users=()   # disk that stays -> Talos's user volumes on it
@@ -285,7 +304,9 @@ tl_read() {
 	for t in mkfs.xfs partx truncate cmp base64 timeout od; do
 		command -v "$t" >/dev/null || die "$t is missing in this rescue system; Talos needs it (images/rescue/packages.txt)"
 	done
-	# (what a run left that was killed goes first)
+	# (what a run left that was killed goes first: an array that still ran
+	# would keep its name, and the files under it)
+	tl_try_away || true
 	umount -R -l "$TL" 2>/dev/null || true
 	mkdir -p "$TL"
 	mount -t tmpfs -o mode=700,size=90% ump-talos "$TL" || die "no memory for Talos's files at $TL"
@@ -307,7 +328,7 @@ tl_read() {
 # tl_check_spec: Talos has a part of its own in the specification, and
 # nobody else does; tl says from here on which it is
 tl_check_spec() {
-	local bad
+	local bad n t
 	if [ -z "$tl_spec_file" ]; then
 		# (through a pipe it was read as a whole: only a file can be removed)
 		! jq -e 'type == "object" and has("talos")' >/dev/null <<< "$spec" || die "the specification holds a machine configuration: give it as a file (--spec FILE)"
@@ -321,8 +342,8 @@ tl_check_spec() {
 		def title: type == "string" and length > 0 and length <= 36 and (explode | all(. >= 32 and . != 127));
 		.talos as $t | "the part talos: " as $p
 		| if ($t | type) != "object" then "the part talos is not an object"
-		elif ($t | keys) - ["address", "erase_others", "host_route", "network", "platform", "volume_labels"] != [] then
-			"the part talos has the field \(($t | keys) - ["address", "erase_others", "host_route", "network", "platform", "volume_labels"] | .[0] | name), which this installer does not know: publish the installer of this version of ump"
+		elif ($t | keys) - ["address", "erase_others", "host_route", "mirror", "network", "platform", "volume_labels"] != [] then
+			"the part talos has the field \(($t | keys) - ["address", "erase_others", "host_route", "mirror", "network", "platform", "volume_labels"] | .[0] | name), which this installer does not know: publish the installer of this version of ump"
 		elif $t.platform != "metal" and $t.platform != "hcloud" then $p + "platform is not metal or hcloud"
 		elif $config != 1 then $p + "machine_config is not a text in base64, on one line, of 1 byte to 1 MiB"
 		elif $t.network != "add" and $t.network != "keep" then $p + "network is not add or keep"
@@ -332,6 +353,7 @@ tl_check_spec() {
 		elif ($t | has("host_route")) and ($t.host_route | type) != "boolean" then $p + "host_route is not true or false"
 		elif $t.host_route == true and $t.network != "add" then $p + "host_route is not false, which network keep needs"
 		elif ($t | has("erase_others")) and ($t.erase_others | type) != "boolean" then $p + "erase_others is not true or false"
+		elif ($t | has("mirror")) and ($t.mirror | type) != "boolean" then $p + "mirror is not true or false"
 		elif ($t | has("volume_labels")) and (($t.volume_labels | type) != "array" or any($t.volume_labels[]; title | not)) then $p + "volume_labels is not a list of the names of partitions"
 		elif $t.erase_others == true and $checked == 1 then "erase_others does not go with --checked: erase names the disks"
 		else empty end' <<< "$spec" 2>/dev/null)" || bad="the part talos cannot be read"
@@ -341,6 +363,14 @@ tl_check_spec() {
 	fi
 	jq -e '.layout.parts | type == "array" and length == 1 and .[0].type == "image" and .[0].size == "all" and (.[0].target | type) == "array"' >/dev/null 2>&1 <<< "$spec" \
 		|| die "the layout is not Talos's: one part of the type image, with a target and the size all"
+	if [ "$(sb .talos.mirror)" = true ]; then
+		n="$(jq -r '.disks // [] | .[]' <<< "$spec" 2>/dev/null | wc -w | tr -d ' ')" || n=0
+		[ "$n" = 2 ] || die "a mirror takes two disks, and the specification names $n"
+		for t in mdadm losetup; do
+			command -v "$t" >/dev/null || die "$t is missing in this rescue system; Talos needs it (images/rescue/packages.txt)"
+		done
+		tl_mirror=1
+	fi
 	tl=1
 }
 
@@ -348,21 +378,39 @@ tl_check_spec() {
 # not stay goes, what was started is stopped, and the configuration goes
 # from memory
 tl_end() {
+	local x
+	umount -l "$TL/efi" 2>/dev/null || true
 	umount -l "$TL/state" 2>/dev/null || true
-	[ "$wrote$tl_armed" != 11 ] || tl_zero "$boot_disk"
+	if [ "$wrote$tl_armed" = 11 ]; then
+		# (first what still starts an old one, also from a disk that is only
+		# erased. Where such a disk does not take that, its table goes as well)
+		old_talos_away "$tl_places" || true
+		# (an array that runs would write its superblock again when it stops)
+		tl_stop_arrays $chosen_disks || true
+		for x in $(printf '%s\n' $old_talos_on "${disks[@]}" | awk '!seen[$0]++'); do
+			# (the superblock before the table. mdadm does not take it from a disk
+			# in use: then tl_zero does)
+			mdadm --zero-superblock "$x" >/dev/null 2>&1 || true
+			sync
+			tl_zero "$x"
+		done
+	fi
+	tl_try_away || true
 	tl_put_back
 	umount -R -l "$TL" 2>/dev/null || true
 	rm -rf "$TL"
 	[ -z "$tl_spec_file" ] || rm -f "$tl_spec_file"
 }
 
-# tl_zero DISK: the first and the last MiB, where the two partition tables
-# are: a disk whose installation failed starts nothing
+# tl_zero DISK: the last and the first MiB, where the two partition tables
+# are: a disk whose installation failed starts nothing. The last one goes
+# first, because it has the superblock of a mirror too; and where that does
+# not go, the first table stays (the rule of the superblock, above)
 tl_zero() {
 	local size ok=1
 	size="$(disk_bytes "$1")" || size=""
-	dd if=/dev/zero of="$1" bs=1M count=1 conv=notrunc,fsync status=none || ok=0
 	[ -n "$size" ] && dd if=/dev/zero of="$1" bs=1M count=1 seek=$((size - 1048576)) oflag=seek_bytes conv=notrunc,fsync status=none || ok=0
+	if tl_is_half "$1"; then ok=0; else dd if=/dev/zero of="$1" bs=1M count=1 conv=notrunc,fsync status=none || ok=0; fi
 	tl_reread "$1"
 	if [ "$ok" = 1 ]; then
 		echo "install.sh: $1 has no partition table now, and starts nothing" >&2
@@ -486,6 +534,34 @@ tl_fact_log() {
 	done
 	return 1
 }
+# tl_fact_half DISK: the level and the metadata of the array that a disk
+# itself is a member of: raid1 1.0, raid1 0.90.00
+tl_fact_half() { { mdadm --examine "$1" 2>/dev/null || true; } | awk '$1 == "Version" {v = $3} $1 == "Raid" && $2 == "Level" {l = $4} END {print l, v}'; }
+# tl_fact_unused DISK: nobody has it to himself: no array, no volume, and no
+# file system, also none that was unmounted while a program stands in it,
+# which no list shows. (mdadm opens a disk in the same way before it writes.
+# For reading alone: udev looks anew at a disk that was open for writing)
+tl_fact_unused() { perl -MFcntl -e 'exit !sysopen my $disk, $ARGV[0], O_RDONLY | O_EXCL' "$1" 2>/dev/null; }
+# tl_fact_member DISK: what a half says about its array: the UUID, the
+# state, the number of its last change, and who is there: AA is both
+tl_fact_member() {
+	{ mdadm --examine "$1" 2>/dev/null || true; } | awk '
+		$1 == "Array" && $2 == "UUID" {gsub(/:/, "", $4); u = $4}
+		$1 == "State" {s = $3} $1 == "Events" {e = $3} $1 == "Array" && $2 == "State" {a = $4}
+		END {print u, s, e, a}'
+}
+# tl_fact_up ARRAY: which of its disks are there and whole: [UU] is both
+tl_fact_up() { awk -v a="${1#/dev/}" '/^[^ ]/ {on = $1 == a} on && match($0, /\[[U_]+\]/) {print substr($0, RSTART, RLENGTH); exit}' /proc/mdstat; }
+# tl_fact_field DISK: a number in the superblock that Linux 6.19 and later
+# write there, the size of the array's blocks. An older Linux that finds
+# it does not open the array: Talos 1.14 is one, and the rescue system
+tl_fact_field() {
+	dd if="$1" bs=512 count=1 skip="$(tl_super "$1")" iflag=direct,skip_bytes status=none | od -An -tu4 -j224 -N4 | tr -d ' \n'
+}
+# tl_super DISK: where a member's superblock is (metadata 1.0), in bytes:
+# 8 KiB before the end, or a little more
+tl_super() { echo $((($(disk_bytes "$1") / 512 - 16) / 8 * 8 * 512)); }
+
 # tl_fact_started: the volumes that run, one per line, as the kernel names
 # them
 tl_fact_started() { cat /sys/class/block/dm-*/dm/uuid 2>/dev/null || true; }
@@ -573,8 +649,8 @@ tl_path() {
 		}' <<< "$2"
 }
 
-# tl_disks: the one disk that Talos takes, and what must not be on the
-# others
+# tl_disks: the one disk that Talos takes, or the two of a mirror, and
+# what must not be on the others
 tl_disks() {
 	local target d x p links others
 	local -a list=()
@@ -582,7 +658,20 @@ tl_disks() {
 	tl_guid=""
 	others="$(sb .talos.erase_others)"
 	target="$(jq -c '.layout.parts[0].target' <<< "$spec")"
-	if [ -n "$wanted" ]; then
+	if [ "$tl_mirror" = 1 ]; then
+		# (tl_check_spec counted the names, and the shell may find several
+		# disks under one, /dev/sd[ab])
+		[ ${#disks[@]} = 2 ] || die "a mirror takes two disks, and the specification names ${#disks[@]}: $(printf '%s\n' "${disks[@]}" | paste -sd, - | sed 's/,/, /g')"
+		tl_guid="$(table_guid "${disks[0]}")"
+		for d in "${disks[@]}"; do
+			x="$(lsblk -dnr -o PATH "$d" | head -n 1)"
+			list+=("${x:-$d}")
+		done
+		# (from here on both have the kernel's name, and nobody could say how
+		# they were named)
+		[ "${list[0]}" != "${list[1]}" ] || die "${disks[0]} and ${disks[1]} are one disk (${list[0]}): name each disk once"
+		disks=("${list[@]}")
+	elif [ -n "$wanted" ]; then
 		[ ${#disks[@]} = 1 ] || die "Talos takes one disk, and the specification names ${#disks[@]}: $(printf '%s\n' "${disks[@]}" | paste -sd, - | sed 's/,/, /g')"
 		tl_guid="$(table_guid "${disks[0]}")"
 		x="$(lsblk -dnr -o PATH "${disks[0]}" | head -n 1)"
@@ -609,18 +698,19 @@ tl_disks() {
 	fi
 	boot_disk="${disks[0]}"
 	if [ "$others" = true ]; then
-		for d in "${all_disks[@]}"; do [ "$d" = "$boot_disk" ] || erase+=("$d"); done
+		for d in "${all_disks[@]}"; do case " ${disks[*]} " in *" $d "*) ;; *) erase+=("$d") ;; esac; done
 	fi
 	check_chosen
 	check_left
 	check_expected
 	tl_machine
+	[ "$tl_mirror" = 0 ] || tl_two
 	tl_look
 }
 
 # tl_machine: what Talos and its disk image need
 tl_machine() {
-	local flags f missing="" n
+	local flags f missing="" n d
 	if [ "$arch" = amd64 ]; then
 		flags=" $(tl_fact_cpu) "
 		for f in cx16 lahf_lm popcnt pni ssse3 sse4_1 sse4_2; do case "$flags" in *" $f "*) ;; *) missing="${missing:+$missing }$f" ;; esac; done
@@ -629,10 +719,44 @@ tl_machine() {
 		[ "$efi" = 1 ] || die "Talos's image for arm64 starts with UEFI only"
 	fi
 	if [ "$efi" = 1 ] && [ "$(tl_fact_secure_boot)" = 1 ]; then die "Secure Boot is on: Talos's image of this profile does not start with it"; fi
-	n="$(tl_fact_sector "$boot_disk")"
-	[ "$n" = 512 ] || die "$boot_disk has sectors of $n bytes, and Talos's disk image is made for 512"
-	n="$(disk_bytes "$boot_disk")"
-	[ "$n" -ge 10000000000 ] || die "$boot_disk has $((n / 1000000000)) GB, and Talos needs 10"
+	for d in "${disks[@]}"; do
+		n="$(tl_fact_sector "$d")"
+		[ "$n" = 512 ] || die "$d has sectors of $n bytes, and Talos's disk image is made for 512"
+		n="$(disk_bytes "$d")"
+		[ "$n" -ge 10000000000 ] || die "$d has $((n / 1000000000)) GB, and Talos needs 10"
+	done
+}
+
+# tl_two: what the two disks of a mirror need: one size, a link by which
+# Talos knows each of them, and no array of the mirror's name beside them
+tl_two() {
+	local a b links d p dev members x
+	local -a left=()
+	a="$(disk_bytes "${disks[0]}")"; b="$(disk_bytes "${disks[1]}")"
+	tl_size=$((a < b ? a : b))
+	[ $((a + b - 2 * tl_size)) -le "$tl_room" ] \
+		|| die "${disks[0]} has $a bytes and ${disks[1]} has $b: a mirror takes two disks of one size (they may differ by $((tl_room / 1048576)) MiB)"
+	tl_size=$(((tl_size - tl_room) / 1048576 * 1048576))
+	# (by-path names a place in the server and no disk. And the link goes into
+	# a line of YAML)
+	links="$({ tl_fact_links | grep -E '^[^ ]+ /dev/disk/by-id/[A-Za-z0-9#+.:=@_/-]+$'; } || true)"
+	tl_links=()
+	for d in "${disks[@]}"; do
+		p="$(tl_path "$d" "$links")"
+		[ "$p" != "$d" ] || die "$d has no path of its own below /dev/disk/by-id, by which Talos could know it again: a mirror needs one"
+		tl_links+=("$p")
+	done
+	while IFS='|' read -r _ dev _ members; do
+		# (/dev/md/boot: mdadm 4.4 does not say the name beside it any more)
+		[ "${dev##*[/:]}" = boot ] || continue
+		left=()
+		for x in $(for p in $members; do disks_under "$p"; done | sort -u); do chosen "$x" || left+=("$x"); done
+		case ${#left[@]} in
+		0) ;;
+		1) die "a RAID array \"boot\" is on ${left[0]}, which is left alone: Talos would take one for the other. Erase it, or take that disk out of the server" ;;
+		*) die "a RAID array \"boot\" is on $(and_list "${left[@]}"), which are left alone: Talos would take one for the other. Erase them, or take those disks out of the server" ;;
+		esac
+	done <<< "$(disk_fact_arrays)"
 }
 
 # tl_look: an old Talos on a disk that stays. Talos finds its partitions
@@ -887,10 +1011,61 @@ tl_network() {
 	rm -f "$TL/added.yaml"
 }
 
+# tl_repair: the document by which Talos looks after the mirror: without
+# it Talos starts from the two disks, and takes no new one in the place of
+# one that is lost. Another document of its kind can want the same disks:
+# Talos's own example takes every NVMe disk that is large enough
+tl_repair() {
+	case "$(tl_own_array)" in
+	own) return 0 ;;
+	none) ;;
+	*) die "the machine configuration has a RAIDArrayConfig that is not the one of this mirror: take it out, and add it after the first start" ;;
+	esac
+	{
+		# (the file may end without the end of its last line)
+		[ -z "$(tail -c 1 "$TL/config.yaml" | tr -d '\n')" ] || echo
+		printf -- '---\napiVersion: v1alpha1\nkind: RAIDArrayConfig\nname: boot\nlevel: raid1\nmetadata: "1.0"\nprovisioning:\n  volumeSelector:\n'
+		printf "    match: \"'%s' in disk.symlinks || '%s' in disk.symlinks\"\n" "${tl_links[@]}"
+	} > "$TL/added.yaml"
+	cat "$TL/added.yaml" >> "$TL/config.yaml"
+	rm -f "$TL/added.yaml"
+}
+# tl_own_array: what the configuration says about RAID arrays: none; own,
+# when it has the document of this mirror and no other (somebody fetched
+# the file from the server after an earlier installation); or other. Each
+# key of the document is compared with its value as one word, without
+# blanks and quotes: Talos writes both in its own way, and leaves the
+# metadata out where they are 1.0
+tl_own_array() {
+	awk -v a="'${tl_links[0]}' in disk.symlinks" -v b="'${tl_links[1]}' in disk.symlinks" '
+		function word(s) { gsub(/[[:space:]"\047\\]/, "", s); return s }
+		function document(   i, n) {
+			for (i in said) {
+				if (said[i] in want) n++
+				else if (said[i] != "" && said[i] != "metadata:1.0") n = -9
+			}
+			if (raid) {found++; if (n == 5) own++}
+			raid = keys = 0; split("", said)
+		}
+		BEGIN {
+			want["apiVersion:v1alpha1"]; want["kind:RAIDArrayConfig"]; want["name:boot"]; want["level:raid1"]
+			want["provisioning:volumeSelector:match:" word(a "||" b)]; want["provisioning:volumeSelector:match:" word(b "||" a)]
+		}
+		/^---([[:space:]]|$)/ {document(); next}
+		{sub(/(^|[[:space:]])#.*$/, "")}
+		/(^|[^A-Za-z0-9_])kind["\047]?[[:space:]]*:[[:space:]]*["\047]?RAIDArrayConfig/ {raid = 1}
+		{if ($0 ~ /^[^[:space:]]/) keys++; said[keys] = said[keys] word($0)}
+		END {document(); if (!found) print "none"; else print (found == 1 && own == 1) ? "own" : "other"}' "$TL/config.yaml"
+}
+
 # tl_plan: what happens to every disk, and the network
 tl_plan() {
 	local x say
-	log "system disk: $boot_disk ($(tl_describe "$boot_disk")), erased whole"
+	if [ "$tl_mirror" = 1 ]; then
+		log "system disks: ${disks[0]} ($(tl_describe "${disks[0]}")) and ${disks[1]} ($(tl_describe "${disks[1]}")), both erased whole, as a mirror of $(human_size "$tl_size")"
+	else
+		log "system disk: $boot_disk ($(tl_describe "$boot_disk")), erased whole"
+	fi
 	for x in "${erase[@]}"; do log "  $x ($(tl_describe "$x")): erased, not used"; done
 	for x in "${all_disks[@]}"; do
 		! chosen "$x" || continue
@@ -899,6 +1074,7 @@ tl_plan() {
 		[ -z "${tl_boots[$x]:-}" ] || say="$say; it has a boot partition, and the firmware may start that system first"
 		log "  $x ($(tl_describe "$x")): $say"
 	done
+	[ "$tl_mirror" = 0 ] || log "repair: Talos knows the two by ${tl_links[0]} and ${tl_links[1]}"
 	log "network: $tl_network_was"
 }
 
@@ -911,6 +1087,9 @@ tl_manifest() {
 	local platform k at size most=0 need have
 	platform="$(s .talos.platform)"
 	[[ "$image_version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "the Talos manifest names no version"
+	# (an older one waits for the other disk for ever, open to everybody)
+	[ "$tl_mirror" = 0 ] || awk -F '[.+-]' '{exit !($1 * 1000000 + $2 * 1000 + $3 >= 1014005)}' <<< "$image_version" \
+		|| die "Talos $image_version does not start from a mirror that has lost a disk: 1.14.5 is the first that does"
 	tl_schematic="$(jq -r '.schematic // empty' <<< "$manifest")"
 	[[ "$tl_schematic" =~ ^[0-9a-f]{64}$ ]] || die "the Talos manifest names no schematic"
 	for k in ".platforms[\"$platform\"]" .talosctl; do
@@ -973,7 +1152,7 @@ tl_run() {
 	tl_prepare
 	tl_write
 	[ -z "$record" ] || tl_record
-	log "installed: $os $image_version as $hostname on $boot_disk; reboot to start it"
+	log "installed: $os $image_version as $hostname on $([ "$tl_mirror" = 0 ] && echo "$boot_disk" || echo "${disks[0]} and ${disks[1]}, mirrored"); reboot to start it"
 }
 
 # tl_check: the machine configuration as Talos's own tool of this version
@@ -1091,7 +1270,7 @@ tl_filter() {
 # and STATE itself with the configuration
 tl_prepare() {
 	local size names n first
-	size="$(disk_bytes "$boot_disk")"
+	if [ "$tl_mirror" = 1 ]; then size="$tl_size"; else size="$(disk_bytes "$boot_disk")"; fi
 	# (zstd is cut off after the first MiB)
 	{ zstd -dc "$TL/image" 2>/dev/null || true; } | dd of="$TL/table" bs=1M count=1 iflag=fullblock status=none
 	[ "$(wc -c < "$TL/table")" -eq 1048576 ] || die "Talos's image cannot be read"
@@ -1101,13 +1280,21 @@ tl_prepare() {
 	sgdisk -e "$TL/table" >/dev/null 2>&1 && sgdisk -n 0:0:+100M -t 0:8300 -c 0:STATE "$TL/table" >/dev/null 2>&1 && sgdisk -G "$TL/table" >/dev/null 2>&1 \
 		|| die "the partition table of Talos's image takes no partition STATE on $boot_disk"
 	[ -z "$tl_guid" ] || sgdisk "--disk-guid=$tl_guid" "$TL/table" >/dev/null 2>&1 || die "the partition table of $boot_disk does not take the GUID $tl_guid"
-	names="$(sgdisk -p "$TL/table" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $2, $7}')"
+	names="$(sgdisk -p "$TL/table" 2>/dev/null | awk '$1 ~ /^[0-9]+$/ {print $2, $7, $3}')"
 	for n in EFI META STATE; do
 		[ "$(awk -v n="$n" '$2 == n' <<< "$names" | wc -l)" -eq 1 ] || die "Talos's image is not as this installer knows it: it has no partition $n, or two"
 	done
 	first="$(sort -n <<< "$names" | awk 'NR == 1 {print $1}')"
 	[ "$first" -ge 2048 ] || die "Talos's image is not as this installer knows it: its first partition begins at sector $first, inside the first MiB"
 	tl_state_at=$(($(awk '$2 == "STATE" {print $1}' <<< "$names") * 512))
+	if [ "$tl_mirror" = 1 ]; then
+		tl_efi_at=$(($(awk '$2 == "EFI" {print $1}' <<< "$names") * 512))
+		tl_efi_size=$(($(awk '$2 == "EFI" {print $3 + 1}' <<< "$names") * 512 - tl_efi_at))
+		# (now, and not on the disks at the end: the second table is at the end
+		# of the array, and sgdisk calls that a fault of the disk)
+		sgdisk -v "$TL/table" 2>/dev/null | grep 'No problems found' >/dev/null || die "the partition table for the mirror has problems"
+		tl_try
+	fi
 	truncate -s 100M "$TL/state.img"
 	mkfs.xfs --unsupported -q -f -L STATE "$TL/state.img" >/dev/null 2>&1 || die "mkfs.xfs cannot make STATE's file system"
 	mkdir -p "$TL/state"
@@ -1116,42 +1303,304 @@ tl_prepare() {
 	umount "$TL/state" || die "STATE's file system cannot be unmounted"
 }
 
+# tl_make NAME UUID KIB DEVICE DEVICE: a new mirror, and what mdadm says.
+# (clean from the beginning: every byte that Talos reads before it writes
+# there goes through the array. In the free space old data stays, which
+# differs between the disks, and no file system reads it)
+tl_make() {
+	mdadm --create "/dev/md/$1" "--name=$1" --homehost=talos "--uuid=${2:0:8}:${2:8:8}:${2:16:8}:${2:24:8}" --level=1 --raid-devices=2 --metadata=1.0 \
+		--bitmap=internal --assume-clean "--size=$3" --run "$4" "$5" 2>&1 < /dev/null
+}
+# tl_random: a UUID, as 32 hexadecimal digits
+tl_random() { tr -d '\n-' < /proc/sys/kernel/random/uuid; }
+# tl_try: a small mirror in memory: a rescue system that cannot make one,
+# or makes one that Talos cannot open, is found out before two disks are
+# erased
+tl_try() {
+	local f said x
+	local -a on=()
+	for f in try1 try2; do
+		truncate -s 16777216 "$TL/$f"
+		said="$(losetup -f --show "$TL/$f" 2>&1)" || die "this rescue system cannot make a mirror: $(tail -n 1 <<< "$said")"
+		on+=("$said")
+	done
+	said="$(tl_make ump-try "$(tl_random)" 8192 "${on[@]}")" || die "this rescue system cannot make a mirror: $(tail -n 1 <<< "$said")"
+	tl_try_away stop || die "this rescue system cannot make a mirror: the one that it made in memory does not stop"
+	for x in "${on[@]}"; do tl_openable "$x"; done
+	tl_try_away || die "a loop device of the mirror in memory cannot be given back"
+}
+# tl_try_away [stop]: the mirror in memory is stopped, and its loop
+# devices go. By what the kernel has: a signal may have come before
+# anybody knew the names
+tl_try_away() {
+	local f x a rc=0
+	for f in try1 try2; do
+		[ -e "$TL/$f" ] || continue
+		for x in $(losetup -n -O NAME -j "$TL/$f" 2>/dev/null); do
+			for a in $(awk -v x=" ${x#/dev/}[" '/^md/ && index($0, x) {print $1}' /proc/mdstat); do mdadm --stop "/dev/$a" >/dev/null 2>&1 || rc=1; done
+			[ $# -gt 0 ] || losetup -d "$x" 2>/dev/null || rc=1
+		done
+	done
+	return "$rc"
+}
+# tl_openable MEMBER: Linux of every Talos can open the array
+tl_openable() {
+	[ "$(tl_fact_field "$1")" = 0 ] || die "this rescue system makes arrays that Talos 1.14 cannot open: start the UMP rescue system of this version of ump"
+}
+
 # tl_write: the disk. Its old system loses what starts it first, the
 # partition table that starts the new one comes last, and in between
 # neither firmware finds anything to start: the first table is not there,
 # and the second, which UEFI would take for it, is written only when the
-# configuration has been read back
+# configuration has been read back. (That of a mirror is at the end of the
+# array, where no firmware looks)
 tl_write() {
-	local disk="$boot_disk" size last x part
-	size="$(disk_bytes "$disk")"; last=$((size - 1048576))
+	local size last x old
 	release_disks
 	check_expected
+	old="$(tl_old_mirrors)"
+	# (while every array runs: of one over partitions nothing else may show
+	# that a Talos is in it)
+	tl_places="$(old_talos)"
+	tl_stop_old "$old"
 	tl_armed=1
 	writing_begins
+	old_talos_away "$tl_places" || die "$(and_list $old_talos_on) cannot be erased"
+	# (udev starts an old mirror again whose disks were written to)
+	[ -z "$old" ] || tl_stop_arrays $old || die "the array $tl_busy cannot be stopped"
+	tl_halves "$old"
 	stop_arrays
-	for x in "$disk" "${erase[@]}"; do tl_wipe "$x"; done
-	zstd -dc "$TL/image" | { dd of=/dev/null bs=1M count=1 iflag=fullblock status=none; dd of="$disk" bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none; } \
-		|| die "Talos's image cannot be written to $disk"
+	for x in "${disks[@]}" "${erase[@]}"; do tl_wipe "$x"; done
+	tl_dev="$boot_disk"
+	[ "$tl_mirror" = 0 ] || tl_array
+	size="$(disk_bytes "$tl_dev")"; last=$((size - 1048576))
+	zstd -dc "$TL/image" | { dd of=/dev/null bs=1M count=1 iflag=fullblock status=none; dd of="$tl_dev" bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none; } \
+		|| die "Talos's image cannot be written to $tl_dev"
 	rm -f "$TL/image"
-	dd if="$TL/state.img" of="$disk" bs=1M seek="$tl_state_at" oflag=seek_bytes conv=notrunc,fsync status=none || die "STATE cannot be written to $disk"
-	# (from the disk itself, past the kernel's memory of it)
-	blockdev --flushbufs "$disk"
-	dd if="$disk" bs=1M count=100 skip="$tl_state_at" iflag=direct,skip_bytes,fullblock status=none | cmp -s - "$TL/state.img" \
-		|| die "the machine configuration does not read back the same from $disk"
-	log "the image and the machine configuration are written, and the configuration reads back the same; the partition table comes last"
-	dd if="$TL/table" of="$disk" bs=1M count=1 skip="$last" seek="$last" iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none || die "the second partition table cannot be written to $disk"
-	dd if="$TL/table" of="$disk" bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none || die "the partition table cannot be written to $disk"
-	tl_reread "$disk"
-	part="$(tl_fact_parts "$disk" STATE)"
-	[ -n "$part" ] || die "the partition STATE of $disk did not appear"
-	mount -t xfs -o ro,norecovery,nodev,nosuid,noexec "$part" "$TL/state" || die "STATE cannot be read from $part"
-	cmp -s "$TL/config.yaml" "$TL/state/config.yaml" || die "the machine configuration does not read back the same from $part"
-	umount "$TL/state" || die "$part cannot be unmounted"
-	# (not grep -q: it leaves at the first match, and an sgdisk that still
-	# writes would then count as one that failed)
-	sgdisk -v "$disk" 2>/dev/null | grep 'No problems found' >/dev/null || die "the partition table of $disk has problems (sgdisk -v $disk)"
+	dd if="$TL/state.img" of="$tl_dev" bs=1M seek="$tl_state_at" oflag=seek_bytes conv=notrunc,fsync status=none || die "STATE cannot be written to $tl_dev"
+	if [ "$tl_mirror" = 1 ]; then
+		blockdev --flushbufs "$tl_dev"
+		tl_loader
+		tl_second "$last"
+		tl_apart
+		log "the image and the machine configuration are written, and the configuration reads back the same from both disks; the partition tables come last"
+		tl_ends
+		tl_whole "$last"
+	else
+		tl_reads_back "$tl_dev"
+		log "the image and the machine configuration are written, and the configuration reads back the same; the partition table comes last"
+		tl_second "$last"
+		tl_first "$tl_dev"
+		# (not grep -q: it leaves at the first match, and an sgdisk that still
+		# writes would then count as one that failed)
+		sgdisk -v "$tl_dev" 2>/dev/null | grep 'No problems found' >/dev/null || die "the partition table of $tl_dev has problems (sgdisk -v $tl_dev)"
+	fi
 	sync
 	tl_armed=0
+}
+# tl_reads_back DISK: STATE, from the disk itself, past the kernel's
+# memory of it
+tl_reads_back() {
+	blockdev --flushbufs "$1"
+	dd if="$1" bs=1M count=100 skip="$tl_state_at" iflag=direct,skip_bytes,fullblock status=none | cmp -s - "$TL/state.img" \
+		|| die "the machine configuration does not read back the same from $1"
+}
+# tl_second PLACE: the second table, onto the last MiB of the disk or the
+# array
+tl_second() {
+	dd if="$TL/table" of="$tl_dev" bs=1M count=1 skip="$1" seek="$1" iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none || die "the second partition table cannot be written to $tl_dev"
+}
+# tl_first DISK: the table that starts it, and the configuration read
+# through it. (nouuid: the file system on the other half has the same one)
+tl_first() {
+	local part
+	dd if="$TL/table" of="$1" bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none || die "the partition table cannot be written to $1"
+	tl_reread "$1"
+	part="$(tl_fact_parts "$1" STATE)"
+	[ -n "$part" ] || die "the partition STATE of $1 did not appear"
+	mount -t xfs -o "ro,norecovery$([ "$tl_mirror" = 0 ] || echo ,nouuid),nodev,nosuid,noexec" "$part" "$TL/state" || die "STATE cannot be read from $part"
+	cmp -s "$TL/config.yaml" "$TL/state/config.yaml" || die "the machine configuration does not read back the same from $part"
+	umount "$TL/state" || die "$part cannot be unmounted"
+}
+
+# tl_array: the mirror over the two disks, which nothing starts from yet
+tl_array() {
+	local x said
+	# (the array does not reach the end of the disks: what an old one has
+	# there would stay)
+	for x in "${disks[@]}"; do
+		dd if=/dev/zero of="$x" bs=1M count=1 seek=$(($(disk_bytes "$x") - 1048576)) oflag=seek_bytes conv=notrunc,fsync status=none || die "$x cannot be erased"
+	done
+	# the GUID that the disk's table gets, where a program gave one: by that
+	# it knows the disks again after a run that was killed here
+	tl_uuid="$(tr -d '-' <<< "${tl_guid,,}")"
+	[ -n "$tl_uuid" ] || tl_uuid="$(tl_random)"
+	said="$(tl_make boot "$tl_uuid" $((tl_size / 1024)) "${disks[@]}")" || die "the mirror on $(and_list "${disks[@]}") cannot be made: $(tail -n 1 <<< "$said")"
+	udevadm settle || true
+	tl_dev="$(readlink -f /dev/md/boot)" && is_block "$tl_dev" || die "the mirror on $(and_list "${disks[@]}") did not appear"
+	[ "$(disk_bytes "$tl_dev")" = "$tl_size" ] || die "the mirror has $(disk_bytes "$tl_dev") bytes, not $tl_size"
+	for x in "${disks[@]}"; do tl_openable "$x"; done
+	tl_both
+}
+# tl_both: the array has both disks, and no copy between them runs
+tl_both() {
+	local up
+	up="$(tl_fact_up "$tl_dev")"
+	[ "$up" = "[UU]" ] || die "the mirror on $(and_list "${disks[@]}") has lost a disk (/proc/mdstat: ${up:-no such array})"
+}
+# tl_loader: the two files that systemd-boot writes at a start, to the EFI
+# partition of the disk that it was started from, and so to one half alone:
+# the seed of the random numbers is written anew at each start. They are
+# made here as Talos 1.15 makes them on its own mirrors (espmirror.go): a
+# seed of zeros counts for nothing, and the boot loader leaves a file alone
+# that is read-only
+tl_loader() {
+	local f i
+	mkdir -p "$TL/efi"
+	mount -t vfat -o "loop,offset=$tl_efi_at,sizelimit=$tl_efi_size,nodev,nosuid,noexec" "$tl_dev" "$TL/efi" || die "the EFI partition of Talos's image cannot be mounted from $tl_dev"
+	mkdir -p "$TL/efi/loader"
+	for f in random-seed:/dev/zero boot-secret-mixin:/dev/urandom; do
+		if [ "$({ wc -c < "$TL/efi/loader/${f%%:*}"; } 2>/dev/null | tr -d ' ')" != 32 ]; then
+			dd if="${f#*:}" of="$TL/efi/loader/${f%%:*}" bs=32 count=1 conv=fsync status=none || die "the EFI partition of Talos's image does not take the file loader/${f%%:*}"
+		fi
+		chmod a-w "$TL/efi/loader/${f%%:*}"
+	done
+	umount "$TL/efi" || die "the EFI partition of Talos's image cannot be unmounted"
+	# (its loop device goes when the last one who looks at it is done)
+	for i in 1 2 3 4 5; do
+		udevadm settle || true
+		[ -n "$(losetup -n -O NAME -j "$tl_dev" 2>/dev/null)" ] || break
+		[ "$i" != 5 ] || die "a loop device still holds $tl_dev"
+		sleep 1
+	done
+	blockdev --flushbufs "$tl_dev"
+}
+# tl_apart: the array is stopped, and each half looked at by itself. md
+# goes on without a word when a disk does not take what is written: both
+# disks are there, and one has a hole. It keeps the place in a list
+tl_apart() {
+	local x
+	mdadm --wait-clean "$tl_dev" >/dev/null 2>&1 || die "the mirror $tl_dev does not come to rest"
+	tl_both
+	tl_stop_arrays "${disks[@]}" || die "the mirror $tl_dev cannot be stopped"
+	for x in "${disks[@]}"; do
+		tl_reads_back "$x"
+		mdadm --examine-badblocks "$x" 2>/dev/null | grep 'list is empty' >/dev/null || die "$x did not take all that was written to it (mdadm --examine-badblocks $x)"
+	done
+}
+# tl_ends: the first tables, one half after the other, with the array
+# stopped: through the array both would get theirs at once, or one alone
+# where the power goes. The second disk is without its superblock until
+# both have a table (the rule of the superblock, above). Ended in between,
+# Talos starts from one disk, with its configuration
+tl_ends() {
+	local b="${disks[1]}" at
+	at="$(tl_super "$b")"
+	dd if="$b" of="$TL/super" bs=4096 count=2 skip="$at" iflag=direct,skip_bytes,fullblock status=none && [ "$(wc -c < "$TL/super")" -eq 8192 ] || die "the superblock of $b cannot be read"
+	tl_no_half "$b" || die "the superblock of $b cannot be taken away"
+	tl_first "${disks[0]}"
+	tl_first "$b"
+	dd if="$TL/super" of="$b" bs=4096 seek="$at" oflag=seek_bytes conv=notrunc,fsync status=none || die "the superblock of $b cannot be written back"
+}
+# tl_whole PLACE: what is on the disks at the end, read from each of them:
+# both tables, the second at that place, and two superblocks that agree
+tl_whole() {
+	local x said
+	local -a says=()
+	for x in "${disks[@]}"; do
+		dd if="$x" bs=1M count=1 iflag=direct,fullblock status=none | cmp -s - <(head -c 1048576 "$TL/table") \
+			&& dd if="$x" bs=1M count=1 skip="$1" iflag=direct,skip_bytes,fullblock status=none | cmp -s - <(tail -c 1048576 "$TL/table") \
+			|| die "the partition tables do not read back the same from $x"
+		said="$(tl_fact_member "$x")"
+		[[ "$said" =~ ^"$tl_uuid clean "[0-9]+" AA"$ ]] || die "$x is no whole half of the mirror (mdadm --examine $x): $said"
+		says+=("$said")
+	done
+	[ "${says[0]}" = "${says[1]}" ] || die "the two halves of the mirror are not in step: ${says[0]}, and ${says[1]}"
+}
+
+# tl_old_mirrors: the mirrors over whole chosen disks whose data begins
+# where the disks begin, as a Talos has them: the disks, one array per
+# line. By their superblocks, whether they run or not: the rescue system
+# cannot start one that Talos 1.15 made
+tl_old_mirrors() {
+	local members x
+	while IFS='|' read -r _ _ _ members; do
+		all_chosen $members || continue
+		for x in $members; do tl_is_half "$x" || continue 2; done
+		echo "$members"
+	done <<< "$(disk_fact_arrays)"
+}
+# tl_is_half DISK: it has the superblock of such a mirror
+tl_is_half() { case "$(tl_fact_half "$1")" in "raid1 1.0"|"raid1 0.90"*) return 0 ;; esac; return 1; }
+# tl_no_half DISK: its superblock goes, and is gone from the disk itself:
+# mdadm ends with 0 also where the disk did not take the write
+tl_no_half() {
+	mdadm --zero-superblock "$1" >/dev/null 2>&1 && sync && ! tl_is_half "$1"
+}
+# tl_stop_old MIRRORS: nothing writes to the disks behind the installer's
+# back: the old mirrors are stopped, and for a new one every array on the
+# chosen disks. Before the first write: an array in use ends the run, and
+# the old system still starts. So does a disk in use: mdadm takes no
+# superblock from it and makes no array of it, and half a mirror can be in
+# use while its array does not run
+tl_stop_old() {
+	local members x i
+	tl_busy=""
+	if [ "$tl_mirror" = 1 ]; then
+		tl_stop_arrays $chosen_disks || true
+	else
+		while read -r members; do [ -z "$members" ] || tl_stop_arrays $members || break; done <<< "$1"
+	fi
+	[ -z "$tl_busy" ] || die "the array $tl_busy is in use (a shell or a program in one of its directories?): leave it, or start the rescue system again"
+	members="$1"
+	[ "$tl_mirror" = 0 ] || members="$members ${disks[*]}"
+	for x in $(printf '%s\n' $members | sort -u); do
+		command -v perl >/dev/null || die "perl is missing in this rescue system; Talos needs it (images/rescue/packages.txt)"
+		# (udev's mdadm may have it for a moment)
+		for i in 1 2 3 4; do
+			! tl_fact_unused "$x" || continue 2
+			[ "$i" = 4 ] || { udevadm settle || true; sleep 1; }
+		done
+		die "$x is in use (a shell or a program in one of its directories?): leave it, or start the rescue system again"
+	done
+}
+# tl_stop_arrays DISK...: what runs on these alone is stopped, the upper of
+# two before the lower; 1 when one is still there, which tl_busy names.
+# (udev may look into one for a moment)
+tl_stop_arrays() {
+	local a x on i
+	for i in 1 2 3 4; do
+		tl_busy=""
+		for a in $(disk_fact_running); do
+			on="$(disks_under "$a")"
+			[ -n "$on" ] || continue
+			for x in $on; do case " $* " in *" $x "*) ;; *) continue 2 ;; esac; done
+			mdadm --stop "$a" >/dev/null 2>&1 || tl_busy="$a"
+		done
+		[ -n "$tl_busy" ] || return 0
+		[ "$i" = 4 ] || { udevadm settle || true; sleep 1; }
+	done
+	return 1
+}
+# tl_halves MIRRORS: the old mirrors go disk by disk, and of each disk the
+# superblock before the table, whatever Talos goes on: nothing starts from
+# either disk by then (old_talos_away), and the order is there for the rule
+# above. (stop_arrays knows only an array that runs, and takes no
+# superblock.) Then the beginnings of the partitions, as tl_wipe has them:
+# without a table the kernel shows none
+tl_halves() {
+	local members d at x
+	while read -r members; do
+		for d in $members; do
+			at="$({ sgdisk -p "$d" 2>/dev/null || true; } | awk -v b="$(tl_fact_sector "$d")" '$1 ~ /^[0-9]+$/ {printf "%d\n", $2 * b}')"
+			tl_no_half "$d" || die "the superblock of the old mirror on $d cannot be erased"
+			dd if=/dev/zero of="$d" bs=1M count=1 conv=notrunc,fsync status=none || die "$d cannot be erased"
+			sync
+			# (one at the end that is smaller has no room for all of it)
+			for x in $at; do dd if=/dev/zero of="$d" bs=1M count=1 seek="$x" oflag=seek_bytes conv=notrunc,fsync status=none 2>/dev/null || true; done
+			tl_reread "$d"
+		done
+	done <<< "$1"
 }
 # tl_wipe DISK: its partitions one after the other, each on the disk
 # before the next: in every table of Talos, what starts it stands before
@@ -1193,8 +1642,9 @@ tl_record() {
 	rm -f "$record/install" "$record/keep-data.json" "$record"/ssh_host_*_key.pub
 	{
 		printf 'os=%s\nimage_version=%s\ninstalled=%s\nprofile=%s\nlayout=%s\ndisks=%s\nboot_disk=%s\nhostname=%s\n' \
-			"$os" "$image_version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$profile_name" "$layout_name" "$boot_disk" "$boot_disk" "$hostname"
+			"$os" "$image_version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$profile_name" "$layout_name" "$(printf '%s\n' "${disks[@]}" | paste -sd, -)" "$boot_disk" "$hostname"
 		printf 'talos_platform=%s\ntalos_schematic=%s\n' "$(s .talos.platform)" "$tl_schematic"
+		[ "$tl_mirror" = 0 ] || printf 'talos_mirror=%s\n' "$tl_uuid"
 		[ "$tl_added" = 0 ] || printf 'interfaces=uplink=%s\nuplink=uplink\n' "$(tr 'A-F' 'a-f' <<< "$mac")"
 	} > "$record/install"
 	chmod 644 "$record/install"
@@ -4246,6 +4696,7 @@ if [ -z "$uplink" ]; then
 fi
 
 [ "$tl" = 0 ] || tl_network
+[ "$tl_mirror" = 0 ] || tl_repair
 
 # --- the plan, printed ---------------------------------------------------
 
@@ -4501,6 +4952,58 @@ done
 return 0
 }
 
+# tl_fact_table DEVICE: the partitions in the table that lies on it, whether
+# the kernel shows them or not: the number, where it begins and how long it
+# is, in bytes, and the name
+tl_fact_table() { { tl_lim 20 partx -g -s -o NR,START,SECTORS,NAME - "$1" 2>/dev/null || true; } | awk '$1 ~ /^[0-9]+$/ {printf "%d %.0f %.0f %s\n", $1, $2 * 512, $3 * 512, $4}'; }
+# old_talos: where the disks that are erased start an old Talos from, one
+# place per line: the partition's number, the disk, the byte, and how much
+# goes there: the first MiB, or all of a partition that is smaller. It is
+# every partition but those of its configuration and its data, by the table
+# on the disk itself: so each half of a mirror over whole disks has them,
+# whether the array runs or not. A Talos in an array over partitions is
+# started from others beside it, which can be a mirror too; and UEFI also
+# finds the table that begins such a partition: there those are taken that
+# lie within
+old_talos() {
+	local x n p at size names members within
+	for x in $chosen_disks; do
+		members="$(lsblk -nr -o PATH,TYPE,PKNAME,FSTYPE "$x" | awk -v d="${x#/dev/}" '$2 == "part" && $3 == d && $4 == "linux_raid_member" {n = $1; sub(/.*[^0-9]/, "", n); print n, $1}')"
+		names="$(lsblk -nr -o PARTLABEL "$x"; for p in "$x" $(awk '{print $2}' <<< "$members"); do tl_fact_names "$p"; done)"
+		grep -xF STATE <<< "$names" >/dev/null || continue
+		tl_fact_table "$x" | while read -r n at size names; do
+			p="$(awk -v n="$n" '$1 == n {print $2}' <<< "$members")"
+			if [ -n "$p" ]; then
+				within="$(tl_fact_table "$p")"
+				[ -z "$within" ] || { awk -v x="$x" -v at="$at" '{printf "%d %s %.0f %.0f %s\n", $1, x, at + $2, $3, $4}' <<< "$within"; continue; }
+				# (the beginning of the array that STATE is in)
+				! grep -xF STATE <<< "$(lsblk -nr -o PARTLABEL "$p")" >/dev/null || continue
+			fi
+			echo "$n $x $at $size $names"
+		done
+	done | awk '$5 !~ /^(STATE|META|EPHEMERAL|IMAGECACHE|[a-z]-.*)$/ {print $1, $2, $3, ($4 < 1048576 ? $4 : "1M")}' | sort -n -s
+}
+# old_talos_away PLACES: the beginning of each of these (old_talos) is
+# zeroed, EFI on every disk before the next partition on any: until nothing
+# starts it any more, the old Talos is whole. A run that is cut off after
+# its configuration is gone would leave one that starts open to everybody.
+# A disk that does not take it keeps no other from losing its own: then 1,
+# and old_talos_on names the disks that may start it still
+old_talos_away() {
+	local d at size
+	[ "$keep" = 0 ] || die "keep-data: the disks are never wiped"
+	old_talos_on=""
+	[ -n "$1" ] || return 0
+	while read -r _ d at size; do
+		dd if=/dev/zero of="$d" bs="$size" count=1 seek="$at" oflag=seek_bytes conv=notrunc,fsync status=none || old_talos_on="$old_talos_on $d"
+	done <<< "$1"
+	old_talos_on="$(printf '%s\n' $old_talos_on | sort -u)"
+	# (udev reads the table of a disk again that was open for writing, and for
+	# a moment the partitions are gone: who asks for them then sees none)
+	udevadm settle || true
+	[ -z "$old_talos_on" ]
+}
+
 # stop_arrays: the arrays on the chosen disks, wiped while they run: what
 # one holds (a volume group) would be there again when the new one is made
 # at the same place. Then they are stopped, the upper of two before the
@@ -4535,6 +5038,7 @@ release_disks
 check_expected
 writing_begins
 log "wiping the disks"
+old_talos_away "$(old_talos)" || die "$(and_list $old_talos_on) cannot be erased"
 stop_arrays
 for x in "${disks[@]}" "${erase[@]}"; do
 	for p in $(lsblk -nr -o PATH "$x" | tail -n +2); do wipefs -af "$p" >/dev/null 2>&1 || true; done

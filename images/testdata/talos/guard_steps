@@ -1,60 +1,62 @@
-1     wipefs -af /dev/nvme0n1p1
+1     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+        fail: status 1, no table; TERM: status 1, no table
+2     wipefs -af /dev/nvme0n1p1
         fail: status 0, the new table, the new table; TERM: status 1, no table
-2     dd if=/dev/zero of=/dev/nvme0n1p1 bs=1M count=1 conv=notrunc,fsync status=none
+3     dd if=/dev/zero of=/dev/nvme0n1p1 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 0, the new table, the new table; TERM: status 1, no table
-3     sync
+4     sync
         fail: status 1, no table; TERM: status 1, no table
-4     wipefs -af /dev/nvme0n1p2
+5     wipefs -af /dev/nvme0n1p2
         fail: status 0, the new table, the new table; TERM: status 1, no table
-5     dd if=/dev/zero of=/dev/nvme0n1p2 bs=1M count=1 conv=notrunc,fsync status=none
+6     dd if=/dev/zero of=/dev/nvme0n1p2 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 0, the new table, the new table; TERM: status 1, no table
-6     sync
+7     sync
         fail: status 1, no table; TERM: status 1, no table
-7     wipefs -af /dev/nvme0n1p3
+8     wipefs -af /dev/nvme0n1p3
         fail: status 0, the new table, the new table; TERM: status 1, no table
-8     dd if=/dev/zero of=/dev/nvme0n1p3 bs=1M count=1 conv=notrunc,fsync status=none
+9     dd if=/dev/zero of=/dev/nvme0n1p3 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 0, the new table, the new table; TERM: status 1, no table
-9     sync
+10     sync
         fail: status 1, no table; TERM: status 1, no table
-10     wipefs -af /dev/nvme0n1p4
+11     wipefs -af /dev/nvme0n1p4
         fail: status 0, the new table, the new table; TERM: status 1, no table
-11     dd if=/dev/zero of=/dev/nvme0n1p4 bs=1M count=1 conv=notrunc,fsync status=none
+12     dd if=/dev/zero of=/dev/nvme0n1p4 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 0, the new table, the new table; TERM: status 1, no table
-12     sync
+13     sync
         fail: status 1, no table; TERM: status 1, no table
-13     sgdisk --zap-all /dev/nvme0n1
+14     sgdisk --zap-all /dev/nvme0n1
         fail: status 0, the new table, the new table; TERM: status 1, no table
-14     wipefs -af /dev/nvme0n1
+15     wipefs -af /dev/nvme0n1
         fail: status 1, no table; TERM: status 1, no table
-15     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
+16     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 1, no table; TERM: status 1, no table
-16     sync
+17     sync
         fail: status 1, no table; TERM: status 1, no table
-17     wipefs -af /dev/nvme1n1p1
+18     wipefs -af /dev/nvme1n1p1
         fail: status 0, the new table, the new table; TERM: status 1, no table
-18     dd if=/dev/zero of=/dev/nvme1n1p1 bs=1M count=1 conv=notrunc,fsync status=none
+19     dd if=/dev/zero of=/dev/nvme1n1p1 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 0, the new table, the new table; TERM: status 1, no table
-19     sync
+20     sync
         fail: status 1, no table; TERM: status 1, no table
-20     sgdisk --zap-all /dev/nvme1n1
+21     sgdisk --zap-all /dev/nvme1n1
         fail: status 0, the new table, the new table; TERM: status 1, no table
-21     wipefs -af /dev/nvme1n1
+22     wipefs -af /dev/nvme1n1
         fail: status 1, no table; TERM: status 1, no table
-22     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 conv=notrunc,fsync status=none
+23     dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 conv=notrunc,fsync status=none
         fail: status 1, no table; TERM: status 1, no table
-23     sync
+24     sync
         fail: status 1, no table; TERM: status 1, no table
-24     dd of=/dev/nvme0n1 bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none
+25     dd of=/dev/nvme0n1 bs=4M seek=1048576 oflag=seek_bytes iflag=fullblock conv=notrunc,fsync status=none
         fail: status 1, no table; TERM: status 1, no table
-25     dd if=/run/ump-talos/state.img of=/dev/nvme0n1 bs=1M seek=4303355904 oflag=seek_bytes conv=notrunc,fsync status=none
+26     dd if=/run/ump-talos/state.img of=/dev/nvme0n1 bs=1M seek=4303355904 oflag=seek_bytes conv=notrunc,fsync status=none
         fail: status 1, no table; TERM: status 1, no table
-26     dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 skip=512109142016 seek=512109142016 iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none
+27     dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 skip=512109142016 seek=512109142016 iflag=skip_bytes,fullblock oflag=seek_bytes conv=notrunc,fsync status=none
         fail: status 1, no table; TERM: status 1, no table
-27     dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
+28     dd if=/run/ump-talos/table of=/dev/nvme0n1 bs=1M count=1 iflag=fullblock conv=notrunc,fsync status=none
         fail: status 1, no table; TERM: status 1, no table
-28     mount -t xfs -o ro,norecovery,nodev,nosuid,noexec /dev/nvme0n1p5 /run/ump-talos/state
+29     mount -t xfs -o ro,norecovery,nodev,nosuid,noexec /dev/nvme0n1p5 /run/ump-talos/state
         fail: status 1, no table; TERM: status 1, no table
-29     sgdisk -v /dev/nvme0n1
+30     sgdisk -v /dev/nvme0n1
         fail: status 1, no table; TERM: status 1, no table
-30     sync
+31     sync
         fail: status 1, no table; TERM: status 1, no table

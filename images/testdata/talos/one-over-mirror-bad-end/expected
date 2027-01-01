@@ -1,0 +1,52 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+    mdadm --assemble --scan --readonly
+    mdadm --assemble --scan --readonly --run
+==> machine: amd64, UEFI firmware, 16 CPUs, 64198 MB RAM
+==> image: talos-1.15 for amd64 from https://storage.example.com/ump/os/talos-1.15/amd64 (profile talos-1.15, layout inline)
+==> system disk: /dev/nvme0n1 (894G SSD, serial number S1), erased whole
+==>   /dev/nvme1n1 (894G SSD, serial number S2): erased, not used
+==> network: 192.0.2.10/32 over 192.0.2.1 on the card 52:54:00:12:34:56, added
+==> fetching the manifest
+==> system: Talos 1.15.0 (metal, amd64) from https://github.com/siderolabs/talos/releases/download/v1.15.0/metal-amd64.raw.zst
+==> fetching talosctl (159 MB) into memory
+==> talosctl has the checksum of the manifest
+==> machine configuration: 1 KB, valid for Talos 1.15.0
+==> fetching Talos's image (229 MB) into memory
+==> the image has the checksum of the manifest
+    sgdisk -e (the new table, in memory)
+    sgdisk -n 0:0:+100M -t 0:8300 -c 0:STATE (the new table, in memory)
+    sgdisk -G (the new table, in memory)
+    mdadm --stop /dev/md127
+==> writing begins
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+    mdadm --zero-superblock /dev/nvme0n1
+    (which the disk does not take, and mdadm ends with 0)
+    sync
+install.sh: the superblock of the old mirror on /dev/nvme0n1 cannot be erased
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+    mdadm --zero-superblock /dev/nvme0n1
+    (which the disk does not take, and mdadm ends with 0)
+    sync
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=960196075520 oflag=seek_bytes conv=notrunc,fsync status=none
+    (which the disk does not take)
+install.sh: the partition table of /dev/nvme0n1 cannot be taken away again: it may start a Talos that is not whole; do not start the server before the disk is erased
+(exit status 1)
+--- added to the machine configuration
+---
+apiVersion: v1alpha1
+kind: LinkAliasConfig
+name: uplink
+selector:
+  match: mac(link.permanent_addr) == "52:54:00:12:34:56"
+---
+apiVersion: v1alpha1
+kind: LinkConfig
+name: uplink
+up: true
+addresses:
+  - address: 192.0.2.10/32
+routes:
+  - destination: 192.0.2.1/32
+  - gateway: 192.0.2.1

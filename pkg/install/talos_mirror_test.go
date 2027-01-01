@@ -292,7 +292,8 @@ func TestMirrorVersion(t *testing.T) {
 			}
 			r.in.Storage, r.in.Machine.Arch = talosStorage(t, files), "amd64"
 			err := r.in.CheckStorage(context.Background())
-			if text := "the storage has no Talos 1.15 for amd64: " + r.in.Storage + "/os/talos-1.15/amd64/manifest.json " + want; want == "" && err != nil ||
+			// (it has one, which is good enough for one disk)
+			if text := "the storage has no Talos 1.15 for amd64 that can be a mirror: " + r.in.Storage + "/os/talos-1.15/amd64/manifest.json " + want; want == "" && err != nil ||
 				want != "" && (!errors.Is(err, ErrNotCovered) || !errors.Is(err, ErrNotInStorage) || err.Error() != text) {
 				t.Errorf("%v, want %q", err, want)
 			}

@@ -1,0 +1,16 @@
+==> disks (1): /dev/nvme0n1 (476G SSD nvme EXAMPLE)
+==>   /dev/nvme0n1: 1: 512M efi at /boot/efi, 2: rest ext4 at /
+==>   /dev/nvme1n1: erased, not used
+install.sh: /dev/nvme0n1 cannot be erased
+(exit status 1)
+    rm -rf /run/ump-keep-data
+==> releasing the disks
+    kill_chrooted 
+==> writing begins
+==> wiping the disks
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=1048576 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=1048576 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=2097152 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=2097152 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=3145728 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=3145728 oflag=seek_bytes conv=notrunc,fsync status=none

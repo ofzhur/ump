@@ -376,6 +376,7 @@ func (in *Installation) checkManifest(base string, ask func(string) ([]byte, str
 		archs = []string{in.Machine.Arch}
 	}
 	var first error
+	platform := iinst.TalosPlatform(in.Machine.Provider)
 	for _, arch := range archs {
 		address := base + "/" + url.PathEscape(arch) + "/manifest.json"
 		data, lacks, err := ask(address)
@@ -383,13 +384,17 @@ func (in *Installation) checkManifest(base string, ask func(string) ([]byte, str
 			return err
 		}
 		if lacks == "" {
-			if lacks = manifestLacks(data, iinst.TalosPlatform(in.Machine.Provider), in.TalosMirror); lacks == "" {
+			if lacks = manifestLacks(data, platform, in.TalosMirror); lacks == "" {
 				return nil
 			}
 		}
 		if first == nil {
-			version := strings.TrimPrefix(in.Spec.OS, "talos-")
-			first = &worded{"the storage has no Talos " + version + " for " + arch + ": " + address + " " + lacks, []error{ErrNotCovered, ErrNotInStorage}}
+			what := strings.TrimPrefix(in.Spec.OS, "talos-") + " for " + arch
+			if in.TalosMirror && manifestLacks(data, platform, false) == "" {
+				// (it has one, which is good enough for one disk)
+				what += " that can be a mirror"
+			}
+			first = &worded{"the storage has no Talos " + what + ": " + address + " " + lacks, []error{ErrNotCovered, ErrNotInStorage}}
 		}
 	}
 	return first

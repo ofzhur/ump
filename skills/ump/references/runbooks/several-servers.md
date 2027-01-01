@@ -2,8 +2,8 @@
 
 `ump server multiinstall` installs each server the way `reinstall`
 does, side by side, and ends in one provisioning run. Every server it
-names has every disk erased (with Talos one disk of each: ump-cli.md
-"Talos"). Use it only for servers that each qualify
+names has every disk erased (with Talos one disk of each, or the two
+of a mirror: ump-cli.md "Talos"). Use it only for servers that each qualify
 for install-fresh-server.md (they hold no data); a server that holds
 data goes through reinstall-active-server.md on its own.
 

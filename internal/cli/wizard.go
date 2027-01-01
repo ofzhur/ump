@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -193,7 +194,23 @@ func (p *prompter) Confirm(label string, def bool) (bool, error) {
 // with errQuit. A negative def means there is no default and an answer
 // is required.
 func (p *prompter) Choose(label string, items []string, def int) (int, error) {
+	return p.chooseWith(label, nil, items, def)
+}
+
+// menuLine is a line of a menu with an answer of its own in the place of a
+// number.
+type menuLine struct{ answer, text string }
+
+// chooseWith is Choose with lines before the items (first). The index of the
+// choice counts them too, before the items; def is an item, as Choose has it.
+func (p *prompter) chooseWith(label string, first []menuLine, items []string, def int) (int, error) {
 	p.Printf("%s\n", label)
+	answers := ""
+	for _, l := range first {
+		p.Printf("  %s) %s\n", l.answer, l.text)
+		answers += l.answer + ", "
+	}
+	again := fmt.Sprintf("Please enter %sa number between 1 and %d, or q to quit.\n", answers, len(items))
 	for i, it := range items {
 		p.Printf("  %d) %s\n", i+1, it)
 	}
@@ -211,23 +228,27 @@ func (p *prompter) Choose(label string, items []string, def int) (int, error) {
 		s = strings.TrimSpace(s)
 		if s == "" {
 			if def >= 0 {
-				return def, nil
+				return len(first) + def, nil
 			}
-			p.Printf("Please enter a number between 1 and %d, or q to quit.\n", len(items))
+			p.Printf("%s", again)
 			continue
 		}
 		if isQuit(s) {
 			return 0, errQuit
 		}
-		if n, err := strconv.Atoi(s); err == nil && n >= 1 && n <= len(items) {
-			return n - 1, nil
+		if i := slices.IndexFunc(first, func(l menuLine) bool { return l.answer == s }); i >= 0 {
+			return i, nil
+		}
+		// (a sign is half of an answer such as 1+2, where there is one)
+		if n, err := strconv.Atoi(s); err == nil && n >= 1 && n <= len(items) && (len(first) == 0 || s[0] != '+') {
+			return len(first) + n - 1, nil
 		}
 		for i, it := range items {
 			if strings.EqualFold(s, strings.Fields(it)[0]) {
-				return i, nil
+				return len(first) + i, nil
 			}
 		}
-		p.Printf("Please enter a number between 1 and %d, or q to quit.\n", len(items))
+		p.Printf("%s", again)
 	}
 }
 
