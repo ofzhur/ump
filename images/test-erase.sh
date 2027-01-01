@@ -7,7 +7,7 @@
 #   a   takes a discard              b   says that it does, and does nothing
 #   c   knows no discard             d   NVMe with sectors of 4 KiB
 #   e   is not named: it stays byte for byte what it was
-#   f   has no serial number
+#   f   has no serial number         g h the two of a mirror
 #
 #   whole     they have an old system: a volume group with swap, a mirror on b
 #             and c, btrfs and xfs, all of it open and mounted. a and d need
@@ -15,6 +15,10 @@
 #   cut       the erase is killed at every write that there is, after it or
 #             half-way; every second time what the rescue system knew of it is
 #             lost too
+#   mirror    Talos on a mirror, over whole disks and over partitions, of a
+#             GPT and of an MBR: the erase is killed at every write, either
+#             disk being the slow one, until nothing on them starts any more.
+#             Up to then all the rest of both is byte for byte what it was
 #   power     the plug is pulled in the middle, again and again, and the
 #             disks change their names at each start
 #   forgets   the plug is pulled right after the end, on a disk that keeps
@@ -43,7 +47,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 ARCH="${ARCH:-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')}"
 RESCUE="${RESCUE:-$HERE/rescue/out/$ARCH}"
 MEM="${MEM:-2048}" TIMEOUT="${TIMEOUT:-300}" NODE="${NODE:-}" WORDS="${WORDS:-}"
-[ $# -gt 0 ] || { set -- whole cut power forgets two; [ -z "$NODE" ] || set -- "$@" node; }
+[ $# -gt 0 ] || { set -- whole cut mirror power forgets two; [ -z "$NODE" ] || set -- "$@" node; }
 for t in qemu-img ssh ssh-keygen python3 jq go; do command -v "$t" >/dev/null || { echo "test-erase.sh: $t is missing" >&2; exit 2; }; done
 [ -f "$RESCUE/vmlinuz" ] && [ -f "$RESCUE/initrd.zst" ] || { echo "test-erase.sh: no rescue image in $RESCUE" >&2; exit 2; }
 case "$ARCH" in
@@ -94,9 +98,38 @@ ok() { echo "ok      $case_: $*"; }
 # look words WORDS FILE [OF]: how many of the words, a line each, are in the
 # file; with OF only in what the small partitions of that disk were (by
 # its GPT), and whether something is left there or in the first or last MiB
+# look order SECTOR WAS NOW [WAS NOW]...: how many partitions are left on these
+# disks that a system starts from, by the GPT or the MBR that each had, and by
+# the GPT in a member of an array. While there is one, nothing else may have
+# changed
+# look put WAS NOW: makes the second file what the first one is, in its place
 cat >"$WORK/look.py" <<'PY'
-import re, struct, sys
+import re, struct, sys, uuid
 MIB = 1 << 20
+EFI, BIOS, RAID = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b', '21686148-6449-6e6f-744e-656564454649', 'a19d880f-05fc-4d3b-a006-743f0f84911e'
+def table(f, start, sector):
+    f.seek(start); m = f.read(512)
+    if m[510:] == b'\x55\xaa' and 0xee not in m[450:510:16]:
+        for i in range(446, 510, 16):
+            a, n = struct.unpack_from('<II', m, i + 8)
+            if m[i + 4]: yield {0xef: EFI, 0xfd: RAID}.get(m[i + 4]), start + a * sector, start + (a + n) * sector, ''
+        return
+    f.seek(start + sector); h = f.read(92); at, n, size = struct.unpack_from('<QII', h, 72)
+    assert h[:8] == b'EFI PART', 'no GPT at byte %d' % start
+    f.seek(start + at * sector); t = f.read(n * size)
+    for i in range(0, n * size, size):
+        a, b = struct.unpack_from('<QQ', t, i + 32)
+        if any(t[i:i + 16]): yield str(uuid.UUID(bytes_le=t[i:i + 16])), start + a * sector, start + (b + 1) * sector, t[i + 56:i + 128].decode('utf-16le').rstrip('\0')
+def starters(f, start, sector):
+    for kind, a, b, name in table(f, start, sector):
+        if kind in (EFI, BIOS) or name == 'BOOT': yield a, min(b - a, MIB)
+        elif kind == RAID: yield from starters(f, a, sector)
+def superblocks(f, end, sector):
+    # (of an array of metadata 1.0: whoever closes the array may write it. A
+    # partition may end where the disk does)
+    for at in {((b // 512 - 16) & ~7) * 512 for b in [end, *(b for kind, _, b, _ in table(f, 0, sector) if kind == RAID)]}:
+        f.seek(at)
+        if f.read(4) == b'\xfc\x4e\x2b\xa9': yield at, 4096
 def parts(f):
     f.seek(512); h = f.read(92); at, = struct.unpack_from('<Q', h, 72); n, size = struct.unpack_from('<II', h, 80)
     assert h[:8] == b'EFI PART', 'no GPT'
@@ -131,6 +164,26 @@ if sys.argv[1] == 'words':
             if b.count(0) == len(b) and not tail: continue
             found.update(words.intersection(any_.findall(tail + b))); tail = b[-longest:]
     print('words:', len(found), 'of', len(words))
+elif sys.argv[1] == 'order':
+    left = 0; other = []
+    for name, now in zip(sys.argv[3::2], sys.argv[4::2]):
+        was, now, sector = open(name, 'rb'), open(now, 'rb'), int(sys.argv[2]); end = was.seek(0, 2)
+        boot, array = list(starters(was, 0, sector)), list(superblocks(was, end, sector))
+        assert len(boot) > 2 and all(first(was, a, n) is not None for a, n in boot) and len(array) == 1, 'there is no old system on a mirror'
+        left += sum(first(now, a, n) is not None for a, n in boot)
+        for (at, a), (_, b) in zip(pieces(was, 0, end), pieces(now, 0, end)):
+            if a == b: continue
+            b = bytearray(b)
+            for x, n in boot + array:
+                x, y = max(x - at, 0), min(x + n - at, len(a))
+                if x < y: b[x:y] = a[x:y]
+            if a != b: other.append('%s at byte %d' % (now.name.rsplit('/', 1)[-1], at + next(i for i in range(len(a)) if a[i] != b[i]))); break
+    if left and other: print(left, 'partitions still start the old system, and more was written:', ', '.join(other)); sys.exit(1)
+    print(left)
+elif sys.argv[1] == 'put':
+    was, now = open(sys.argv[2], 'rb'), open(sys.argv[3], 'r+b'); end = was.seek(0, 2)
+    for (at, a), (_, b) in zip(pieces(was, 0, end), pieces(now, 0, end)):
+        if a != b: now.seek(at); now.write(a)
 else:
     bad = 0
     for name in sys.argv[1:]:
@@ -191,12 +244,12 @@ boot() {
 		}
 		part() { case $1 in *[0-9]) echo "$1p$2" ;; *) echo "$1$2" ;; esac; }
 		secrets() { yes "$SECRET-$2" | head -c "$1" || true; }
-		# talos DISK: the partitions of a Talos disk; the secret in META, STATE
-		# and EPHEMERAL
+		# talos DISK: the partitions of a Talos disk, or of an array (/dev/...);
+		# the secret in META, STATE and EPHEMERAL
 		talos() {
-			local d; d="$(at "$1")"
+			local d; case $1 in /*) d="$(readlink -f "$1")" ;; *) d="$(at "$1")" ;; esac
 			sgdisk -Z "$d" >/dev/null 2>&1 || true
-			sgdisk -n 1:0:+50M -c 1:EFI -t 1:ef00 -n 2:0:+1M -c 2:BIOS -n 3:0:+50M -c 3:BOOT -n 4:0:+1M -c 4:META -n 5:0:+100M -c 5:STATE -n 6:0:0 -c 6:EPHEMERAL "$d" >/dev/null
+			sgdisk -n 1:0:+50M -c 1:EFI -t 1:ef00 -n 2:0:+1M -c 2:BIOS -t 2:ef02 -n 3:0:+50M -c 3:BOOT -n 4:0:+1M -c 4:META -n 5:0:+100M -c 5:STATE -n 6:0:0 -c 6:EPHEMERAL "$d" >/dev/null
 			blockdev --rereadpt "$d" 2>/dev/null || true; udevadm settle
 			secrets 1048576 meta | dd of="$(part "$d" 4)" bs=1M iflag=fullblock oflag=direct status=none
 			secrets 8388608 state | dd of="$(part "$d" 5)" bs=1M iflag=fullblock oflag=direct status=none
@@ -258,7 +311,8 @@ case_whole() {
 }
 
 # counted: dd and blkdiscard of the rescue system count what they write while
-# /run/seen is there: /run/stop-at is the last one there is
+# /run/seen is there: /run/stop-at is the last one there is. The disk in
+# /run/slow waits a second before each
 counted() {
 	in_rescue <<-'IN' || fail "the rescue system does not take other tools"
 		for x in /usr/bin/dd "$(command -v blkdiscard)"; do
@@ -267,6 +321,7 @@ counted() {
 				#!/bin/bash
 				case " $* " in *" of=/proc/self/fd/8 "* | *" -o "*) ;; *) exec "$0.real" "$@" ;; esac
 				[ -d /run/seen ] || exec "$0.real" "$@"
+				[ "$(readlink /proc/self/fd/8)" != "$(cat /run/slow 2>/dev/null)" ] || sleep 1
 				c=1
 				while ! mkdir /run/seen/$c 2>/dev/null; do c=$((c + 1)); done
 				stop=$(cat /run/stop-at 2>/dev/null)
@@ -314,6 +369,60 @@ case_cut() {
 	ok "cut off at each of the $((n - 1)) writes to four disks: it goes on, and every byte is zero"
 }
 
+case_mirror() {
+	local over slow n x left kinds sector
+	new g 600; new h 600
+	for over in disks partitions mbr; do
+		case $over in partitions) kinds="g:nvme h:nvme" sector=4096 ;; *) kinds="g:none h:true" sector=512 ;; esac
+		boot $kinds
+		in_rescue <<-IN || fail "over $over: the mirror cannot be made"
+			g="\$(at g)" h="\$(at h)"
+			for x in \$g \$h; do
+				wipefs -aqf \$x; sgdisk -Z \$x >/dev/null 2>&1 || true
+				case $over in
+				partitions) sgdisk -n 1:0:+20M -c 1:ESP -t 1:ef00 -n 2:0:0 -c 2:raid -t 2:fd00 \$x >/dev/null ;;
+				mbr) parted -s \$x mklabel msdos mkpart primary fat32 1MiB 21MiB set 1 esp on mkpart primary 21MiB 100% set 2 raid on ;;
+				esac
+			done
+			udevadm settle
+			[ $over = disks ] || {
+				for x in \$g \$h; do secrets 1048576 esp | dd of="\$(part \$x 1)" bs=1M iflag=fullblock oflag=direct status=none; done
+				g="\$(part \$g 2)" h="\$(part \$h 2)"
+			}
+			mdadm --create /dev/md/old --name=old --level=1 --raid-devices=2 --metadata=1.0 --bitmap=none --assume-clean --run \$g \$h >/dev/null 2>&1
+			udevadm settle
+			talos /dev/md/old
+			for x in 1 2 3; do secrets 1048576 "starts-\$x" | dd of="\$(part "\$(readlink -f /dev/md/old)" \$x)" bs=1M iflag=fullblock oflag=direct status=none; done
+			sync; mdadm --stop --scan 2>/dev/null; udevadm settle
+		IN
+		run 'sync'; halt
+		planted g h
+		for x in g h; do cp "$WORK/$x.img" "$WORK/$x.was"; done
+		boot $kinds
+		counted
+		for slow in g h; do
+			n=0 left=1
+			while [ "$left" != 0 ]; do
+				n=$((n + 1)); [ $n -le 20 ] || fail "over $over: after $((n - 1)) writes the old system can still start"
+				in_rescue <<<'rm -rf /run/seen /run/stop-at /run/slow /run/ump-erase; mdadm --stop --scan 2>/dev/null || true; udevadm settle; sync'
+				for x in g h; do python3 -I "$WORK/look.py" put "$WORK/$x.was" "$WORK/$x.img"; done
+				in_rescue <<<'for x in g h; do blockdev --flushbufs "$(at $x)"; blockdev --rereadpt "$(at $x)"; done; udevadm settle'
+				DISKS="g=UMPTESTG h=UMPTESTH" library disks || fail "the disks are not found"
+				in_rescue <<<"mkdir /run/seen; echo $n >/run/stop-at; at $slow >/run/slow"
+				library start || said 'ended right after its start' || fail "over $over: cut off at write $n"
+				run 'while ! flock -n /run/ump-erase/lock true; do sleep 0.1; done; sync'
+				left="$(python3 -I "$WORK/look.py" order $sector "$WORK/g.was" "$WORK/g.img" "$WORK/h.was" "$WORK/h.img" 2>&1)" ||
+					fail "over $over, disk $slow being slow, cut off at write $n: $left"
+			done
+			echo "        over $over, disk $slow being slow: nothing starts the old system after $n writes, and all the rest was as it was up to then"
+		done
+		run 'rm -f /run/stop-at /run/slow'
+		library finish && said '^finished true' || fail "over $over: it does not come to its end"
+		blank g h
+	done
+	ok "a mirror over disks, over partitions of a GPT and of an MBR, cut off at each write until nothing starts any more: up to then the old system is whole; then both disks are erased"
+}
+
 zeroed() { jq -r '.names as $n | .record | fromjson | [.disks[] | select($n[.key] == "'"$1"'") | if .phase == "done" then 9999999999 else .zeros // 0 end][0] // 0' "$WORK/job.json"; }
 case_power() {
 	local n x was now
@@ -326,6 +435,10 @@ case_power() {
 	for n in 1 2 3 4 5 6; do
 		library start || fail "start $n"
 		for x in $(seq "$n"); do sleep 2; library start || fail "look $x after start $n"; done
+		# (a disk that is cut off between its discard and its end is overwritten:
+		# nothing proves the discard any more. That may happen to d)
+		x=0
+		until said '^disk a done'; do x=$((x + 1)); [ $x -lt 60 ] || fail "disk a does not come to its end"; sleep 1; library start || fail "a look after start $n"; done
 		# (from the fourth time on there is something to go on from)
 		x=0
 		while [ "$n" -ge 4 ] && [ "$(zeroed c)" = 0 ]; do x=$((x + 1)); [ $x -lt 60 ] || fail "disk c gets no zeros"; sleep 1; library start || fail "a look after start $n"; done

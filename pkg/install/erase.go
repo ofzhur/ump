@@ -49,8 +49,9 @@ type EraseState struct {
 	// small partitions, of 256 MiB at most. Neither the old system nor its
 	// boot loader starts, and what Talos keeps in META and STATE, its machine
 	// configuration with the keys in it, is gone. Where nobody could say any
-	// more where the partitions were, because a record was lost, that goes
-	// with the rest of the disk.
+	// more where the partitions were, because a record was lost, or because
+	// the disks were a mirror that was open, and the kernel shows no partitions
+	// of these, that goes with the rest of the disk.
 	Unbootable bool
 	// Finished says that every disk that is there is erased and reads back
 	// empty. Those that are not there have Missing: look at them. It is false,
@@ -129,16 +130,20 @@ const (
 // Its order: it looks where the partitions are and which places hold
 // something, and has that saved (EraseJob.Save). It closes what the rescue
 // system opened on these disks: swap, mounts, ZFS, arrays, volume groups. It
-// writes zeros over the first and the last MiB of all disks, then over all
-// their small partitions, and reads that back: EraseState.Unbootable. Then,
-// side by side, each disk is discarded, where it can be, and read back past
-// the kernel's memory: its small partitions as a whole, its first and last
-// 4 MiB, the places that held something, and others all over it. Where one
+// writes zeros over what starts the old system, on all disks and before
+// anything else, so that an erase that is cut off leaves no Talos that
+// starts without its configuration. (A disk that hangs, or takes no zeros
+// there, may start one until EraseState.Unbootable.) Then it writes them
+// over the first and the last MiB of all disks, then over all their small
+// partitions, and reads that back: EraseState.Unbootable. Then, side by
+// side, each disk is discarded, where it can be, and read back past the
+// kernel's memory: its small partitions as a whole, its first and last 4
+// MiB, the places that held something, and others all over it. Where one
 // byte is not zero, where the disk knows no discard, and where no place is
-// known that held something right before the discard (a disk that looked blank
-// is one of these), every byte is overwritten with zeros, and the disk is read
-// back after that. What a disk takes no zeros for is left out and named, and
-// all the rest is overwritten: such a disk ends with EraseFailed.
+// known that held something right before the discard (a disk that looked
+// blank is one of these), every byte is overwritten with zeros, and the disk
+// is read back after that. What a disk takes no zeros for is left out and
+// named, and all the rest is overwritten: such a disk ends with EraseFailed.
 //
 // So a disk with EraseDone is erased and reads back empty. That is no promise
 // about what the disk itself put aside: blocks that it replaced, or copies
