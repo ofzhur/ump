@@ -1357,12 +1357,16 @@ Talos lets nobody in over SSH, so ump goes through the provider's rescue
 system. Where the provider has none, it is as described
 [above](#what-you-need).
 
-**When this breaks off after `==> writing begins`, do not start the server from
-its disks.** What is left of Talos can start without its configuration, and
+When this breaks off after `==> writing begins`, run the same command again
+until it ends with `==> installed: ...`. In between the server starts nothing,
+or in the first moments still the old Talos with its configuration: the
+installer first takes away what starts Talos, from every disk that it erases.
+
+**An installer of v0.14.0 or older, on a storage of your own, does not do
+that.** When one of these breaks off after that line, do not start the server
+from its disks. What is left of Talos can start without its configuration, and
 whoever reaches port 50000 takes the server over. Leave the server in the rescue
-system, and run the same command again until it ends with `==> installed: ...`.
-This was seen in virtual machines, with Talos on one disk and on a mirror, when
-the installer of Debian was stopped while it erased.
+system until the installation is done.
 
 ## When it goes wrong
 
@@ -1397,16 +1401,16 @@ again, unless it lost the connection to the installer. The usual reasons:
 
 **After that line**, when writing Talos failed or Ctrl-C stopped it, the disk
 is not usable: the installer cleared its beginning, and it starts nothing. Of a
-mirror this holds for both disks. The other disks are as they were. The
-server is in the rescue system. Run the same command again. Without a
+mirror this holds for both disks. An older Talos on a disk that was only to be
+erased does not start any more either. The disks that stay are as they were.
+The server is in the rescue system. Run the same command again. Without a
 provider's rescue system [another way](#what-you-need) is needed, or none is
-left. When you were putting **another system** over Talos, this does not hold:
-read [leaving Talos](#leaving-talos).
+left. When you were putting **another system** over Talos, read [leaving
+Talos](#leaving-talos).
 
-There is one exception. When `--erase-all` puts Talos on one disk, and an
-older Talos was there on a mirror, the other half of that mirror may still be
-whole. A server that is started then runs **the old Talos**, with its old
-configuration. Run the installation again.
+There is one exception. When the server itself went down right after that line,
+by a power cut or a reset, **the old Talos** may still be whole. The server runs
+it then, with its old configuration. Run the installation again.
 
 Ctrl-C after `==> the image and the machine configuration are written` may
 come too late: Talos is on the disk, and ump did not record it. Run the same
@@ -1509,8 +1513,9 @@ versions where no other is named:
 - the installation over old data, over an old mirror, over half of one, over
   two halves that had both run alone, and on one disk over an old mirror;
 - the installer killed after each of its commands that write, over an old
-  mirror, and the machine started from either disk (1.15.0): the old Talos came
-  up, or the new one, or nothing. None came up without its configuration;
+  mirror, also over one that was still being copied to a new disk, and the
+  machine started from either disk (1.15.0): the old Talos came up, or the new
+  one, or nothing. None came up without its configuration;
 - the commands [above](#when-the-disks-are-not-in-step), as they stand there: on
   halves that had each run alone, on one that had been away, and on a copy that
   a power cut had ended, which went on at the next start. One half was erased by
@@ -1528,9 +1533,13 @@ versions where no other is named:
 For the last two a script had made the mirror in the rescue system, before the
 installer could.
 
-The installer of Debian, stopped while it erased a Talos: on a mirror with BIOS
-and UEFI, and on one disk with UEFI, that Talos could start without its
-configuration afterwards.
+The installer of Debian, killed while it erased a Talos (1.15.0 and 1.14.9), and
+the machine started with BIOS and with UEFI: over one disk, a mirror, a mirror
+that was still being copied to a new disk, and an array of partitions. The old
+Talos came up with its configuration, or nothing did. An installer that does not
+take away first what starts Talos left one that started without its
+configuration: on one disk and on an array of partitions with UEFI, on a mirror
+with both.
 
 On a real server, a small one at Hetzner Cloud (amd64 with BIOS, one
 disk, 4 GB of memory):

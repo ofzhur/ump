@@ -21,19 +21,26 @@
 # A case is a shell file, case, that says what the installer reads on a
 # real machine:
 #   disk NAME BYTES [KEY=VALUE...]         a disk: serial, wwid, tran, rota,
-#                                          model, fs, uuid, sub; BYTES dead:
-#                                          it is there and cannot be read
+#                                          model, fs, uuid, sub, table: the
+#                                          names in the partition table that
+#                                          lies on it, whether the kernel
+#                                          shows them or not (NAME:KIB where
+#                                          it is smaller than 1 MiB); BYTES
+#                                          dead: it is there and cannot be
+#                                          read
 #   dev NAME TYPE PARENT[,PARENT] [KEY=VALUE...]   what lies on it, as lsblk
 #                                          has it (part, raid1, lvm, crypt,
 #                                          mpath; fs, uuid, sub: the UUID a
-#                                          btrfs gives the device)
+#                                          btrfs gives the device; label: a
+#                                          partition's name; table)
 #   arrays, groups     (variables) what mdadm --examine --scan --verbose and
 #                      pvs print: the superblocks and the groups on the disks
 #   copies             what pvs -a prints, where a disk is a copy of another
 #   mounts             what is mounted: lines of DEVICE WHERE
 #   swaps              what is swapped to: lines of DEVICE NAME (DEVICE -: a
 #                      file whose file system is unmounted; it stays on)
-#   wanted             the disks the specification names (--disks)
+#   wanted             the disks the specification names (--disks);
+#                      /dev/disk/by-id/ANY-NAME is a link to /dev/NAME
 #   layout             (a here-document) the layout's parts, as in
 #                      profiles/layouts.yaml
 #   efi, arch, unpacked_mb   where they differ from 1, amd64, 800
@@ -43,6 +50,8 @@
 #                      wanted is for the new system, erased is wiped and not
 #                      used, guids (JSON) the GUIDs of the partition tables
 #   change             (a jq filter) what is different in the specification
+#   takes_not          DISK BYTE: a place of a disk that takes no write; the
+#                      run ends there
 #   later              (shell) what happens to the machine after the plan: it
 #                      has to end the run before the first write
 #
@@ -91,21 +100,26 @@ wrote=0
 warn() { echo "install.sh: warning: $*"; }
 eval "$(fn die)"; eval "$(fn writing_begins)"; eval "$(fn the_end)"; at_end=""
 eval "$FB"; eval "$FACTS"
-for f in print_layout release_disks stop_arrays wipe_disks format add_pv make_layout; do
+for f in print_layout release_disks stop_arrays wipe_disks format add_pv make_layout old_talos old_talos_away; do
 	eval "$(fn "$f")"
+	[ "$(type -t "$f")" = function ] || { echo "test-install-guards.sh: no $f() in install/install.sh" >&2; exit 2; }
+done
+# (each on one line)
+for f in tl_fact_table tl_fact_names; do
+	eval "$(grep "^$f() { .* }\$" "$INSTALL")"
 	[ "$(type -t "$f")" = function ] || { echo "test-install-guards.sh: no $f() in install/install.sh" >&2; exit 2; }
 done
 
 # --- the facts of a case ---------------------------------------------------
 
 # what lies on the machine, one device per line:
-# path|type|bytes|tran|rota|model|serial|fs|uuid|sub|wwid|parents
+# path|type|bytes|tran|rota|model|serial|fs|uuid|sub|wwid|parents|label|table
 NODES="$WORK/nodes"
 node() { # node PATH TYPE BYTES PARENTS [KEY=VALUE...]
-	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" fs="" uuid="" sub="" wwid=""
+	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" fs="" uuid="" sub="" wwid="" label="" table=""
 	shift 4
 	for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$fs|$uuid|$sub|$wwid|$parents" >> "$NODES"
+	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$fs|$uuid|$sub|$wwid|$parents|$label|$table" >> "$NODES"
 }
 disk() { local n="$1" b="$2"; shift 2; node "/dev/$n" disk "$b" "" "$@"; }
 dev() { local n="$1" t="$2" p="$3"; shift 3; case "$t" in lvm|crypt|mpath) n="mapper/$n" ;; esac; node "/dev/$n" "$t" 1073741824 "/dev/${p//,/ /dev/}" "$@"; }
@@ -127,7 +141,7 @@ lsblk() {
 		case "$1" in
 		-o) cols="$2"; shift 2 ;;
 		-*) flags="$flags${1#-}"; shift ;;
-		*) dev="$1"; shift ;;
+		*) dev="$(unlinked "$1")"; shift ;;
 		esac
 	done
 	awk -F '|' -v flags="$flags" -v cols="$cols" -v dev="$dev" '
@@ -136,7 +150,7 @@ lsblk() {
 			n = split(cols, c, ","); l = ""
 			for (i = 1; i <= n; i++) {
 				split(node[p], v, "|")
-				l = l (i > 1 ? " " : "") (c[i] == "PATH" ? p : c[i] == "NAME" || c[i] == "KNAME" ? name(p) : c[i] == "TYPE" ? v[2] : c[i] == "SIZE" ? human(v[3]) : c[i] == "RO" ? 0 : c[i] == "TRAN" ? v[4] : c[i] == "ROTA" ? v[5] : c[i] == "MODEL" ? v[6] : c[i] == "SERIAL" ? v[7] : c[i] == "FSTYPE" ? v[8] : c[i] == "UUID" ? v[9] : "")
+				l = l (i > 1 ? " " : "") (c[i] == "PATH" ? p : c[i] == "NAME" || c[i] == "KNAME" ? name(p) : c[i] == "TYPE" ? v[2] : c[i] == "SIZE" ? human(v[3]) : c[i] == "RO" ? 0 : c[i] == "TRAN" ? v[4] : c[i] == "ROTA" ? v[5] : c[i] == "MODEL" ? v[6] : c[i] == "SERIAL" ? v[7] : c[i] == "FSTYPE" ? v[8] : c[i] == "UUID" ? v[9] : v[2] != "part" ? "" : c[i] == "PARTLABEL" ? v[13] : c[i] == "PKNAME" ? name(v[12]) : "")
 			}
 			print l
 		}
@@ -151,7 +165,8 @@ lsblk() {
 			} else for (i = 1; i <= n_; i++) if (up[order[i]] == "") {if (flags ~ /d/) show(order[i]); else down(order[i])}
 		}' "$NODES"
 }
-field() { awk -F '|' -v p="$1" -v n="$2" '$1 == p {print $n; exit}' "$NODES"; }
+unlinked() { case "$1" in /dev/disk/by-id/*) echo "/dev/${1##*-}" ;; *) echo "$1" ;; esac; }
+field() { awk -F '|' -v p="$(unlinked "$1")" -v n="$2" '$1 == p {print $n; exit}' "$NODES"; }
 blockdev() { case "$1" in --getsize64) if [ "$(field "$2" 3)" = dead ]; then echo "blockdev: cannot open $2: No such device or address" >&2; return 1; fi; field "$2" 3 ;; --getss) echo 512 ;; *) called "blockdev $*" ;; esac; }
 blkid() { case "$*" in "-o value -s UUID_SUB "*) field "$5" 10 ;; *) called "blkid $*" ;; esac; }
 is_block() { [ -n "$(field "$1" 1)" ] || [ "$wrote" = 1 ]; }
@@ -176,14 +191,26 @@ disk_fact_maps() {
 disk_fact_mounts() { [ -z "$mounts" ] || echo "$mounts" | sort -k2 -r; }
 disk_fact_swaps() { local src name; while read -r src name; do [ -z "$src" ] || { [ "$src" != - ] && ran "swapoff $name"; } || echo "$src $name"; done <<< "$swaps"; }
 fb_fact_was() { :; }
+# the table that lies on a device: each partition begins as many MiB from
+# the start as its number says
+partx() {
+	[ "$1 $2 $3 $5" = "-g -s -o -" ] || { called "partx $*"; return 1; }
+	field "$6" 14 | tr , '\n' | awk -F : -v cols="$4" '
+		NF {
+			n = split(cols, c, ",")
+			for (i = 1; i <= n; i++) printf " %s%s", (c[i] == "NR" ? NR : c[i] == "START" ? NR * 2048 : c[i] == "SECTORS" ? (NF > 1 ? $2 * 2 : 2048) : $1), (i < n ? "" : "\n")
+		}'
+}
+tl_lim() { shift; "$@"; }
 
 # The commands: each writes its name down, in the order they come, with
 # what the script says between them
 called() { echo "    $*" >> "$CALLS"; }
 ran() { grep -qxF "    $*" "$CALLS"; }
-for c in umount mkfs.ext4 mkfs.xfs mkfs.btrfs mkfs.vfat mkswap wipefs sgdisk dd pvcreate vgcreate lvcreate vgchange partprobe dmsetup swapoff pvscan kill_chrooted rm mount; do
+for c in umount mkfs.ext4 mkfs.xfs mkfs.btrfs mkfs.vfat mkswap wipefs sgdisk pvcreate vgcreate lvcreate vgchange partprobe dmsetup swapoff pvscan kill_chrooted rm mount; do
 	eval "$c() { called \"$c \$*\"; }"
 done
+dd() { called "dd $*"; [ -z "$takes_not" ] || case "$*" in *" of=${takes_not% *} "*" seek=${takes_not#* } "*) return 1 ;; esac; }
 mdadm() { case "$*" in "--examine --scan --verbose") [ -z "$arrays" ] || echo "$arrays" ;; *) called "mdadm $*" ;; esac; }
 pvs() { case "$*" in *" vg_uuid,vg_name,pv_name") [ -z "$groups" ] || echo "$groups" ;; "-a "*" vg_name,pv_name,pv_duplicate") [ -z "$copies" ] || echo "$copies" ;; esac; }
 vgs() { awk -v vg="${!#}" '$1 == "vgcreate" && $3 == vg {print "  " NF - 3}' "$CALLS"; }
@@ -196,7 +223,7 @@ machine() { # machine: its defaults
 	: > "$NODES"; : > "$CALLS"
 	arrays=""; groups=""; copies=""; mounts=""; swaps=""; wanted=""; efi=1; arch=amd64; unpacked_mb=800; install=0
 	keep=0; fb=0; tl=0; record=""; family=image; os=debian-13; wrote=0; TARGET=/mnt/target
-	checked=0; erased=""; guids='{}'; change=.; later=""; boot=3b241101-e2bb-4255-8caf-4136c566a962
+	checked=0; erased=""; guids='{}'; change=.; later=""; takes_not=""; boot=3b241101-e2bb-4255-8caf-4136c566a962
 }
 # expected: the disks that are written to, as a survey finds them
 expected() {
@@ -237,6 +264,11 @@ run_case() {
 		! grep -qE '^==> (writing begins|wiping the disks)|^    (wipefs|sgdisk|dd|mdadm|mkfs|pvcreate) ' "$CALLS" || { echo "something was written"; return 1; }
 		return 0
 	fi
+	if [ -n "$takes_not" ]; then
+		if ( wipe_disks ); then echo "the disks were wiped all the same"; return 1; else echo "(exit status $?)"; fi
+		cat "$CALLS"
+		return 0
+	fi
 	wipe_disks
 	make_layout
 	cat "$CALLS"
@@ -251,7 +283,7 @@ run_case() {
 	done < "$CALLS"
 	[ "$writes" = 1 ] || { echo "the line that says that writing begins came $writes times"; return 1; }
 	for x in "${all_disks[@]}"; do
-		case " ${disks[*]} ${erase[*]} " in *" $x "*) continue ;; esac
+		! chosen "$x" || continue
 		for left in $(lsblk -nr -o PATH "$x"); do
 			! grep -wF -- "$left" "$CALLS" || { echo "a command names $left, which is left alone"; return 1; }
 			! grep -wF -- "${left##*/}" "$CALLS" || { echo "a command names ${left##*/}, which is left alone"; return 1; }

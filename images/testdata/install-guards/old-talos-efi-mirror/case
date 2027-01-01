@@ -1,0 +1,27 @@
+# an old Talos in an array over partitions, and the EFI partitions beside it
+# are a mirror too: each of them holds a file system and no table, and goes
+# by its own beginning. That of the array with STATE in it stays
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE serial=EX0001 wwid=eui.0000000000000001 table=EFI-0,raid-0
+disk nvme1n1 512110190592 tran=nvme model=EXAMPLE serial=EX0002 wwid=eui.0000000000000002 table=EFI-1,raid-1
+dev nvme0n1p1 part nvme0n1 fs=linux_raid_member label=EFI-0
+dev nvme0n1p2 part nvme0n1 fs=linux_raid_member label=raid-0
+dev nvme1n1p1 part nvme1n1 fs=linux_raid_member label=EFI-1
+dev nvme1n1p2 part nvme1n1 fs=linux_raid_member label=raid-1
+dev md126 raid1 nvme0n1p1,nvme1n1p1 fs=vfat
+dev md127 raid1 nvme0n1p2,nvme1n1p2
+dev md127p1 part md127 label=EFI
+dev md127p2 part md127 label=BIOS
+dev md127p3 part md127 label=BOOT
+dev md127p4 part md127 label=META
+dev md127p5 part md127 label=STATE
+dev md127p6 part md127 label=EPHEMERAL
+arrays='ARRAY /dev/md/talos  level=raid1 metadata=1.2 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41 name=talos
+   devices=/dev/nvme1n1p2,/dev/nvme0n1p2
+ARRAY /dev/md/esp  level=raid1 metadata=1.0 num-devices=2 UUID=5c1f0c2e:0b3f4a71:9d2e6c85:77aa10f3 name=esp
+   devices=/dev/nvme1n1p1,/dev/nvme0n1p1'
+wanted=/dev/nvme0n1; checked=1; erased=/dev/nvme1n1
+install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

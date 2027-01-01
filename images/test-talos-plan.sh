@@ -15,9 +15,10 @@
 # nothing of an older one; and a disk whose installation failed after the
 # first write has neither of its two partition tables, and no superblock
 # of an array (one that does not take the write there keeps that and its
-# table). For the two disks of a mirror the stubs watch the rule of
-# the superblock (install.sh, above TL=) at every change: never do both
-# have one and one alone a partition table.
+# table). One that was only to be erased has no table either then, or
+# nothing that starts an old Talos. For the two disks of a mirror the stubs
+# watch the rule of the superblock (install.sh, above TL=) at every change:
+# never do both have one and one alone a partition table.
 #
 # Then guards of their own: what a failure or a signal at each command
 # after the first write leaves (guard_steps; guard_mirror for a mirror,
@@ -45,7 +46,8 @@
 #                                          is there N s after the start
 #   dev NAME TYPE PARENT[,PARENT] [KEY=VALUE...]   what lies on it and runs:
 #                                          part, raid1, lvm (NAME VG-LV);
-#                                          table, partn, partlabel, parttype
+#                                          table, partn, partlabel, parttype,
+#                                          fs
 #   volume VG/LV ATTR SEGTYPE PV[,PV] [KEY=VALUE...]   a logical volume as
 #                                          lvs lists it; start=no: it does
 #                                          not start; data, meta: what the
@@ -106,6 +108,9 @@
 #   bad_end                a disk that does not take what is written to its last
 #                          MiB, and mdadm does not say so; bad_end_later: once
 #                          it is half of the new mirror
+#   takes_not              DISK BYTE: a place of a disk that never takes a write
+#   starts_again           =1: udev starts an old mirror again when its disks
+#                          were written to and both have their superblock
 #   killed                 =1: an earlier run was killed while it had the small
 #                          mirror in memory, and all of that is still there
 #   udev_busy              which call of udevadm settle runs out of its time
@@ -148,7 +153,7 @@ done
 
 # They run inside install.sh, where M is the directory of the machine.
 # nodes has what lsblk shows, one device per line:
-# path|type|bytes|tran|rota|model|serial|parents|ro|sector|table|partn|partlabel|parttype|wwid|old|zero|late|bad|links|from
+# path|type|bytes|tran|rota|model|serial|parents|ro|sector|table|partn|partlabel|parttype|wwid|old|zero|late|bad|links|from|fs
 cat > "$WORK/stubs.sh" <<'STUBS'
 # called WORD...: a command that changes something: into the output, and
 # it fails, or a signal comes, where the test wants that: at the command
@@ -245,7 +250,7 @@ lsblk() {
 			n = split(cols, c, ","); l = ""
 			for (i = 1; i <= n; i++) {
 				split(node[p], v, "|")
-				w = c[i] == "PATH" ? p : c[i] == "NAME" || c[i] == "KNAME" ? name(p) : c[i] == "TYPE" ? v[2] : c[i] == "SIZE" ? human(v[3]) : c[i] == "RO" ? v[9] : c[i] == "TRAN" ? v[4] : c[i] == "ROTA" ? v[5] : c[i] == "MODEL" ? v[6] : c[i] == "SERIAL" ? v[7] : c[i] == "PARTN" ? v[12] : c[i] == "PARTLABEL" ? v[13] : c[i] == "PARTTYPE" ? v[14] : ""
+				w = c[i] == "PATH" ? p : c[i] == "NAME" || c[i] == "KNAME" ? name(p) : c[i] == "TYPE" ? v[2] : c[i] == "SIZE" ? human(v[3]) : c[i] == "RO" ? v[9] : c[i] == "TRAN" ? v[4] : c[i] == "ROTA" ? v[5] : c[i] == "MODEL" ? v[6] : c[i] == "SERIAL" ? v[7] : c[i] == "PARTN" ? v[12] : c[i] == "PARTLABEL" ? v[13] : c[i] == "PARTTYPE" ? v[14] : c[i] == "FSTYPE" ? v[22] : c[i] == "PKNAME" && v[2] == "part" ? name(v[8]) : ""
 				# (an empty column is dropped from what programs read)
 				if (w != "") l = l (l == "" ? "" : " ") w
 			}
@@ -290,11 +295,16 @@ partx() {
 	local names of
 	case "$1" in
 	-g)
-		[ "$*" = "-g -s -o NAME - ${!#}" ] || { echo "    partx $*: this shows another table" >> "$M/out"; return 1; }
+		case "$*" in "-g -s -o NAME - ${!#}"|"-g -s -o NR,START,SECTORS,NAME - ${!#}") ;; *) echo "    partx $*: this shows another table" >> "$M/out"; return 1 ;; esac
 		[ -z "$(field "${!#}" 18)" ] || return 124
 		names="$(field "${!#}" 11)"
-		[ -n "$names" ] || return 1
-		tr ',' '\n' <<< "$names" | sed 's/$/   /'
+		# (a disk whose table was taken away)
+		[ -n "$names" ] && { [ "$(field "${!#}" 2)" != disk ] || [ "$(content "${!#}" first)" != nothing ]; } || return 1
+		if [ "$4" = NAME ]; then tr ',' '\n' <<< "$names" | sed 's/$/   /'
+		else
+			# (at the places that sgdisk -p says)
+			tr ',' '\n' <<< "$names" | awk '{printf " %d %d 2048 %s\n", NR, (1 + 3 * NR) * 2048, $1}' | tee -a "$M/old-places"
+		fi
 		;;
 	-S)
 		# (the ends of a device, as they are or behind an MBR that says GPT)
@@ -636,7 +646,7 @@ dd() {
 	called dd "$@" || return 1
 	[ -n "$from" ] || command cat > /dev/null
 	last=$(($(field "$to" 3) - 1048576))
-	if [ "$seek" = "$last" ] && grep -qxF -- "$to" "$M/bad-end"; then echo "    (which the disk does not take)" >> "$M/out"; return 1; fi
+	if { [ "$seek" = "$last" ] && grep -qxF -- "$to" "$M/bad-end"; } || [ "$to $seek" = "$(cat "$M/takes-not")" ]; then echo "    (which the disk does not take)" >> "$M/out"; return 1; fi
 	case "$from" in
 	/dev/zero) what=nothing ;;
 	"$M/run/ump-talos/table") what="the new table" ;;
@@ -657,7 +667,7 @@ dd() {
 	esac
 	case "$to" in /dev/md*) echo "$last" > "$M/array-end" ;; esac
 	# (the beginning of an old partition)
-	[ "$what" != nothing ] || ! awk -v s="$seek" '$2 * 512 == s {found = 1} END {exit !found}' "$M/old-places" 2>/dev/null || return 0
+	if [ "$what" = nothing ] && awk -v s="$seek" '$2 * 512 == s {found = 1} END {exit !found}' "$M/old-places" 2>/dev/null; then echo "$to $seek" >> "$M/zeroed"; : > "$M/written"; return 0; fi
 	case "$seek" in 0) holds "$to" first "$what" ;; "$last") holds "$to" last "$what" ;; 1048576) holds "$to" image "$what" ;; *) echo "    dd $*: nobody expects it there" >> "$M/out" ;; esac
 }
 rm() {
@@ -671,8 +681,18 @@ id() { echo 0; }
 uname() { cat "$M/machine"; }
 nproc() { echo 16; }
 trap() { [ "${FUNCNAME[1]}" != the_end ] || [ ! -s "$M/signal-end" ] || kill -"$(cat "$M/signal-end")" "$$"; builtin trap "$@"; }
+# again: udev starts the old mirror, where its disks still say that they
+# are one
+again() {
+	local a x
+	a="$(cut -d'|' -f1 "$M/again")"
+	[ -n "$a" ] && [ -z "$(field "$a" 1)" ] || return 0
+	for x in $(cut -d'|' -f8 "$M/again"); do [ "$(content "$x" super)" != nothing ] || return 0; done
+	cat "$M/again" >> "$M/nodes"; md_there "${a#/dev/}" raid1 1.0 "[UU]" $(cut -d'|' -f8 "$M/again")
+}
 udevadm() {
 	asked udevadm "$@"
+	[ "$1" != settle ] || [ ! -e "$M/written" ] || { command rm -f "$M/written"; again; }
 	case "$*" in
 	"info -q symlink -n "*) field "$5" 20 | tr ',' '\n' | sed 's|^.|disk/&|' | paste -sd' ' - ;;
 	# (the call that the case names comes to no rest)
@@ -708,10 +728,10 @@ copy() { # copy M [LATER]
 # --- the machine of a case -------------------------------------------------
 
 node() { # node PATH TYPE BYTES PARENTS [KEY=VALUE...]
-	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" wwid="" ro=0 sector=512 table="" partn="" partlabel="" parttype="" parts=0 old="" zero="" late="" bad="" links="" from=""
+	local path="$1" type="$2" bytes="$3" parents="$4" kv tran="" rota=0 model="" serial="" wwid="" ro=0 sector=512 table="" partn="" partlabel="" parttype="" parts=0 old="" zero="" late="" bad="" links="" from="" fs=""
 	shift 4
 	for kv in "$@"; do printf -v "${kv%%=*}" '%s' "${kv#*=}"; done
-	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$parents|$ro|$sector|$table|$partn|$partlabel|$parttype|$wwid|$old|$zero|$late|$bad|$links|$from" >> "$M/nodes"
+	echo "$path|$type|$bytes|$tran|$rota|$model|$serial|$parents|$ro|$sector|$table|$partn|$partlabel|$parttype|$wwid|$old|$zero|$late|$bad|$links|$from|$fs" >> "$M/nodes"
 	[ "$type" != disk ] || { echo "an old table" > "$M/content/${path#/dev/}.first"; echo "an old table" > "$M/content/${path#/dev/}.last"; echo nothing > "$M/content/${path#/dev/}.super"; }
 	for ((kv = 1; kv <= parts; kv++)); do node "$path$([[ "$path" != *[0-9] ]] || echo p)$kv" part 1073741824 "$path" "partn=$kv"; done
 }
@@ -769,7 +789,7 @@ defaults() {
 	: > "$M/nodes"; : > "$M/volumes"; : > "$M/closed"; : > "$M/mounted"; : > "$M/out"; : > "$M/asked"; echo 0 > "$M/steps"
 	: > "$M/busy"; : > "$M/loops"; : > "$M/md-names"; echo "Personalities :" > "$M/proc/mdstat"
 	spec=spec.json; without=""; array_field=0; disk_field=""; lost_later=""; create_fails=""; stop_fails=""; bad_blocks=""; lost="[UU]"; out_of_step=""; signal_try=""
-	array_bytes=""; table_spoilt=""; loop_stays=0; in_use=""; in_use_later=""; bad_end=""; bad_end_later=""; killed=0
+	array_bytes=""; table_spoilt=""; loop_stays=0; in_use=""; in_use_later=""; bad_end=""; bad_end_later=""; takes_not=""; starts_again=""; killed=0
 	groups=""; copies=""; arrays=""; talos=.; change=.; manifest=.; checked=0; args=""; validate=0; warns=""; missing=""; wrong=""; later=""; udev_busy=0; signal=""; signal_end=""
 	addresses="eth0 inet 192.0.2.10/26"; routes="eth0 4 192.0.2.1"; mac=52:54:00:12:34:56
 	cmdline="console=ttyS0"; cpu="$GOOD_CPU"; memory=65738752; uptime=3600; efi=1; secure_boot=0; machine=x86_64
@@ -796,6 +816,7 @@ prepare() {
 	echo "$bad_blocks" > "$M/bad-blocks"; echo "$lost" > "$M/lost"; echo "$out_of_step" > "$M/out-of-step"; printf '%s' "$signal_try" > "$M/signal-try"
 	echo "$array_bytes" > "$M/array-bytes"; echo "$table_spoilt" > "$M/table-spoilt"; echo "$loop_stays" > "$M/loop-stays"
 	echo "$in_use" > "$M/in-use"; echo "$in_use_later" > "$M/in-use-later"; echo "$bad_end" > "$M/bad-end"; echo "$bad_end_later" > "$M/bad-end-later"
+	echo "$takes_not" > "$M/takes-not"; : > "$M/again"; [ -z "$starts_again" ] || awk -F '|' '$2 == "raid1"' "$M/nodes" > "$M/again"
 	[ "$killed" = 0 ] || left_in_memory
 	[ "$efi" = 0 ] || { mkdir -p "$M/sys/firmware/efi/efivars"; printf '\006\000\000\000%b' "\\00$secure_boot" > "$M/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"; }
 	echo "$mac" > "$M/sys/class/net/eth0/address"; echo 1 > "$M/sys/class/net/eth0/type"
@@ -925,6 +946,15 @@ holds_up() {
 				[ "$(cut -d' ' -f1 <<< "$super" | tr -d :)" = "$(sed -n 's/^talos_mirror=//p' "$M/run/ump-install/record/install")" ] || wrong_with "installed, and $x has the superblock: $super"
 			fi
 		done
+		# (what is erased and not used, and still has its table: each partition
+		# that starts an old Talos is zeroed)
+		if [ "$rc" != 0 ]; then
+			for x in $(sed -n 's/^==>   \([^ ]*\) (.*: erased, not used$/\1/p' "$M/out"); do
+				[ "$(cat "$M/content/${x#/dev/}.first")" = "an old table" ] || continue
+				left="$(awk -F '|' -v x="$x" '$1 == x && ("," $11 ",") ~ /,STATE,/ {n = split($11, a, ","); for (i = 1; i <= n; i++) if (a[i] !~ /^(META|STATE|EPHEMERAL)$/) print x, (1 + 3 * i) * 1048576}' "$M/nodes" | { grep -vxF -f <(cat "$M/zeroed" 2>/dev/null) || true; })"
+				[ -z "$left" ] || wrong_with "failed, and an old Talos still starts from $x, which is erased: $(paste -sd, - <<< "$left")"
+			done
+		fi
 		# (what is erased and not used starts nothing, and is no half)
 		if [ "$rc" = 0 ]; then
 			for x in $(sed -n 's/^==>   \([^ ]*\) (.*: erased, not used$/\1/p' "$M/out"); do
@@ -941,7 +971,7 @@ holds_up() {
 }
 
 run_case() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later killed bad=0
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later takes_not starts_again killed bad=0
 	M="$WORK/m/$name"; mkdir -p "$M"
 	defaults
 	. "$CASE/case"
@@ -988,7 +1018,7 @@ over_mirror_machine() {
 # configuration, or neither table; the two of a mirror also have the
 # superblocks, or none
 each_command() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later killed
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later takes_not starts_again killed
 	local n steps how rows="$WORK/$1.steps" bad=0
 	mkdir -p "$rows"
 	step() { # step MACHINE N HOW
@@ -1073,7 +1103,7 @@ HOSTILE
 # each row a filter for the specification, and the refusal; nothing else is
 # looked at before it
 guard_part() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later killed
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later takes_not starts_again killed
 	local row flags bad=0 n=0
 	while IFS='@' read -r row flags; do
 		n=$((n + 1)); M="$WORK/m/part-$n"; mkdir -p "$M"
@@ -1136,7 +1166,7 @@ ROWS
 # guard_file: how the specification comes: cut off in the middle, twice in
 # one file, through a pipe
 guard_file() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later killed
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later takes_not starts_again killed
 	local what bad=0 n=0 rc spec
 	while IFS= read -r what; do
 		n=$((n + 1)); M="$WORK/m/file-$n"; mkdir -p "$M"
@@ -1183,7 +1213,7 @@ WHAT
 # text of the file, to the byte, wherever it comes from, and the file
 # stays; nothing of Talos is made for it
 guard_others() {
-	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later killed
+	local config names groups copies arrays talos change manifest checked args validate warns missing wrong later udev_busy signal signal_end addresses routes mac cmdline cpu memory uptime efi secure_boot machine system spec without array_field disk_field lost_later create_fails stop_fails bad_blocks lost out_of_step signal_try array_bytes table_spoilt loop_stays in_use in_use_later bad_end bad_end_later takes_not starts_again killed
 	local f bad=0
 	M="$WORK/m/others"; mkdir -p "$M"
 	defaults

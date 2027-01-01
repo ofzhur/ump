@@ -74,10 +74,16 @@ way: it is the erase of the library
 4. **Releases and wipes the disks:** swap on the chosen disks off,
    everything mounted from them unmounted, volume groups that lie on
    them alone deactivated. Up to here nothing was written. Then the line `==>
-   writing begins`; the md arrays that lie on chosen disks alone are
-   wiped and stopped, and the signatures inside the old partitions, the
-   partition tables and the signatures of the disks themselves are
-   cleared.
+   writing begins`. An old Talos on these disks first loses what starts
+   it, on every disk, before its configuration goes: the first MiB of
+   each partition of its boot loader is zeroed. A run that is cut off
+   leaves a Talos that still has its configuration, or one that does not
+   start. (One without it would be open to everybody.) A disk that does
+   not take these zeros ends the run, and the rest of the old Talos stays
+   then, with its configuration. Then the md arrays that lie on chosen
+   disks alone are wiped and stopped, and the signatures inside the old
+   partitions, the partition tables and the signatures of the disks
+   themselves are cleared.
 5. **Builds the layout:** GPT partitions (the one that takes the rest of
    a disk last), md arrays (`mdadm --create`, metadata 1.2; what an old
    array at the same place held is wiped from the new one), file systems
@@ -780,19 +786,23 @@ partition named `STATE`, where Talos looks for it at its first start.
 7. **Fetches the image**, checks its sum, and makes the partition table
    and the file system of `STATE` in memory. Up to here nothing was
    written.
-8. **Writes**, after `==> writing begins`: first it takes the old system
-   away, the partition that starts it before all others. Then it writes the
+8. **Writes**, after `==> writing begins`: first what starts an old Talos
+   goes from every disk that is erased, as with other systems ([step
+   4](#what-it-does)), and then the rest of the old system. Then it writes the
    image without its first MiB, then `STATE`, reads `STATE` back from the
    disk and compares it. The two copies of the partition table come last.
    Until then no firmware finds anything to start.
 
 If a step after `==> writing begins` fails, or a signal ends the run, the
 installer clears the first and the last MiB of the disk. The disk starts
-nothing then, and the exit status is 1.
+nothing then, and the exit status is 1. What starts an old Talos goes from
+the disks that are only erased too. Where one of them does not take that,
+it loses its partition table as well.
 
-An old mirror of Talos on the chosen disks goes first, whether the rescue
-system could start it or not. If somebody still uses it, or one of its
-two disks alone, the installer refuses before the first write.
+An old mirror of Talos on the chosen disks goes before anything else on
+them, whether the rescue system could start it or not. If somebody still
+uses it, or one of its two disks alone, the installer refuses before the
+first write.
 
 The new system has no `/etc/ump`. What was installed stands in the
 record alone (`--record DIR`, the file `install`), with two lines more
@@ -834,11 +844,11 @@ What is different from one disk:
 The order of the writes keeps one rule: there is no moment in which both
 disks have the superblock of the array and only one has a partition table.
 Linux would make the mirror from the two then, and Talos would find no
-configuration on it and wait for anybody who sends one. So of an old mirror
-each disk loses first its superblock and then its table. Of a new one the
-second disk gets its superblock back when both tables are there. A run that
-is cut off leaves disks that start nothing, or a Talos that has its
-configuration.
+configuration on it and wait for anybody who sends one. So of an old mirror,
+once nothing starts it any more, each disk loses first its superblock and
+then its table. Of a new one the second disk gets its superblock back when
+both tables are there. A run that is cut off leaves disks that start
+nothing, or a Talos that has its configuration.
 
 If a step fails or a signal ends the run, both disks lose their superblocks
 and tables. Where a disk does not take the write that erases its superblock,

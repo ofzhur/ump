@@ -1,0 +1,8 @@
+# a signal at the first command, and the new Talos goes to disk 2: what
+# starts the old one goes from disk 1 as well, which is only erased and
+# would start it alone
+disk nvme0n1 960197124096 serial=S1 links=by-id/nvme-EXAMPLE_S1 table=EFI,BIOS,BOOT,META,STATE,EPHEMERAL parts=6
+disk nvme1n1 960197124096 serial=S2 links=by-id/nvme-EXAMPLE_S2 table=EFI,BIOS,BOOT,META,STATE,EPHEMERAL parts=6
+mirror md127 nvme0n1,nvme1n1
+change='.disks = ["/dev/nvme1n1"]'; talos='.erase_others = true'
+later='echo 1 > "$M/fail-at"; echo TERM > "$M/fail-how"'

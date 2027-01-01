@@ -1,0 +1,15 @@
+# the same, made by Talos 1.15: the rescue system does not start the array,
+# and STATE is seen in the table that lies on its members
+disk nvme0n1 512110190592 tran=nvme model=EXAMPLE serial=EX0001 wwid=eui.0000000000000001 table=EFI-0,raid-0
+disk nvme1n1 512110190592 tran=nvme model=EXAMPLE serial=EX0002 wwid=eui.0000000000000002 table=EFI-1,raid-1
+dev nvme0n1p1 part nvme0n1 fs=vfat label=EFI-0
+dev nvme0n1p2 part nvme0n1 fs=linux_raid_member label=raid-0 table=EFI,BIOS,BOOT,META,STATE,EPHEMERAL
+dev nvme1n1p1 part nvme1n1 fs=vfat label=EFI-1
+dev nvme1n1p2 part nvme1n1 fs=linux_raid_member label=raid-1 table=EFI,BIOS,BOOT,META,STATE,EPHEMERAL
+arrays='ARRAY /dev/md/talos  level=raid1 metadata=1.0 num-devices=2 UUID=2e448725:fd9c0069:03b635d6:edbe6f41 name=talos
+   devices=/dev/nvme1n1p2,/dev/nvme0n1p2'
+wanted=/dev/nvme0n1; checked=1; erased=/dev/nvme1n1; install=1
+layout <<'END'
+	- {type: slice, target: [first], size: 512M, filesystem: efi, mountpoint: /boot/efi}
+	- {type: slice, target: [first], size: rest, filesystem: ext4, mountpoint: /}
+END

@@ -18,6 +18,8 @@
     sgdisk -G (the new table, in memory)
     mdadm --stop /dev/md127
 ==> writing begins
+    dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
+    dd if=/dev/zero of=/dev/nvme1n1 bs=1M count=1 seek=4194304 oflag=seek_bytes conv=notrunc,fsync status=none
     mdadm --zero-superblock /dev/nvme0n1
     sync
     dd if=/dev/zero of=/dev/nvme0n1 bs=1M count=1 conv=notrunc,fsync status=none
