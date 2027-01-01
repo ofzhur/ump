@@ -64,7 +64,7 @@ DRY_RUN="${DRY_RUN:-0}"
 TARGET="${UPLOAD_TARGET:-}"
 
 what=("$@")
-[ ${#what[@]} -gt 0 ] || what=(rescue os bin pkg scripts profiles)
+[ ${#what[@]} -gt 0 ] || what=(rescue os scripts bin pkg profiles) # the installer before the ump that needs it
 [ -n "$TARGET" ] || { echo "upload.sh: set UPLOAD_TARGET to s3://bucket[/prefix], scp://[user@]host/path or file:///path (see the comment at the top)" >&2; exit 2; }
 
 # --- the target kinds -----------------------------------------------------

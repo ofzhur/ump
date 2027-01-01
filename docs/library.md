@@ -1710,8 +1710,8 @@ This version refuses, with an error that matches `ErrNotCovered`:
 
 `ump server reinstall` does all of these but the first, and it puts NixOS, Arch
 Linux and CachyOS into no existing partitions either. [Talos](talos.md) it
-installs without a decision, on the disk that a person names, and neither
-unattended nor with the data kept. `Start` refuses
+installs without a decision, on the disk that a person names, or on two as a
+mirror, and neither unattended nor with the data kept. `Start` refuses
 them before anything is done, as it refuses a provider with no rescue system
 or no reset (DigitalOcean) with a plain error; `FromRunningSystem` needs
 neither, and goes from a running system that lets the installation in.
@@ -1807,6 +1807,10 @@ err = install.Wipe(ctx, e, &cp)        // cp.Wipe: started, done, the disks
 err = install.LeaveRescue(ctx, e, &cp) // cp.Step is done
 // then switch the server off (Power.PowerOff): its disks boot nothing
 ```
+
+For a server that ran Talos take [`Erase`](#erasing-disks). A `Wipe` that is cut
+off over a Talos probably leaves one that starts without its configuration, and
+such a Talos is open to everybody. (That is known from the code, not tried.)
 
 - **How it runs.** `Wipe` logs in as root at the checkpoint's address
   on port 22, with the rescue system's host key pinned
@@ -1911,7 +1915,8 @@ err = install.LeaveRescue(ctx, e, &cp)
 
 - **It runs by itself.** To overwrite a large hard disk takes many hours.
   `Erase` starts a process in the rescue system and returns; each further
-  call looks how far it is. A call takes seconds, or a few minutes where
+  call looks how far it is. `Progress` gets its lines with `StepErase`
+  (`erase`), which is no step of the installation. A call takes seconds, or a few minutes where
   it has to look at the disks first and one of them is slow.
 - **Which disks.** Those in `Disks` and no others, 64 at most. Each is
   found by its serial number or WWID and its size, whatever the kernel
@@ -2469,7 +2474,7 @@ use it as well.
   **`ErrOwnSystem`**, **`ErrNoAnswer`**, **`ErrArmedBefore`** and
   **`ErrCheckpoint`** (`pkg/install`) come from
   the installation's steps, the entry into the provider's rescue system
-  and the wipe of the disks, and
+  and the wipe and the [erase](#erasing-disks) of the disks, and
   **`ErrConnectionLost`**, **`ErrAuth`** and **`ErrOutputTooLong`** from
   its transport as well. The installer's `ErrRefused` says that nothing
   was written to the disks. The wipe's are `ErrRefused` (nothing changed),
@@ -2559,10 +2564,14 @@ for what an earlier attempt left, where its UUID is one of `Written.Tables` and
 the disks hold nothing else.
 
 [Erasing disks](#erasing-disks). In `pkg/install`: `Erase` and `StopErase`, with
-`EraseJob`, `EraseState`, `ErasedDisk`, `ErasePhase` and its values, and
-`MaxEraseRecord`. In `pkg/install/installtest`: `Options.Erase` with
+`EraseJob`, `EraseState`, `ErasedDisk`, `ErasePhase` and its values,
+`StepErase` and `MaxEraseRecord`. In `pkg/install/installtest`: `Options.Erase` with
 `EraseAnswer`. `Wipe` is as it was, no format changed, and the storage needs
 nothing new for it.
+
+An installation over an old Talos that is cut off leaves none that is open to
+everybody, where the storage has the `install.sh` of this version. No feature
+names that; a storage with the feature `talos-mirror` has it.
 
 New in v0.14.0. Nothing that was there changed its name.
 

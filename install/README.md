@@ -16,8 +16,8 @@ replaces the old system and leaves its data, see [Keeping the
 data](#keeping-the-data). FreeBSD it does not install itself: it plans
 it, and puts the rescue system on the disks that does, see
 [FreeBSD](#freebsd). Talos comes as a disk image of its own, which goes
-to one disk, with the machine configuration beside it, see
-[Talos](#talos).
+to one disk, or to two as a mirror, with the machine configuration
+beside it, see [Talos](#talos).
 
 [`survey.sh`](survey.sh) is no installer: it looks at the disks of a
 server for `ump server disks` and the Go library (`pkg/disks`), and
