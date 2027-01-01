@@ -126,7 +126,7 @@ package-test: ## install, upgrade and remove the packages in Debian, Ubuntu, Fed
 	packaging/test.sh
 
 release: check dist packages ## check, dist, packages; publish the binaries (bin/), the packages (pkg/) and get.sh to UPLOAD_TARGET (s3://, scp:// or file://), then release-assets
-	images/upload.sh bin pkg scripts
+	images/upload.sh scripts bin pkg
 	@$(MAKE) --no-print-directory release-assets
 
 release-assets: ## attach dist/pkg/ to the GitHub release of VERSION (gh; DRY_RUN=1 says what it would do)

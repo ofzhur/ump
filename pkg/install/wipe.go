@@ -25,7 +25,9 @@ import (
 // (swap, mounts, ZFS, LVM, md, device-mapper), then wipefs removes the
 // signatures of each partition and of each disk, and blkdiscard
 // discards the blocks of each disk that takes it. That is no secure
-// erase: see docs/library.md. Progress gets the wipe's own messages and
+// erase: see docs/library.md. For a server that ran Talos take Erase: a
+// Wipe that is cut off there probably leaves a Talos that starts without
+// its configuration, open to everybody. Progress gets the wipe's own messages and
 // a line per disk ("==> wiped /dev/nvme0n1 476.9G MODEL: signatures
 // removed; discarded"), with StepWipe. It uses the entry's Machine,
 // Signers, Dial, Record and Progress, so a program passes the entry it
