@@ -24,6 +24,11 @@
 #   forgets   the plug is pulled right after the end, on a disk that keeps
 #             what it discarded in its memory until it is told to write it
 #             down (a qcow2)
+#   blocks    a virtual disk that is full, and keeps its data in blocks of 64
+#             KiB (a qcow2, as at Hetzner Cloud): it leaves a block as it is
+#             where two requests name a part of it each. The discard is made so
+#             that none is left; those that are left by a blkdiscard that
+#             cannot do that are found and overwritten
 #   two       two callers at once: one erase. One that is ended: nothing
 #             writes any more, and the next call goes on
 #   node      the disk of a Talos node (NODE), on each kind of disk: once it is
@@ -47,7 +52,7 @@ ROOT="$(cd "$HERE/.." && pwd)"
 ARCH="${ARCH:-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')}"
 RESCUE="${RESCUE:-$HERE/rescue/out/$ARCH}"
 MEM="${MEM:-2048}" TIMEOUT="${TIMEOUT:-300}" NODE="${NODE:-}" WORDS="${WORDS:-}"
-[ $# -gt 0 ] || { set -- whole cut mirror power forgets two; [ -z "$NODE" ] || set -- "$@" node; }
+[ $# -gt 0 ] || { set -- whole cut mirror power forgets blocks two; [ -z "$NODE" ] || set -- "$@" node; }
 for t in qemu-img ssh ssh-keygen python3 jq go; do command -v "$t" >/dev/null || { echo "test-erase.sh: $t is missing" >&2; exit 2; }; done
 [ -f "$RESCUE/vmlinuz" ] && [ -f "$RESCUE/initrd.zst" ] || { echo "test-erase.sh: no rescue image in $RESCUE" >&2; exit 2; }
 case "$ARCH" in
@@ -217,6 +222,7 @@ boot() {
 		case "${x#*:}" in
 		true) args+=(-drive "$common,discard=unmap" -device "virtio-blk-pci,drive=$n,serial=$serial") ;;
 		forgets) args+=(-drive "file=$WORK/$n.qcow2,format=qcow2,if=none,id=$n,cache=writeback,discard=unmap,pass-discard-request=off" -device "virtio-blk-pci,drive=$n,serial=$serial") ;;
+		blocks) args+=(-drive "file=$WORK/$n.qcow2,format=qcow2,if=none,id=$n,cache=writeback,discard=unmap" -device "virtio-scsi-pci,id=scsi" -device "scsi-hd,bus=scsi.0,drive=$n,serial=$serial") ;;
 		lies) args+=(-drive "$common,discard=ignore" -device "virtio-blk-pci,drive=$n,serial=$serial") ;;
 		none) args+=(-drive "$common" -device "virtio-blk-pci,drive=$n,serial=$serial,discard=off,write-zeroes=off") ;;
 		nvme) args+=(-drive "$common,discard=unmap" -device "nvme,drive=$n,serial=$serial,logical_block_size=4096,physical_block_size=4096") ;;
@@ -312,7 +318,8 @@ case_whole() {
 
 # counted: dd and blkdiscard of the rescue system count what they write while
 # /run/seen is there: /run/stop-at is the last one there is. The disk in
-# /run/slow waits a second before each
+# /run/slow waits a second before each. With /run/no-steps a discard cannot be
+# made in steps, as with busybox
 counted() {
 	in_rescue <<-'IN' || fail "the rescue system does not take other tools"
 		for x in /usr/bin/dd "$(command -v blkdiscard)"; do
@@ -320,6 +327,7 @@ counted() {
 			cat >"$x" <<-'TOOL'
 				#!/bin/bash
 				case " $* " in *" of=/proc/self/fd/8 "* | *" -o "*) ;; *) exec "$0.real" "$@" ;; esac
+				case " $* " in *" -p "*) [ ! -e /run/no-steps ] || exit 1 ;; esac
 				[ -d /run/seen ] || exec "$0.real" "$@"
 				[ "$(readlink /proc/self/fd/8)" != "$(cat /run/slow 2>/dev/null)" ] || sleep 1
 				c=1
@@ -435,8 +443,9 @@ case_power() {
 	for n in 1 2 3 4 5 6; do
 		library start || fail "start $n"
 		for x in $(seq "$n"); do sleep 2; library start || fail "look $x after start $n"; done
-		# (a disk that is cut off between its discard and its end is overwritten:
-		# nothing proves the discard any more. That may happen to d)
+		# (a disk that is cut off between its discard and its end is overwritten,
+		# where nobody saw that it was read by then: nothing proves the discard
+		# any more. That may happen to d)
 		x=0
 		until said '^disk a done'; do x=$((x + 1)); [ $x -lt 60 ] || fail "disk a does not come to its end"; sleep 1; library start || fail "a look after start $n"; done
 		# (from the fourth time on there is something to go on from)
@@ -507,6 +516,31 @@ case_forgets() {
 	blank a
 	rm "$WORK/a.qcow2"
 	ok "the plug pulled right after the end: what was discarded stays so"
+}
+
+case_blocks() {
+	local steps was n
+	for steps in with without; do
+		rm -f "$WORK/a.qcow2"; qemu-img create -q -f qcow2 "$WORK/a.qcow2" 4608M
+		boot a:blocks
+		counted
+		in_rescue <<-'IN' || fail "the disk cannot be made"
+			[ "$(cat "/sys/class/block/$(basename "$(at a)")/queue/discard_max_bytes")" = 1073741824 ] || { echo "the disk takes another discard than it should"; exit 1; }
+			secrets 4831838208 full | dd of="$(at a)" bs=4M iflag=fullblock oflag=direct status=none
+			talos a
+		IN
+		[ $steps = with ] || run ': >/run/no-steps'
+		DISKS="a=UMPTESTA" library disks && run 'mkdir /run/seen' && library finish && said '^finished true' || fail "$steps steps: the disk is not erased"
+		! said '^disk a zeros' || fail "$steps steps: the whole disk was overwritten"
+		n="$(seen)"
+		halt
+		qemu-img convert -O raw "$WORK/a.qcow2" "$WORK/a.img"
+		blank a
+		[ $steps = with ] || [ "$n" = $((was + 1)) ] || fail "$n writes, and $was with steps: one block should have been left"
+		was=$n
+	done
+	rm "$WORK/a.qcow2"
+	ok "a virtual disk that was full: a discard in steps leaves nothing, and a block that one without steps leaves is found and overwritten"
 }
 
 case_two() {

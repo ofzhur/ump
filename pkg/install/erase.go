@@ -59,8 +59,8 @@ type EraseState struct {
 	// it is one of these.
 	Finished bool
 	// Done and Total are bytes, of all disks that are there. Done may become
-	// smaller: when a disk does not hold what it promised with its discard, it
-	// is overwritten from the beginning.
+	// smaller: a disk that was discarded is read from the beginning, and one
+	// that does not hold what it promised with its discard is overwritten.
 	Done, Total int64
 	// Disks are the disks of the job, in its order.
 	Disks []ErasedDisk
@@ -77,7 +77,8 @@ const (
 	EraseUnbootable ErasePhase = iinst.EraseUnbootable
 	// EraseDiscard: its blocks are discarded.
 	EraseDiscard ErasePhase = iinst.EraseDiscard
-	// EraseReadBack: it is read back.
+	// EraseReadBack: it is read back, after a discard every byte of it. What
+	// is not empty there is overwritten and read again.
 	EraseReadBack ErasePhase = iinst.EraseReadBack
 	// EraseZeros: every byte is overwritten with zeros.
 	EraseZeros ErasePhase = iinst.EraseZeros
@@ -98,8 +99,9 @@ type ErasedDisk struct {
 	// EraseFailed. Nothing is written to either.
 	Missing bool
 	Phase   ErasePhase
-	// Done and Total are bytes. Done counts from the beginning of the disk up
-	// to the first byte that could not be overwritten.
+	// Done and Total are bytes. Done counts from the beginning of the disk: how
+	// far Phase is. With EraseZeros and EraseFailed it is the first byte that
+	// could not be overwritten, or was not empty after that, if there is one.
 	Done, Total int64
 	// Reason is why Phase is EraseFailed, or why the disk is Missing; and with
 	// EraseZeros what could not be overwritten so far, if there is something.
@@ -137,13 +139,18 @@ const (
 // over the first and the last MiB of all disks, then over all their small
 // partitions, and reads that back: EraseState.Unbootable. Then, side by
 // side, each disk is discarded, where it can be, and read back past the
-// kernel's memory: its small partitions as a whole, its first and last 4
-// MiB, the places that held something, and others all over it. Where one
-// byte is not zero, where the disk knows no discard, and where no place is
-// known that held something right before the discard (a disk that looked
-// blank is one of these), every byte is overwritten with zeros, and the disk
-// is read back after that. What a disk takes no zeros for is left out and
-// named, and all the rest is overwritten: such a disk ends with EraseFailed.
+// kernel's memory, every byte of it. What is not empty is overwritten with
+// zeros, 4 MiB at a time, and read again. Every byte is overwritten without
+// that reading where the disk knows no discard, where no place is known that
+// held something right before the discard (a disk that looked blank is one of
+// these), and where a quick look after it finds something: at the small
+// partitions, the first and last 4 MiB, the places that held something, and
+// others all over the disk. So is the rest of a disk with many places that are
+// not empty. A disk that was overwritten gets the same quick look at its end.
+// What a disk takes no zeros for is left out and named, and so is a piece that
+// was not empty after the discard and is not after its zeros; all the rest is
+// overwritten. Such a disk ends with EraseFailed, in the next call too as long
+// as the place is as it was.
 //
 // So a disk with EraseDone is erased and reads back empty. That is no promise
 // about what the disk itself put aside: blocks that it replaced, or copies
@@ -153,10 +160,11 @@ const (
 // one erase runs on a server, and a call that finds one looks at it. After a
 // restart of the rescue system (enter it again) the next call goes on from the
 // record: what is overwritten is not overwritten again, and finished disks are
-// not touched. A disk that is not there is named (ErasedDisk.Missing), and
-// the others are erased; so they are when one does not answer any more. When a
-// disk failed, or the record cannot be saved, the error comes with the state;
-// the next call tries again.
+// not touched. A disk that was being read is read from the beginning. A disk
+// that is not there is named (ErasedDisk.Missing), and the others are erased;
+// so they are when one does not answer any more. When a disk failed, or the
+// record cannot be saved, the error comes with the state; the next call tries
+// again.
 //
 // The checkpoint is recorded before the first write, with Wipe.Started: from
 // then on MayHaveWritten says so.
@@ -972,8 +980,12 @@ func (x *eraser) start(ctx context.Context, todo []*foundDisk, turn int64) error
 		d := x.rec.disk(f.ref.Key)
 		paths = append(paths, "/dev/"+f.disk.Name)
 		one := iinst.EraseDisk{Key: d.Key, Name: f.disk.Name, Mark: f.mark, Size: d.Size, Known: d.Known, Phase: iinst.EraseWaiting, Small: d.Small, Places: d.Places}
-		if d.Phase == iinst.EraseZeros || d.Zeros > 0 {
+		switch {
+		case d.Phase == iinst.EraseZeros || d.Zeros > 0:
 			one.Phase, one.From = iinst.EraseZeros, d.Zeros
+		case d.Phase == iinst.EraseReadBack:
+			// (its discard is over, and nothing would prove another one)
+			one.Phase = iinst.EraseReadBack
 		}
 		r.Disks = append(r.Disks, one)
 	}

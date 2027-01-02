@@ -1973,20 +1973,37 @@ err = install.LeaveRescue(ctx, e, &cp)
      shows no partitions of disks that are a mirror as a whole while it is
      open: there the keys go with the next step.)
   4. Each disk is discarded as a whole, all of them side by side, told to
-     keep that, and read back.
+     keep that, and read back: every byte of it. What is not empty is
+     overwritten with zeros.
 - **A discard counts only when it is read back**, from the disk and not
-  from the kernel's memory of it: the small partitions as a whole, the
-  first and the last 4 MiB, up to 32 places that held data before, and
-  more than 64 others all over the disk. When one byte there is not zero,
-  the whole disk is overwritten with zeros and read back again. The same
-  happens where the disk or the rescue system knows no discard, and where
-  nothing would prove one, because none of the places is known to hold data
-  right before it: a disk whose first MiB was empty already, more than 32
-  small partitions, a record that was lost, an overwrite that was cut off,
-  or a disk where the only data that the look found was what the second
-  step overwrites, as in an EFI system partition of more than 256 MiB with
-  next to nothing in it. An SSD that was blank is therefore overwritten
-  once.
+  from the kernel's memory of it. A quick look comes first: at the small
+  partitions as a whole, the first and the last 4 MiB, up to 32 places that
+  held data before, and more than 64 others all over the disk. When one byte
+  there is not zero, the whole disk is overwritten with zeros at once. Else
+  every byte of the disk is read. A virtual disk may take a discard and leave
+  a few blocks of 64 KiB as they were, where no quick look finds them. So
+  every piece of 4 MiB that is not empty, or cannot be read, is overwritten
+  and read again. With more than 16 of them in one GiB, or one that does not
+  become empty, the disk is overwritten from there to its end, and that one is
+  read once more.
+- **Every byte is overwritten, without that reading,** where the disk or the
+  rescue system knows no discard, and where nothing would prove one in a quick
+  look, because none of the places is known to hold data right before it: a
+  disk whose first MiB was empty already, more than 32 small partitions, a
+  record that was lost, an overwrite that was cut off, or a disk where the
+  only data that the look found was what the second step overwrites, as in an
+  EFI system partition of more than 256 MiB with next to nothing in it. An SSD
+  that was blank is therefore overwritten once. At the end such a disk gets
+  the quick look and no other: it has confirmed each write.
+- **How long it takes.** To overwrite a disk takes as long as it needs to
+  write all of itself. A discard takes seconds to minutes, and the reading
+  after it as long as the disk needs to read all of itself: 1 TB takes about
+  33 minutes at 500 MB/s, and 8 at 2 GB/s. The disks are read side by side. A
+  rescue system reads with the `dd` of GNU, which tells by itself whether a
+  block is empty, 13 GB in a second on the machine where this was measured.
+  With a `dd` that cannot do that, as BusyBox's, it was between 0.2 and 0.5
+  GB in a second, and a fast disk waits for it. Pieces that are not empty add
+  something to that, with 16 of them in each GiB two thirds.
 - **The record** is text of 16 KiB at most (`MaxEraseRecord`): where the
   partitions were, which places held data, and how far the erase came. Of
   what was on a disk it has the GUID of the partition table and nothing
@@ -1996,11 +2013,12 @@ err = install.LeaveRescue(ctx, e, &cp)
 - **Whatever breaks, the next call goes on.** At most one erase runs on a
   server. A second caller looks at the one that runs. After a connection
   that broke, or a program that died, the erase goes on by itself. After a
-  restart of the rescue system (enter it again) the next call starts it
-  from the record. Finished disks are not touched again, and what was
-  overwritten is not overwritten twice, up to the last GiB. When only the
-  record was lost, a call with an empty one takes over what the rescue
-  system still knows.
+  restart of the rescue system (enter it again) the next call starts it from
+  the record. Finished disks are not touched again, and what was overwritten
+  is not overwritten twice, up to the last GiB. A disk that was being read
+  is read from its beginning, and not discarded again. When only the record
+  was lost, a call with an empty one takes over what the rescue system still
+  knows.
 - **`StopErase`** ends an erase. It returns nil only when nothing writes
   any more, and a start that was asked for before it does not begin
   afterwards. Call it before you reset the server or leave the rescue
@@ -2023,14 +2041,17 @@ err = install.LeaveRescue(ctx, e, &cp)
   - Somebody wrote to a disk since: to one that was erased, or a new
     partition table to one whose erase was asked for or was half-way. That
     takes a new erase, with an empty record.
-- **What fails.** Where a disk takes no zeros, that MiB is left out and all
-  the rest is overwritten. After 16 such places in one GiB the rest of
-  that GiB is left out too, and after 64 in a row the disk is given up. At
-  the end its phase is `failed`, and the `Reason` says how much is left and
-  where it begins. A disk that does not read back empty after it was
-  overwritten is `failed` too. The others are finished, and the error is
-  `ErrFailed`. The next call tries that disk again, from the first place
-  that it could not write.
+- **What fails.** A place that cannot be read after a discard is
+  overwritten. Where a disk takes no zeros, that MiB is left out and all the
+  rest is overwritten. After 16 such places in one GiB the rest of that GiB
+  is left out too, and after 64 in a row the disk is given up. At the end
+  its phase is `failed`, and the `Reason` says how much is left and where it
+  begins. A disk that does not read back empty after it was overwritten is
+  `failed` too: where that is a place that the reading after the discard had
+  found, the `Reason` names it in the same way. The others are finished, and
+  the error is `ErrFailed`. The next call tries that disk again, from the first
+  such place, and the disk is not done before that place takes its zeros and
+  reads back empty.
 - **What hangs.** A disk that does not answer any more holds up no other:
   after two minutes a look counts it as one that cannot be read, and the
   erase of the others begins and goes on without it; after ten minutes
@@ -2042,7 +2063,9 @@ err = install.LeaveRescue(ctx, e, &cp)
   after five minutes they say with `ErrFailed` what it waits for, and so
   does `StopErase`.
 
-A disk that is done is erased and reads back empty. More than that nobody
+A disk that is done is erased and reads back empty: after a discard every
+byte of it was read, and where it was overwritten the disk has confirmed each
+write, and the places of the quick look were read. More than that nobody
 should say: a drive may keep copies in blocks that it replaced or put
 aside, and only the drive's own secure erase reaches those.
 
@@ -2562,6 +2585,19 @@ as not looked at (`Word` is `NotLooked`).
 
 New in v0.15.1. Nothing that was there changed its name, and there are no
 new names.
+
+In `pkg/install`, [`Erase`](#erasing-disks) reads every byte of a disk that it
+discarded, and overwrites what is not empty. v0.15.0 read some places only, and
+called a virtual disk done that still had something elsewhere. Its discard leaves
+29 blocks of 64 KiB on a full disk of 38 GiB at Hetzner Cloud, each at the end of
+a GiB. So a disk that took a discard from v0.15.0 is not proven empty. Where that
+matters, enter the rescue system again and erase the disk with an empty record:
+it is overwritten as a whole then. Without the restart nothing is erased: the
+rescue system still knows that v0.15.0 called the disk done, and `Erase` takes
+that over. An erase takes longer now by the time that it takes to read such a
+disk once, and `Done` begins at 0 again when the reading begins
+(`EraseReadBack`). The record has the same format, and the storage needs nothing
+new. An erase that v0.15.0 started, and that still runs, ends as v0.15.0 has it.
 
 In `pkg/install`, [`Wipe`](#wiping-disks) takes away first what starts the old
 system, on all disks. Its refusals, its results and the checkpoint are as they

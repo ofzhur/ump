@@ -123,21 +123,27 @@ func newLab(t *testing.T, shell []string, disks ...*labDisk) *lab {
 	l.tool("id", `echo 0`)
 	l.lockTools()
 	l.tool("dd", labDD)
-	l.tool("blkdiscard", `while [ $# -gt 1 ]; do case $1 in -o) o=$2 ;; -l) l=$2 ;; esac; shift 2; done
+	l.tool("blkdiscard", `p=
+while [ $# -gt 1 ]; do case $1 in -o) o=$2 ;; -l) l=$2 ;; -p) p=$2 ;; esac; shift 2; done
 n=${1##*/}
+[ -z "$p" ] || [ ! -e "$M/no-steps" ] || { echo "blkdiscard: invalid option -- 'p'" >&2; exit 1; }
 . "$M/count"
+echo "$n ${p:--} $o $l" >>"$M/discards"
 [ -z "$stop" ] || [ ! -e "$M/seen/$stop" ] || [ "$(cat "$M/half" 2>/dev/null)" != 1 ] || l=$((l / 2))
 mode=$(cat "$M/mode.$n")
+# (a virtual disk, which leaves its blocks where the requests of the kernel do
+# not begin and end: in steps they do)
+if [ "$mode" = blocks ]; then if [ -n "$p" ]; then mode=true; else mode=spares; fi; fi
 # (one that keeps it in a memory that goes with the power, until a flush)
 [ "$mode" != forgets ] || [ -e "$M/volatile.$n" ] || cat "$1" >"$M/volatile.$n"
-[ "$mode" != spares ] || "$DD" if="$1" of="$M/spared" bs=4096 count=1 skip="$(cat "$M/spares.$n")" 2>/dev/null
+[ "$mode" != spares ] || while read -r x c; do "$DD" if="$1" of="$M/spared.$x" bs=4096 count=$c skip=$x 2>/dev/null; done <"$M/spares.$n"
 case $mode in
 lies) ;;
 fails) echo "blkdiscard: $1: BLKDISCARD ioctl failed: Operation not supported" >&2; exit 1 ;;
 leaves) "$DD" if=/dev/zero of="$1" bs=4096 count=$((l / 8192)) seek=$((o / 4096)) conv=notrunc 2>/dev/null ;;
 *) "$DD" if=/dev/zero of="$1" bs=4096 count=$((l / 4096)) seek=$((o / 4096)) conv=notrunc 2>/dev/null ;;
 esac
-[ "$mode" != spares ] || "$DD" if="$M/spared" of="$1" bs=4096 count=1 seek="$(cat "$M/spares.$n")" conv=notrunc 2>/dev/null
+[ "$mode" != spares ] || while read -r x c; do "$DD" if="$M/spared.$x" of="$1" bs=4096 seek=$x conv=notrunc 2>/dev/null; done <"$M/spares.$n"
 `+labStop)
 	// the kernel reads the table again: of an empty one no partition is left
 	l.tool("blockdev", `[ "$1" = --rereadpt ] || exit 0
@@ -183,7 +189,10 @@ const labHangs = `echo $$ >>"$M/hanging"; exec "$SLEEP" 1000`
 // write in a part of it (unwritten), or says that it took one and keeps what
 // it had there (keeps); a part is its first byte and the one after its last. It
 // notes when a write begins and ends, which on a disk may take a while (late)
-// or have no end (stuck).
+// or have no end (stuck, in a part or anywhere), and what is read in large
+// pieces, which may take a while too (slow-read). Where the script wants to hear
+// of the first MiB that is not empty (sparse), it says so as the dd of GNU does;
+// that of busybox does not know how (no-sparse).
 const labDD = `if=- of=- bs=512 count=0 skip=0 seek=0
 for a; do case $a in if=*) if=${a#if=} ;; of=*) of=${a#of=} ;; count=*) count=${a#count=} ;; skip=*) skip=${a#skip=} ;; seek=*) seek=${a#seek=} ;; iflag=*) iflag=${a#iflag=} ;; oflag=*) oflag=${a#oflag=} ;; conv=*) conv=${a#conv=} ;; bs=*) bs=${a#bs=} ;; esac; done
 case $if in "$M"/dev/*)
@@ -193,8 +202,29 @@ case $if in "$M"/dev/*)
 	[ ! -e "$M/unread.$n" ] || { echo "dd: error reading '$if': Input/output error" >&2; exit 1; }
 	[ ! -e "$M/old-dd" ] || case $iflag in *skip_bytes*) echo "dd: invalid input flag: 'skip_bytes'" >&2; exit 1 ;; esac
 	case $iflag in *count_bytes*) ;; *) count=$bs ;; esac
-	if [ -e "$M/unreadable.$n" ] && read -r from to <"$M/unreadable.$n" && [ "$skip" -lt "$to" ] && [ $((skip + count)) -gt "$from" ]; then echo "dd: error reading '$if': Input/output error" >&2; exit 1; fi
-	exec "$DD" if="$if" bs=512 skip=$((skip / 512)) count=$((count / 512)) 2>/dev/null ;;
+	if [ "$count" -ge 8388608 ]; then
+		echo "$skip $count" >>"$M/read.$n"
+		[ ! -e "$M/slow-read" ] || "$SLEEP" "$(cat "$M/slow-read")"
+	fi
+	case $conv in *sparse*) ;; *)
+		if [ -e "$M/unreadable.$n" ] && read -r from to <"$M/unreadable.$n" && [ "$skip" -lt "$to" ] && [ $((skip + count)) -gt "$from" ]; then echo "dd: error reading '$if': Input/output error" >&2; exit 1; fi
+		exec "$DD" if="$if" bs=512 skip=$((skip / 512)) count=$((count / 512)) 2>/dev/null ;;
+	esac ;;
+esac
+case $conv in *sparse*)
+	[ ! -e "$M/no-sparse" ] || { echo "dd: invalid argument 'sparse' to 'conv'" >&2; exit 1; }
+	case $if in
+	/dev/zero) good=$((count * 1048576)) count=$good ;;
+	/dev/urandom) good=0 ;;
+	*)
+		good=$count
+		x=$("$DD" if="$if" bs=512 skip=$((skip / 512)) count=$((count / 512)) 2>/dev/null | "$CMP" - /dev/zero 2>&1 | sed -n 's/.*differ: [a-z]* \([0-9]*\),.*/\1/p')
+		[ -z "$x" ] || good=$(((x - 1) / 1048576 * 1048576))
+		if [ -e "$M/unreadable.$n" ] && read -r from to <"$M/unreadable.$n" && [ "$skip" -lt "$to" ] && [ $((skip + good)) -gt "$from" ]; then good=$(((from - skip) / 1048576 * 1048576)); [ $good -gt 0 ] || good=0; fi ;;
+	esac
+	echo "$good bytes copied, 1 s" >&2
+	[ "$good" = "$count" ]
+	exit ;;
 esac
 n=${of##*/}
 case ,$conv, in *,fsync,*) ;; *) echo "written and not flushed: $*" >>"$M/wrong" ;; esac
@@ -203,9 +233,9 @@ case ,$oflag, in *,direct,*) ;; *) echo "written to the memory of the kernel: $*
 . "$M/count"
 echo "begins $n $seek $count" >>"$M/writes"
 [ ! -e "$M/late.$n" ] || "$SLEEP" 0.3
-[ ! -e "$M/stuck.$n" ] || { ` + labHangs + `; }
 # touches FILE: whether this write touches the part that a file names
 touches() { [ -e "$1" ] && read -r from to <"$1" && [ "$seek" -lt "$to" ] && [ $((seek + count)) -gt "$from" ]; }
+if touches "$M/stuck.$n" || { [ -e "$M/stuck.$n" ] && [ ! -s "$M/stuck.$n" ]; }; then ` + labHangs + `; fi
 if touches "$M/unwritten.$n"; then echo "dd: error writing '$of': Input/output error" >&2; exit 1; fi
 if [ "$(cat "$M/half" 2>/dev/null)" = 1 ] && [ -n "$stop" ] && [ -e "$M/seen/$stop" ]; then count=$((count / 1024 * 512)); fi
 b=512
@@ -215,7 +245,7 @@ kept=
 "$DD" if=/dev/zero of="$of" bs=$b seek=$((seek / b)) count=$((count / b)) conv=notrunc 2>/dev/null
 [ -z "$kept" ] || "$DD" if="$M/kept.$n" of="$of" bs=512 seek=$kept conv=notrunc 2>/dev/null
 rm -f "$M/volatile.$n"
-! touches "$M/unreadable.$n" || rm "$M/unreadable.$n"
+! touches "$M/unreadable.$n" || [ -e "$M/stays.$n" ] || rm "$M/unreadable.$n"
 echo "ended $n $seek $count" >>"$M/writes"
 ` + labStop
 
@@ -253,7 +283,7 @@ func (l *lab) link(name string) {
 // tool is a stand-in; $M is the lab's folder.
 func (l *lab) tool(name, text string) {
 	l.t.Helper()
-	l.write("bin/"+name, "#!/bin/sh\nM='"+l.root+"' DD='"+l.look("dd")+"' SLEEP='"+l.look("sleep")+"'\n"+text+"\n")
+	l.write("bin/"+name, "#!/bin/sh\nM='"+l.root+"' DD='"+l.look("dd")+"' CMP='"+l.look("cmp")+"' SLEEP='"+l.look("sleep")+"'\n"+text+"\n")
 	os.Chmod(l.path("bin/"+name), 0o755)
 }
 
@@ -526,13 +556,13 @@ func (l *lab) exec(c *installtest.Command) (int, bool) {
 	script = strings.Replace(script, "\nroot=''\n", "\nroot='"+l.root+"'\n", 1)
 	script = strings.Replace(script, path, "PATH="+l.path("bin")+"\n", 1)
 	// small disks have a large partition, and take more than one step
-	change := [][2]string{{"\nsmall=268435456\n", "\nsmall=8388608\n"}, {"\npiece=1073741824\n", "\npiece=16777216\n"}, {"\ndiscard_piece=17179869184\n", "\ndiscard_piece=33554432\n"}}
+	change := [][2]string{{"\nsmall=268435456\n", "\nsmall=8388608\n"}, {"\npiece=1073741824\n", "\npiece=16777216\n"}, {"\nblock=4194304\n", "\nblock=1048576\n"}, {"\nspots=16\n", "\nspots=4\n"}, {"\ndiscard_piece=17179869184\n", "\ndiscard_piece=33554432\n"}}
 	if l.short {
 		change = append(change, [2]string{"\nlooks=120\n", "\nlooks=100\n"}, [2]string{"\ncloses=60\n", "\ncloses=40\n"}, [2]string{"\nreadies=60\n", "\nreadies=100\n"}, [2]string{"\nsteps=600\n", "\nsteps=150\n"})
 	} else {
 		// a second is short here, and a busy machine needs more of them until each
-		// disk has said whether something uses it
-		change = append(change, [2]string{"\nreadies=60\n", "\nreadies=2000\n"})
+		// disk has said whether something uses it, and is through a step
+		change = append(change, [2]string{"\nreadies=60\n", "\nreadies=2000\n"}, [2]string{"\nsteps=600\n", "\nsteps=20000\n"})
 	}
 	for _, x := range change {
 		if strings.Count(script, x[0]) != 1 {
@@ -741,10 +771,14 @@ func TestEraseScript(t *testing.T) {
 				t.Error("a disk that nobody named was written to")
 			}
 			// its ends and two small partitions; two discards, or the one
-			// that failed; and four times zeros, but not where the discard held
-			for i, want := range [][2]int{{4, 2}, {4 + 4, 2}, {4 + 4, 1}, {4 + 4, 2}, {4 + 4, 0}} {
+			// that failed, with steps and without; and four times zeros, but
+			// not where the discard held: that disk alone was read as a whole
+			for i, want := range [][2]int{{4, 2}, {4 + 4, 2}, {4 + 4, 2}, {4 + 4, 2}, {4 + 4, 0}} {
 				if got := [2]int{l.did("dd", all[i].name), l.did("blkdiscard", all[i].name)}; got != want {
 					t.Errorf("%s: %d writes and discards, not %d", all[i].name, got, want)
+				}
+				if got, want := l.wholly(all[i]), map[bool]int{true: 4}[i == 0]; got != want {
+					t.Errorf("%s: %d pieces of 16 MiB were read, not %d", all[i].name, got, want)
 				}
 			}
 			if log := l.r.lines(); !strings.Contains(log, "erase: Erasing /dev/sda, /dev/sdb, /dev/sdc, /dev/sdd, /dev/sde of web-01 ") || !strings.Contains(log, "erase: The disks of web-01 are erased, and read back empty.") {
@@ -768,6 +802,23 @@ func (l *lab) did(program, disk string) int {
 		if data, _ := os.ReadFile(f); string(data) == program+" "+disk+"\n" {
 			n++
 		}
+	}
+	return n
+}
+
+// wholly is how often a whole piece of a disk was read at once.
+func (l *lab) wholly(d *labDisk) int {
+	data, _ := os.ReadFile(l.path("read." + d.name))
+	return strings.Count(string(data), " "+strconv.Itoa(16*labMiB)+"\n")
+}
+
+// read is how many bytes of a disk were read in large pieces.
+func (l *lab) read(d *labDisk) (n int64) {
+	data, _ := os.ReadFile(l.path("read." + d.name))
+	for line := range strings.Lines(string(data)) {
+		var from, count int64
+		fmt.Sscan(line, &from, &count)
+		n += count
 	}
 	return n
 }
@@ -1749,7 +1800,7 @@ func TestEraseKeeps(t *testing.T) {
 		l := newLab(t, shell, a)
 		l.put(a, 1281*4096, []byte(labSecret))
 		l.write("mode.sda", "spares\n")
-		l.write("spares.sda", "1281\n")
+		l.write("spares.sda", "1281 1\n")
 		if s, err := l.until(finished); err != nil || !s.Unbootable {
 			t.Errorf("%v %+v", err, s)
 		}
@@ -1758,6 +1809,306 @@ func TestEraseKeeps(t *testing.T) {
 			t.Errorf("%d writes, not the ends, two small partitions, two discards and four pieces", n)
 		}
 	})
+}
+
+// left gives a disk a discard that leaves these places as they are, and
+// something in each: the first byte and the bytes of each, whole blocks.
+func (l *lab) left(d *labDisk, mode string, places ...[2]int64) {
+	l.t.Helper()
+	text := ""
+	for _, p := range places {
+		l.put(d, p[0], bytes.Repeat([]byte(labSecret+" and more"), int(p[1])/len(labSecret+" and more")))
+		text += fmt.Sprintln(p[0]/4096, p[1]/4096)
+	}
+	l.write("mode."+d.name, mode+"\n")
+	l.write("spares."+d.name, text)
+}
+
+// labLeft are the last 64 KiB before each 16 MiB of a disk of 64, but the last
+// ones: what a virtual disk left of a discard, and nobody saw.
+var labLeft = [][2]int64{{16*labMiB - 65536, 65536}, {32*labMiB - 65536, 65536}, {48*labMiB - 65536, 65536}}
+
+// TestEraseLeft: a discard leaves something where no quick look finds it, as a
+// virtual disk does beside the borders of the kernel's requests. It is made in
+// steps, so that nothing is left there. What is left all the same is found,
+// with a dd that finds it by itself and with one that does not, and it alone is
+// overwritten. With the second one no place costs the reading of a whole piece.
+func TestEraseLeft(t *testing.T) {
+	shell := oneShell(t)
+	every := func(from, to int64) (all [][2]int64) {
+		// (the quick look is at the middle of each MiB, and at its beginning)
+		for at := from; at < to; at += labMiB {
+			all = append(all, [2]int64{at + 300<<10, 4096})
+		}
+		return all
+	}
+	for name, c := range map[string]struct {
+		mode    string
+		places  [][2]int64
+		noSteps bool
+		writes  int   // more than its ends and two small partitions
+		slowly  int64 // the most MiB that the second dd reads in large pieces
+	}{
+		"in steps":    {"blocks", labLeft, false, 0, 64},
+		"no steps":    {"blocks", labLeft, true, 3, 64},
+		"always":      {"spares", labLeft, false, 3, 64},
+		"one block":   {"spares", [][2]int64{{41*labMiB - 4096, 4096}}, false, 1, 64},
+		"at the ends": {"spares", [][2]int64{{8*labMiB - 4096, 8192}, {16*labMiB - 4096, 8192}}, false, 4, 64},
+		// four in each piece are not too many; from the fifth on all the rest is
+		// overwritten: twelve MiB, and two pieces
+		"a few": {"spares", append(every(5*labMiB, 9*labMiB), every(28*labMiB, 32*labMiB)...), false, 8, 64 + 16},
+		"many":  {"spares", append(every(5*labMiB, 9*labMiB), every(16*labMiB, 60*labMiB)...), false, 4 + 4 + 3, 64 + 8},
+	} {
+		for _, quick := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/%v", name, quick), func(t *testing.T) {
+				t.Parallel()
+				a, _ := two()
+				l := newLab(t, shell, a)
+				l.left(a, c.mode, c.places...)
+				if !quick {
+					l.write("no-sparse", "")
+				}
+				if c.noSteps {
+					l.write("no-steps", "")
+				}
+				if s, err := l.until(finished); err != nil || !s.Unbootable || s.Done != s.Total {
+					t.Errorf("%v %+v", err, s)
+				}
+				l.blank(a)
+				if got := [2]int{l.did("dd", "sda"), l.did("blkdiscard", "sda")}; got != [2]int{4 + c.writes, 2} {
+					t.Errorf("%d writes and discards, not %d and 2", got, 4+c.writes)
+				}
+				if n := l.read(a) / labMiB; !quick && n > c.slowly {
+					t.Errorf("%d MiB were read, and %d are enough", n, c.slowly)
+				}
+			})
+		}
+	}
+}
+
+// TestEraseSteps: a discard is made in steps that end at borders, as large as
+// they are noted. What is smaller in the kernel goes side by side there; only
+// where its requests would not end at the borders the steps are smaller too.
+func TestEraseSteps(t *testing.T) {
+	t.Parallel()
+	for most, want := range map[string]string{
+		"2147450880": "16777216", "16777216": "16777216", "16776704": "8388608", "5000000": "4194304", "1000000": "1048576", "4194304": "16777216", "4096": "16777216",
+	} {
+		t.Run(most, func(t *testing.T) {
+			t.Parallel()
+			a, _ := two()
+			a.size = 72 * labMiB
+			l := newLab(t, oneShell(t), a)
+			l.write("sys/class/block/sda/queue/discard_max_bytes", most+"\n")
+			if _, err := l.until(finished); err != nil {
+				t.Fatal(err)
+			}
+			l.blank(a)
+			got, _ := os.ReadFile(l.path("discards"))
+			if want := fmt.Sprintf("sda %s 0 33554432\nsda %s 33554432 33554432\nsda %s 67108864 8388608\n", want, want, want); string(got) != want {
+				t.Errorf("the discards, as step, first byte and bytes:\n%snot\n%s", got, want)
+			}
+		})
+	}
+}
+
+// TestEraseReadCutOff: an erase is ended while it reads a disk back. The next
+// one reads it from the beginning, without another discard, and finds what is
+// left behind the place where the first one was; the caller sees how far it is.
+func TestEraseReadCutOff(t *testing.T) {
+	shell := oneShell(t)
+	for _, how := range []string{"ended", "restarted", "cut off as it overwrites", "ended twice"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			a, b := two()
+			disks := []*labDisk{a}
+			if how == "ended twice" {
+				b.discard, disks = true, []*labDisk{a, b}
+			}
+			l := newLab(t, shell, disks...)
+			l.left(a, "spares", labLeft...)
+			l.write("slow-read", "0.5")
+			if how == "cut off as it overwrites" {
+				// (its ends, two small partitions, two discards and the first place)
+				l.write("stop-at", "8")
+				l.write("half", "1")
+			}
+			reads := func(s EraseState) bool {
+				d := s.Disks[0]
+				return s.Unbootable && d.Phase == EraseReadBack && d.Done > 0 && d.Done < d.Total && !s.Finished
+			}
+			if s, err := l.until(reads); err != nil {
+				t.Fatalf("%v %+v", err, s)
+			}
+			switch how {
+			case "ended":
+				if err := StopErase(context.Background(), l.r.e, &l.cp); err != nil {
+					t.Fatal(err)
+				}
+			case "restarted":
+				if err := StopErase(context.Background(), l.r.e, &l.cp); err != nil {
+					t.Fatal(err)
+				}
+				l.restart()
+			case "ended twice":
+				// (the second time before it reads anything: it waits for the
+				// other disk, which hangs in its small partitions)
+				if err := StopErase(context.Background(), l.r.e, &l.cp); err != nil {
+					t.Fatal(err)
+				}
+				l.write("stuck.sdb", fmt.Sprintln(labMiB, 2*labMiB))
+				waits := func(EraseState) bool {
+					_, err := os.Stat(l.path("run/ump-erase/at.4.1"))
+					return err == nil
+				}
+				if s, err := l.until(waits); err != nil {
+					t.Fatalf("%v %+v", err, s)
+				}
+				if s, err := l.erase(); err != nil || s.Disks[0].Phase != EraseReadBack {
+					t.Errorf("%v %+v", err, s)
+				}
+				if err := StopErase(context.Background(), l.r.e, &l.cp); err != nil {
+					t.Fatal(err)
+				}
+				os.Remove(l.path("stuck.sdb"))
+			default:
+				l.ends()
+				l.heal()
+			}
+			if !strings.Contains(l.saved, `"phase":"read-back"`) {
+				t.Errorf("the record: %s", l.saved)
+			}
+			os.Remove(l.path("slow-read"))
+			os.Remove(l.path("read.sda"))
+			discards := l.did("blkdiscard", "sda")
+			if s, err := l.until(finished); err != nil || !s.Unbootable || s.Done != s.Total {
+				t.Errorf("%v %+v", err, s)
+			}
+			for _, d := range disks {
+				l.blank(d)
+			}
+			if n := l.did("blkdiscard", "sda"); n != discards {
+				t.Errorf("%d discards after %d", n, discards)
+			}
+			data, _ := os.ReadFile(l.path("read.sda"))
+			if !strings.Contains(string(data), fmt.Sprintln(0, 16*labMiB)) || strings.Contains(l.saved, `"zeros"`) {
+				t.Errorf("it was not read from the beginning, or overwritten as a whole:\n%s%s", data, l.saved)
+			}
+		})
+	}
+}
+
+// TestEraseLeftUnread: a place cannot be read after the discard, or keeps what
+// it has. It is overwritten, and read then. Where that does not help, the disk is
+// not erased; all the rest of it is. The next call comes to the same end, also
+// after a cut, and with no more than the record, until the place is empty.
+func TestEraseLeftUnread(t *testing.T) {
+	shell := oneShell(t)
+	const at = 40*labMiB + 8192
+	part := fmt.Sprintf("%d %d\n", at, at+4096)
+	for name, c := range map[string]struct {
+		files []string
+		why   string
+	}{
+		"and is then":      {[]string{"unreadable"}, ""},
+		"and not written":  {[]string{"unreadable", "unwritten"}, "Input/output error"},
+		"and never":        {[]string{"unreadable", "stays"}, "zeros were written there, and it cannot be read"},
+		"and keeps it":     {[]string{"keeps"}, "zeros were written there, and it is not empty"},
+		"nor by either dd": {[]string{"unreadable", "unwritten", "no-sparse"}, "Input/output error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, _ := two()
+			l := newLab(t, shell, a)
+			l.left(a, "spares", [2]int64{at, 4096}, [2]int64{60*labMiB - 4096, 4096})
+			for _, f := range c.files {
+				if f == "no-sparse" {
+					l.write(f, "")
+				} else {
+					l.write(f+".sda", part)
+				}
+			}
+			if c.why == "" {
+				if s, err := l.until(finished); err != nil || l.did("dd", "sda") != 4+2 {
+					t.Errorf("%v %+v, %d writes", err, s, l.did("dd", "sda"))
+				}
+				if _, err := os.Stat(l.path("unreadable.sda")); err == nil {
+					t.Error("the place that could not be read was not overwritten")
+				}
+				l.blank(a)
+				return
+			}
+			fails := func(when string) {
+				t.Helper()
+				s, err := l.until(finished)
+				why := "1 MiB could not be overwritten, the first at byte 41943040: " + c.why + "; the rest was overwritten"
+				if d := s.Disks[0]; !errors.Is(err, ErrFailed) || d.Phase != EraseFailed || d.Reason != why || d.Done != 40*labMiB || s.Finished {
+					t.Errorf("%s: %v %+v", when, err, s)
+				}
+				rest := l.bytes(a)
+				clear(rest[40*labMiB : 41*labMiB])
+				if i := bytes.IndexFunc(rest, func(r rune) bool { return r != 0 }); i >= 0 {
+					t.Errorf("%s: the rest of the disk is not blank: something is at byte %d", when, i)
+				}
+			}
+			fails("at first")
+			fails("once more")
+			for n := 1; n <= 2; n++ {
+				l.cutAt(l.written() + 4 + n)
+				fails(fmt.Sprintf("after a cut at piece %d", n))
+			}
+			for _, f := range c.files {
+				os.Remove(l.path(f + ".sda"))
+			}
+			if s, err := l.until(finished); err != nil || !s.Unbootable {
+				t.Errorf("%v %+v", err, s)
+			}
+			l.blank(a)
+		})
+	}
+}
+
+// cutAt ends the rescue system after a write, the one of this number. The caller
+// looks all the time, and each write takes a while.
+func (l *lab) cutAt(n int) {
+	l.t.Helper()
+	l.write("late.sda", "")
+	l.write("stop-at", strconv.Itoa(n))
+	for start := time.Now(); l.written() < n; time.Sleep(10 * time.Millisecond) {
+		if s, err := l.erase(); err != nil && l.written() < n || time.Since(start) > time.Minute {
+			l.t.Fatalf("there is no write %d: %v %+v", n, err, s)
+		}
+	}
+	l.ends()
+	l.restart()
+	os.Remove(l.path("late.sda"))
+}
+
+// TestEraseLeftCutOff: the erase that finds a place which keeps what it has is
+// cut off, as it overwrites that or the rest of the disk. The next one knows of
+// the place.
+func TestEraseLeftCutOff(t *testing.T) {
+	shell := oneShell(t)
+	const at = 20*labMiB + 8192
+	// its ends, two small partitions, two discards and the place; then the pieces
+	for n := 7; n <= 7+3; n++ {
+		t.Run(strconv.Itoa(n), func(t *testing.T) {
+			t.Parallel()
+			a, _ := two()
+			l := newLab(t, shell, a)
+			l.left(a, "spares", [2]int64{at, 4096})
+			l.write("keeps.sda", fmt.Sprintf("%d %d\n", at, at+4096))
+			l.cutAt(n)
+			if s, err := l.until(finished); !errors.Is(err, ErrFailed) || s.Disks[0].Done != 20*labMiB || s.Finished {
+				t.Errorf("%v %+v", err, s)
+			}
+			os.Remove(l.path("keeps.sda"))
+			if s, err := l.until(finished); err != nil || !s.Unbootable {
+				t.Errorf("%v %+v", err, s)
+			}
+			l.blank(a)
+		})
+	}
 }
 
 // TestEraseForgets: a disk that has a discard in a memory which goes with its
@@ -1932,32 +2283,47 @@ func TestEraseLeftAlone(t *testing.T) {
 }
 
 // TestEraseUnfitLater: a disk answers when the others have gone on without it,
-// and cannot be erased. Nobody waits for it at any gate after that.
+// and cannot be erased. Nobody waits for it at any gate after that, and what was
+// known of it stays so: the place where it took no zeros in an erase before.
 func TestEraseUnfitLater(t *testing.T) {
-	t.Parallel()
-	a, b := two()
-	l := newLab(t, oneShell(t), a, b)
-	l.short = true
-	l.write("busy.sdb", "")
-	l.write("silent.sdb", "")
-	before := l.bytes(b)
-	s, err := l.until(func(s EraseState) bool {
-		if _, err := os.Stat(l.path("run/ump-erase/gate.1")); err == nil {
-			os.Remove(l.path("silent.sdb"))
-		}
-		return s.Disks[0].Phase == EraseDone
-	})
-	l.blank(a)
-	pid, _ := os.ReadFile(l.path("run/ump-erase/pid"))
-	sleeps, _ := os.ReadFile(l.path("sleeps"))
-	if n := bytes.Count(sleeps, pid); n < 100 || n >= 200 {
-		t.Errorf("the erase waited %d times, not the 100 or so of the first gate", n)
-	}
-	if s.Finished || s.Unbootable || s.Disks[1].Phase != EraseFailed || !strings.Contains(s.Disks[1].Reason, "something uses sdb") {
-		t.Errorf("%v %+v", err, s)
-	}
-	if !bytes.Equal(before, l.bytes(b)) {
-		t.Error("something was written to the disk that is used")
+	shell := oneShell(t)
+	for name, spot := range map[string]int64{"at first": 0, "once more": 40 * labMiB} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, b := two()
+			l := newLab(t, shell, a, b)
+			l.short = true
+			if spot > 0 {
+				l.write("unwritten.sda", fmt.Sprintln(spot, spot+4096))
+				l.write("unwritten.sdb", fmt.Sprintln(spot, spot+4096))
+				if s, err := l.until(finished); !errors.Is(err, ErrFailed) || s.Disks[1].Done != spot {
+					t.Errorf("%v %+v", err, s)
+				}
+				os.Remove(l.path("unwritten.sda"))
+				os.Remove(l.path("unwritten.sdb"))
+			}
+			l.write("busy.sdb", "")
+			l.write("silent.sdb", "")
+			before := l.bytes(b)
+			s, err := l.until(func(s EraseState) bool {
+				if _, err := os.Stat(l.path("run/ump-erase/gate.1")); err == nil {
+					os.Remove(l.path("silent.sdb"))
+				}
+				return s.Disks[0].Phase == EraseDone && s.Disks[1].Phase == EraseFailed
+			})
+			l.blank(a)
+			pid, _ := os.ReadFile(l.path("run/ump-erase/pid"))
+			sleeps, _ := os.ReadFile(l.path("sleeps"))
+			if n := bytes.Count(sleeps, pid); n < 100 || n >= 200 {
+				t.Errorf("the erase waited %d times, not the 100 or so of the first gate", n)
+			}
+			if s.Finished || s.Unbootable != (spot > 0) || s.Disks[1].Phase != EraseFailed || s.Disks[1].Done != spot || !strings.Contains(s.Disks[1].Reason, "something uses sdb") {
+				t.Errorf("%v %+v", err, s)
+			}
+			if !bytes.Equal(before, l.bytes(b)) {
+				t.Error("something was written to the disk that is used")
+			}
+		})
 	}
 }
 
