@@ -456,15 +456,24 @@ func manifestLacks(data []byte, platform string, mirror bool) string {
 }
 
 // firstDisk is the size from which a disk counts as the first one: the
-// installer passes over smaller ones, such as a Linode's swap disk.
-const firstDisk = 4 << 30
+// smallest that Talos takes. The installer has the same size (tl_least), but
+// does not choose again: it gets the disk by its name, and refuses one that is
+// too small for it.
+const firstDisk = 10_000_000_000
 
 // talosTarget is which of the disks, which are in the installer's order,
 // Talos goes on by the layout of the specification: the installer's rule.
 func talosTarget(layout *profile.Layout, all []disks.Target) (int, error) {
 	target := layout.Parts[0].Target[0] // (Check: one part with one target)
 	if target == "first" {
-		return max(0, slices.IndexFunc(all, func(t disks.Target) bool { return t.Size >= firstDisk })), nil
+		if at := slices.IndexFunc(all, func(t disks.Target) bool { return t.Size >= firstDisk }); at >= 0 {
+			return at, nil
+		}
+		var small []string
+		for _, t := range all {
+			small = append(small, fmt.Sprintf("%s (%d GB)", t.Path, t.Size/1_000_000_000))
+		}
+		return 0, fmt.Errorf("none of its disks has the %d GB that Talos needs: %s", firstDisk/1_000_000_000, strings.Join(small, ", "))
 	}
 	fits := func(path string) bool { return path == target }
 	if !diskPath.MatchString(target) {

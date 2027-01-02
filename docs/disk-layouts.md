@@ -65,7 +65,8 @@ that order of at least 4 GiB, so an NVMe disk when there is one, and
 never a small helper disk such as a Linode's 512 MB swap disk, whatever
 name the kernel gave it on this boot (the first disk when none is that
 big); it carries the boot partitions in the published layouts and
-`/boot` in all of them.
+`/boot` in all of them. For Talos it is the first disk of at least 10 GB,
+which Talos needs, and a server without one is refused.
 
 A layout is applied in the rescue system, where no disk is in use, and
 planned in full before anything is touched: `ump server reinstall
@@ -183,7 +184,7 @@ Talos:
 
 | Field | slice | md | lvm |
 |---|---|---|---|
-| `target` | the disks, as `--disks` names them, else by their [names in the rescue system](#names-of-disks): `first` (the first disk of at least 4 GiB), a whole device path (`/dev/sda`: that disk alone), or a regular expression on the device path (`nvme.*`, `sd.*`, `.*`); a list, each disk once | same | |
+| `target` | the disks, as `--disks` names them, else by their [names in the rescue system](#names-of-disks): `first` (the first disk of at least 4 GiB; for Talos of 10 GB), a whole device path (`/dev/sda`: that disk alone), or a regular expression on the device path (`nvme.*`, `sd.*`, `.*`); a list, each disk once | same | |
 | `index` | the partition number, 1–128 (default: the next free one). The published layouts put the boot partitions at 127 and 128 on every disk, so the data partitions start at 1 | | |
 | `size` | `1M`, `512M`, `1G`, `8G` (also `K`, `T`), `20%` of the disk, or `rest` | the member partition on each disk, same forms | `8G`, `20%` of the volume group, or `rest` |
 | `raid` | | the md level: 0, 1, 4, 5, 6, 10 | 0 (striped over the physical volumes), 1 (mirrored), 5, 6, 10; absent: linear |

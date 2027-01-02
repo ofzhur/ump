@@ -384,7 +384,7 @@ func (t *talosInstall) erased(p *installPlan, asks bool) string {
 	case t.eraseAll && pattern != "":
 		return "Every disk of the server is erased; Talos goes on the one that the layout names (" + pattern + ")."
 	case t.eraseAll:
-		return "Every disk of the server is erased; Talos goes on the first."
+		return "Every disk of the server is erased; Talos goes on the first of 10 GB or more."
 	case disk != "":
 		return "Its disk " + disk + " is erased; the other disks stay as they are."
 	case pattern != "":

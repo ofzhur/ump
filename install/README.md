@@ -728,9 +728,10 @@ partition named `STATE`, where Talos looks for it at its first start.
 2. **Chooses one disk** (or two, for [a mirror](#talos-on-two-disks)):
    the one of `disks`; without it the only disk there is. With several
    disks and none named it refuses, unless `erase_others` is `true`:
-   then Talos goes to the first, and every other disk is erased. All
-   other disks stay as they are. The plan has the serial number of each
-   disk, or its WWID, so that two equal ones can be told apart.
+   then Talos goes to the first that has 10 GB, and every other disk is
+   erased. All other disks stay as they are. The plan has the serial
+   number of each disk, or its WWID, so that two equal ones can be told
+   apart.
 
    Some controllers show their disks seconds after SSH answers. A disk
    that is there before them would count as the only one, and an older

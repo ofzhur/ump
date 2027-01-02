@@ -97,7 +97,7 @@ never picks one of several by itself:
 | several disks | nothing, with `--yes` or `multiinstall` | the installation stops, nothing is written, and the server stays in the rescue system. The refusal has a path for each disk, for `--disks` |
 | several disks | `--disks /dev/disk/by-id/NAME` | that disk is erased, the others stay |
 | several disks | `--disks` with two such paths, a comma between them | **both** are erased and become a mirror, the others stay |
-| several disks | `--erase-all` | **every** disk is erased, and Talos goes on the first (NVMe before others), also where two could be a mirror |
+| several disks | `--erase-all` | **every** disk is erased, and Talos goes on the first of 10 GB or more (NVMe before others), also where two could be a mirror |
 | several disks | `--erase-all` and `--disks` | **every** disk is erased, and Talos goes on the one or the two that you name |
 
 **A volume of the provider counts as a disk**, at Hetzner Cloud for
@@ -1084,8 +1084,9 @@ away, overwrite all of it.
 
 **A new installation erases both disks, and every volume on the mirror.** Name
 both again with `--disks`. `--erase-all` alone erases both as well, and puts
-Talos on the first one, without a mirror. ump refuses to take one of them and
-to leave the other, unless the other is not in the server any more.
+Talos on the first disk of 10 GB or more, without a mirror. ump refuses to
+take one of them and to leave the other, unless the other is not in the server
+any more.
 
 The file that you fetched back has the `RAIDArrayConfig` of this mirror, and
 fits these two disks only. For other disks, or for one alone, take that

@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	scripts "github.com/ofzhur/ump/install"
 )
 
 // The wipe script runs under /bin/sh with stand-ins for every tool that
@@ -94,12 +96,14 @@ exit 64`,
 	"blkdiscard": `case " $BLKDISCARD_FAIL " in *" $1 "*) echo "blkdiscard: $1: BLKDISCARD ioctl failed: Input/output error" >&2; exit 1 ;; esac`,
 }
 
-// wipeTools are the stand-ins the script may call.
-var wipeTools = []string{"id", "lsblk", "findmnt", "wipefs", "blkdiscard", "mdadm", "vgchange", "dmsetup", "zpool", "swapoff", "umount"}
+// wipeTools are the stand-ins the script may call. (dd reads nothing: on
+// these disks nothing starts a system. Disks with something on them are in
+// pkg/install, TestWipeStarters.)
+var wipeTools = []string{"id", "lsblk", "findmnt", "wipefs", "blkdiscard", "mdadm", "vgchange", "dmsetup", "zpool", "swapoff", "umount", "dd", "udevadm"}
 
 // wipeHarmless are the real tools the script and the stand-ins use,
 // none of which touches a disk.
-var wipeHarmless = []string{"awk", "sort", "grep", "sed", "tr", "head", "tail", "cat", "basename"}
+var wipeHarmless = []string{"awk", "sort", "grep", "sed", "tr", "head", "tail", "cat", "basename", "od", "gzip"}
 
 // wipeMachine is a machine the script runs on.
 type wipeMachine struct {
@@ -150,6 +154,9 @@ func shellBin(t *testing.T, missing []string) string {
 		}
 	}
 	for _, name := range wipeHarmless {
+		if slices.Contains(missing, name) {
+			continue
+		}
 		p, err := exec.LookPath(name)
 		if err != nil {
 			t.Skipf("no %s", name)
@@ -224,7 +231,7 @@ func (r wipeRun) index(prefix string) int {
 func (r wipeRun) changed() []string {
 	var out []string
 	for _, c := range r.calls {
-		for _, p := range []string{"wipefs -af", "blkdiscard", "mdadm", "vgchange", "dmsetup", "zpool", "swapoff", "umount"} {
+		for _, p := range []string{"wipefs -af", "blkdiscard", "mdadm", "vgchange", "dmsetup", "zpool", "swapoff", "umount", "dd if=/dev/zero", "udevadm"} {
 			if strings.HasPrefix(c, p) {
 				out = append(out, c)
 			}
@@ -378,6 +385,11 @@ func TestWipeScriptFrees(t *testing.T) {
 			t.Errorf("%s not before the first wipefs (%d, %d)", c, i, first)
 		}
 	}
+	// nothing starts from these disks, so nothing goes before wipefs: the
+	// calls are those of a wipe without that step
+	if got := r.changed()[len(free)]; !strings.HasPrefix(got, "wipefs -af ") {
+		t.Errorf("after the disks are free: %s", got)
+	}
 	// the partitions before their disk, the arrays' and volumes' devices
 	// not wiped themselves
 	for _, disk := range []string{"/dev/sda", "/dev/sdb"} {
@@ -523,6 +535,13 @@ func TestWipeScriptFails(t *testing.T) {
 		!strings.Contains(r.stdout, ": signatures removed; the discard failed\n") {
 		t.Errorf("blkdiscard fails: %d %+v\n%s", r.status, disks, r.stderr)
 	}
+	// without what the first step needs, the disks are wiped all the same
+	for _, name := range []string{"dd", "od"} {
+		r = runWipe(t, wipeMachine{devices: "mixed", sys: mixedSys, missing: []string{name}})
+		if disks := r.disks(t); r.status != 0 || len(disks) != 3 || r.stderr != "ump-wipe: dd or od is missing: what starts the old system does not go first\n" {
+			t.Errorf("without %s: %d %+v\n%s", name, r.status, disks, r.stderr)
+		}
+	}
 	// no sysfs entry: no discard
 	r = runWipe(t, wipeMachine{devices: "mixed"})
 	for _, d := range r.disks(t) {
@@ -611,6 +630,17 @@ func TestWipeScriptText(t *testing.T) {
 	}
 	if !strings.Contains(script, `[ "$n" -le `+fmt.Sprint(MaxWipeDisks)+` ]`) {
 		t.Errorf("the script's bound is not MaxWipeDisks")
+	}
+	// what finds what starts a system is that of install/erase.sh, as it is
+	// there
+	starters := wipeStarters()
+	for _, name := range []string{"partitions() {", "crc() {", "mbr() {", "numbers='", "starters() {"} {
+		if strings.Count(script, "\n"+name) != 1 || !strings.Contains(starters, "\n"+name) {
+			t.Errorf("%s is not in the script, or not once", name)
+		}
+	}
+	if !strings.Contains(scripts.Erase, starters) || strings.Contains(starters, "disarm") || strings.Contains(script, "__") {
+		t.Errorf("the part of install/erase.sh:\n%s", starters)
 	}
 	// no command runs before the whole is read
 	if !strings.HasSuffix(script, "\nump_wipe </dev/null\n") {

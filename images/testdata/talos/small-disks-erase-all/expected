@@ -1,0 +1,4 @@
+    mount -t tmpfs -o mode=700,size=90% ump-talos /run/ump-talos
+install.sh: none of the 2 disks of this machine has the 10 GB that Talos needs: /dev/disk/by-id/ata-EXAMPLE-1_S1 (now /dev/sda, 9G SSD sata EXAMPLE-1, serial number S1), /dev/sdb (7G SSD sata EXAMPLE-2)
+install.sh: nothing was written to the disks
+(exit status 2)

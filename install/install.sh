@@ -271,6 +271,7 @@ tl_added=0          # 1 when the uplink was added to the configuration
 tl_mirror=0         # 1 when Talos goes on two disks as a mirror
 tl_dev=""           # what its image is written to: the disk, or the array
 tl_size=0           # the array's size in bytes
+tl_least=10000000000   # the smallest disk that Talos takes (pkg/install/talos.go has it too)
 tl_room=67108864    # what it leaves free at the end of the smaller disk: a new disk of another make may have a little less
 tl_links=()         # the two disks as Talos knows them
 tl_uuid=""          # the array's, as 32 hexadecimal digits
@@ -652,7 +653,7 @@ tl_path() {
 # tl_disks: the one disk that Talos takes, or the two of a mirror, and
 # what must not be on the others
 tl_disks() {
-	local target d x p links others
+	local target d x p links others small=0
 	local -a list=()
 	# (the table's GUID goes by the disk's name in the specification)
 	tl_guid=""
@@ -679,9 +680,14 @@ tl_disks() {
 	else
 		mapfile -t list < <(match_disks "$target")
 		if jq -e 'index("first")' >/dev/null <<< "$target"; then
-			# (every machine has a first disk: that is no answer to which one)
-			list=("$boot_disk")
-			[ ${#disks[@]} = 1 ] || [ "$others" = true ] || list=()
+			# (every machine has a first disk: that is no answer to which one.
+			# Of those that are all erased it is the first that is large enough)
+			list=()
+			if [ ${#disks[@]} = 1 ]; then list=("${disks[0]}")
+			elif [ "$others" = true ]; then
+				for d in "${disks[@]}"; do if [ "$(disk_bytes "$d" 2>/dev/null || echo 0)" -ge "$tl_least" ]; then list=("$d"); break; fi; done
+				[ ${#list[@]} = 1 ] || small=1
+			fi
 		elif [ -z "${list[0]:-}" ]; then
 			[ ${#disks[@]} -gt 1 ] || die "layout $layout_name: no disk matches $target (disks: ${disks[*]})"
 			list=()
@@ -692,6 +698,7 @@ tl_disks() {
 				p="$(tl_path "$d" "$links")"
 				x="${x:+$x, }$p ($([ "$p" = "$d" ] || echo "now $d, ")$(tl_describe "$d"))"
 			done
+			[ "$small" = 0 ] || die "none of the ${#disks[@]} disks of this machine has the $((tl_least / 1000000000)) GB that Talos needs: $x"
 			die "this machine has ${#disks[@]} disks, and Talos takes one: name it (--disks PATH)$([ "$others" = true ] || echo ", or erase them all (--erase-all)"): $x"
 		fi
 		disks=("${list[0]}")
@@ -723,7 +730,7 @@ tl_machine() {
 		n="$(tl_fact_sector "$d")"
 		[ "$n" = 512 ] || die "$d has sectors of $n bytes, and Talos's disk image is made for 512"
 		n="$(disk_bytes "$d")"
-		[ "$n" -ge 10000000000 ] || die "$d has $((n / 1000000000)) GB, and Talos needs 10"
+		[ "$n" -ge "$tl_least" ] || die "$d has $((n / 1000000000)) GB, and Talos needs $((tl_least / 1000000000))"
 	done
 }
 
@@ -4447,7 +4454,7 @@ done
 # "first" in layouts: the first disk of at least 4 GiB, so that a small
 # helper disk (a Linode's swap disk, a provider's configuration disk)
 # never takes the boot partitions, whatever name the kernel gave it this
-# boot; the first disk when none is that big
+# boot; the first disk when none is that big. (For Talos: tl_disks)
 boot_disk="${disks[0]}"
 for d in "${disks[@]}"; do
 	if [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge $((4 * 1024 * 1024 * 1024)) ]; then boot_disk="$d"; break; fi

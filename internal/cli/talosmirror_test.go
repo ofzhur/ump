@@ -184,7 +184,7 @@ func TestTalosMirrorChoice(t *testing.T) {
 
 		// nobody is asked: the installer refuses to choose, as before
 		{"--yes", equal, "", []string{"--yes"}, nil, 0, "", "mirror"},
-		{"--erase-all", equal, "y\n", []string{"--erase-all"}, nil, 0, "Every disk of the server is erased; Talos goes on the first. ", "mirror"},
+		{"--erase-all", equal, "y\n", []string{"--erase-all"}, nil, 0, "Every disk of the server is erased; Talos goes on the first of 10 GB or more. ", "mirror"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, file := newTalosEnv(t, "controlplane")
