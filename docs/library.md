@@ -1890,7 +1890,8 @@ What a wipe removes, and what it leaves:
   the data.
 - `blkdiscard` tells an SSD, an NVMe disk or a virtual disk that takes
   it that all its blocks are unused. They then usually read as zeros,
-  but a discard does not promise that the flash is cleared.
+  but a discard does not promise that the flash is cleared, and a virtual
+  disk may leave a few blocks of 64 KiB as they were. A wipe does not look.
 - It is no secure erase. On hard disks, which take no discard, the data
   stays on the platters, readable to anyone who reads the raw disk. On
   SSDs, the flash may keep data a discard freed. The drive's own secure
@@ -1904,8 +1905,8 @@ What a wipe removes, and what it leaves:
 `Erase` erases the disks that a program names and reads them back, in the
 provider's rescue system. It is for servers that kept secrets: `Wipe`
 leaves them on a disk that knows no discard, and on one that takes a
-discard and does nothing with it. A Talos node has its keys in small
-partitions of its disk, for example. The CLI has no erase.
+discard and does nothing with it, or not with all of it. A Talos node has
+its keys in small partitions of its disk, for example. The CLI has no erase.
 
 ```go
 err = install.EnterRescue(ctx, e, &cp) // cp.Step is in-rescue
@@ -2013,12 +2014,13 @@ err = install.LeaveRescue(ctx, e, &cp)
 - **Whatever breaks, the next call goes on.** At most one erase runs on a
   server. A second caller looks at the one that runs. After a connection
   that broke, or a program that died, the erase goes on by itself. After a
-  restart of the rescue system (enter it again) the next call starts it from
-  the record. Finished disks are not touched again, and what was overwritten
-  is not overwritten twice, up to the last GiB. A disk that was being read
-  is read from its beginning, and not discarded again. When only the record
-  was lost, a call with an empty one takes over what the rescue system still
-  knows.
+  restart of the rescue system the next call starts it from the record. Enter
+  it again with a new checkpoint (`StartRescue`): with one that is at
+  `in-rescue` already, `EnterRescue` returns at once. Finished disks are not
+  touched again, and what was overwritten is not overwritten twice, up to the
+  last GiB. A disk that was being read is read from its beginning, and not
+  discarded again. When only the record was lost, a call with an empty one
+  takes over what the rescue system still knows.
 - **`StopErase`** ends an erase. It returns nil only when nothing writes
   any more, and a start that was asked for before it does not begin
   afterwards. Call it before you reset the server or leave the rescue
@@ -2591,10 +2593,12 @@ discarded, and overwrites what is not empty. v0.15.0 read some places only, and
 called a virtual disk done that still had something elsewhere. Its discard leaves
 29 blocks of 64 KiB on a full disk of 38 GiB at Hetzner Cloud, each at the end of
 a GiB. So a disk that took a discard from v0.15.0 is not proven empty. Where that
-matters, enter the rescue system again and erase the disk with an empty record:
-it is overwritten as a whole then. Without the restart nothing is erased: the
-rescue system still knows that v0.15.0 called the disk done, and `Erase` takes
-that over. An erase takes longer now by the time that it takes to read such a
+matters, and the disk has been empty since, enter the rescue system again with a
+new checkpoint (`StartRescue`), which restarts the server, and erase the disk
+with an empty record: it is overwritten as a whole then. Without the restart
+nothing is erased: the rescue system still knows that v0.15.0 called the disk
+done, and `Erase` takes that over. A disk that is in use again loses all that is
+on it now. An erase takes longer now by the time that it takes to read such a
 disk once, and `Done` begins at 0 again when the reading begins
 (`EraseReadBack`). The record has the same format, and the storage needs nothing
 new. An erase that v0.15.0 started, and that still runs, ends as v0.15.0 has it.
