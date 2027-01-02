@@ -65,9 +65,10 @@ type EraseDisk struct {
 	Key, Name, Mark string
 	Size            int64
 	// For a start: whether Places can prove a discard; where to begin, which
-	// is EraseWaiting or EraseZeros with From, the bytes that are
-	// overwritten; the small partitions, as start and length in sectors of
-	// 512 bytes; and the blocks of 4 KiB that held something.
+	// is EraseWaiting, EraseZeros with From, the bytes that are overwritten, or
+	// EraseReadBack of a disk that was discarded; the small partitions, as
+	// start and length in sectors of 512 bytes; and the blocks of 4 KiB that
+	// held something.
 	Known  bool
 	Phase  string
 	From   int64

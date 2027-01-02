@@ -182,7 +182,7 @@ disks-test: ## run install.sh on a machine of TEST_ARCH in QEMU on disks that it
 keep-loop-test: ## run the keep-data looks and writes of install.sh on file systems in loop devices: what a look leaves of them, installations that fail half-way and the next ones (as root on Linux; else in a privileged container)
 	CONTAINER=$(CONTAINER) images/test-keep-loop.sh
 
-erase-test: ## erase disks of a machine of TEST_ARCH in QEMU with the library, and read them back with another program: with a discard, without one, with one that lies, cut off at every write, also over a mirror, the plug pulled, also right after the end, two callers (needs go; CASES="whole cut" for some, NODE for the disk of a Talos node)
+erase-test: ## erase disks of a machine of TEST_ARCH in QEMU with the library, and read them back with another program: with a discard, without one, with one that lies, with one that leaves something, cut off at every write, also over a mirror, the plug pulled, also right after the end, two callers (needs go; CASES="whole cut" for some, NODE for the disk of a Talos node)
 	ARCH=$(TEST_ARCH) images/test-erase.sh $(CASES)
 
 erase-loop-test: ## run install/erase.sh on loop devices in dash, bash and busybox: what is open on them closed first, what others use refused, a disk with a bad spot and one that hangs, cut off at every write, stopped (as root on Linux; else in a privileged container)

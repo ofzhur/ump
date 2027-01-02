@@ -28,15 +28,18 @@
 # MARK is what the disk is known by: id:WORD,WORD, all of them, table:GUID, or
 # "-" for the size and a first MiB that is empty. PARTITIONS are the small
 # ones, START:LENGTH in sectors of 512 bytes, PLACES the blocks of 4 KiB that
-# were not empty, both with commas. The answer is lines "ump-erase", a tab and
-# words; the last one is "end".
+# were not empty, both with commas. With the PHASE "zeros" the disk is
+# overwritten from the byte FROM on; with "read-back" its discard is over, and it
+# is read from the beginning; all else begins with the disk as a whole. The
+# answer is lines "ump-erase", a tab and words; the last one is "end".
 #
 # The order of an erase: what starts the old system, on all disks; then the
 # first and the last MiB of all disks, where the partition tables are; then all
 # small partitions, where Talos has its keys; then each disk as a whole, side
-# by side. A discard counts only when the places that held something right
-# before it read back empty; else, and where these are not known, every byte is
-# overwritten.
+# by side. A discard counts only when every byte reads back empty after it, and
+# a block that does not is overwritten. Where the places that held something
+# right before it do so still, and where these are not known, every byte of the
+# disk is overwritten at once.
 #
 # So the old system is whole until nothing starts it any more. A Talos that
 # starts and does not find its configuration is open to everybody, and one on a
@@ -62,9 +65,16 @@ mib=1048576
 # and how many of them, and of the places, a disk has at most
 small=268435456
 most=32
-# how much is written, or discarded, before the erase notes how far it is
+# how much is written, read, or discarded before the erase notes how far it is
 piece=1073741824
 discard_piece=17179869184
+# what of a disk that was discarded is overwritten where it is not empty, and
+# how often in a piece: with more such places all the rest of the disk is, which
+# takes less time then. And what is read at once where dd does not say itself
+# which block that is (clear)
+block=4194304
+spots=16
+part=$((8 * block))
 # how many seconds a disk has to answer a look; a program to close something;
 # the disks to be ready; and a disk to come through a step before the others
 # go on without it. One that is about to die may take minutes for one place.
@@ -794,10 +804,10 @@ pass() {
 }
 
 # unfit WHY: this disk must not be written to. Nothing is erased then; but
-# where the others went on without it, it alone is not.
+# where the others went on without it, it alone is not, and is as far as it was.
 unfit() {
 	printf '%s\n' "$1" >"$d/why.$n"
-	! pass 1 || failed 0 "$1"
+	! pass 1 || failed "$from" "$1"
 }
 
 # ready: why the disk must not be written to, or nothing. It is open here and
@@ -842,7 +852,7 @@ life() {
 	smalls || sound=0
 	if [ $sound = 1 ]; then
 		: >"$d/cut.$n"
-		case $phase in zeros) note zeros "$from" ;; *) note unbootable 0 ;; esac
+		case $phase in zeros|read-back) note "$phase" "$from" ;; *) note unbootable 0 ;; esac
 	fi
 	pass 4
 	whole
@@ -969,9 +979,9 @@ smalls() {
 	return $went
 }
 
-# blank UPTO: whether what can prove it is empty, up to a byte: the first
-# and the last 4 MiB, the small partitions, the places that held data, and
-# others all over the disk. $W says what is not.
+# blank UPTO: whether what is most likely to hold something is empty, up to a
+# byte: the first and the last 4 MiB, the small partitions, the places that held
+# data, and others all over the disk. $W says what is not.
 blank() {
 	W=
 	b_end=$((4 * mib))
@@ -1007,34 +1017,112 @@ proves() {
 }
 
 # discard: whether the disk took a discard of everything, and has it for good:
-# some keep what is discarded in a memory that goes with the power
+# some keep what is discarded in a memory that goes with the power. It is made in
+# steps of a GiB, each from a multiple of a GiB on. Of a longer one the kernel
+# makes requests that end, from 4 GiB on, 4 KiB beside such a border, and a
+# virtual disk that keeps blocks of 64 KiB leaves the block there as it is, for
+# each request names only a part of it. Where the disk takes less at once the
+# kernel cuts a step, and side by side is faster than one after the other; only
+# where that is no whole part of a GiB the steps are the largest power of two
+# that it takes. (The blkdiscard of busybox has no steps. What is left then is
+# found as it is read.)
 discard() {
 	has blkdiscard && rd "$root/sys/class/block/$name/queue/discard_max_bytes" && [ "$R" -gt 0 ] || return 1
+	step=$piece
+	[ $((piece % R)) = 0 ] || while [ $step -gt "$R" ] && [ $step -gt $mib ]; do step=$((step / 2)); done
 	o=0
 	while [ $o -lt "$size" ]; do
 		note discard $o
 		l=$discard_piece
 		[ $((o + l)) -le "$size" ] || l=$((size - o))
-		blkdiscard -o $o -l $l "$at" >/dev/null 2>&1 </dev/null || return 1
+		blkdiscard -p $step -o $o -l $l "$at" >/dev/null 2>&1 </dev/null ||
+			blkdiscard -o $o -l $l "$at" >/dev/null 2>&1 </dev/null || return 1
 		o=$((o + l))
 	done
 	flush
 }
 
+# nulls ARGUMENTS: how many bytes dd reads before the first block that is not
+# empty, or cannot be read. It passes over blocks of zeros (sparse), and
+# /dev/full takes no others. So they go through no pipe and no other program,
+# which is slower than many a disk.
+nulls() { dd bs=$block conv=sparse "$@" 2>&1 >/dev/full </dev/null | sed -n 's/^\([0-9][0-9]*\) bytes.*/\1/p'; }
+
+# clear FROM BYTES: $R, how many bytes from there on are empty, up to the first
+# block that is not, or cannot be read. Where dd does not tell ($quick), a part
+# is read after the other, and the block is looked for in halves of the one that
+# is not empty: it costs no more than two parts that are read once more.
+clear() {
+	if [ -n "$quick" ]; then
+		R=$(nulls if="$at" iflag=direct,skip_bytes,count_bytes,fullblock skip="$1" count="$2")
+		R=${R:-0}
+		return
+	fi
+	R=0
+	while :; do
+		[ $R -lt "$2" ] || return 0
+		c_l=$part
+		[ $((R + c_l)) -le "$2" ] || c_l=$(($2 - R))
+		empty $(($1 + R)) $c_l || break
+		R=$((R + c_l))
+	done
+	while [ $c_l -gt $block ]; do
+		c_h=$(((c_l / block + 1) / 2 * block))
+		if empty $(($1 + R)) $c_h; then R=$((R + c_h)) c_l=$((c_l - c_h)); else c_l=$c_h; fi
+	done
+}
+
+# every: reads every byte of the disk. A block that is not empty, or cannot be
+# read, gets zeros and is read once more. $from is how far it came, and all
+# before that is empty. It ends before its time at a block where the zeros do
+# not help ($doubt), and where a piece has too many such blocks.
+every() {
+	quick=
+	if [ -c /dev/full ] && [ "$(nulls if=/dev/zero count=1)" = $block ] && [ "$(nulls if=/dev/urandom count=1)" = 0 ]; then quick=1; fi
+	while [ "$from" -lt "$size" ]; do
+		note read-back "$from"
+		e_n=0 e_end=$((from + piece))
+		[ $e_end -le "$size" ] || e_end=$size
+		while clear "$from" $((e_end - from)); from=$((from + R)); [ "$from" -lt $e_end ]; do
+			e_n=$((e_n + 1)) e_l=$block doubt=$from
+			[ $((from + e_l)) -le $e_end ] || e_l=$((e_end - from))
+			[ $e_n -le $spots ] && zero "$from" $e_l 4M && empty "$from" $e_l || return
+			from=$((from + e_l)) doubt=
+		done
+	done
+}
+
+# settle: reads the block at $doubt, which has its zeros by now, up to a place
+# that took none. One that is not empty all the same counts as one that could not
+# be overwritten: how far the erase is stays there, and the next one comes back to
+# it. Else that one would overwrite the disk and not know that it has to look here.
+settle() {
+	s_l=$block
+	[ $((doubt + s_l)) -le "${bad:-$size}" ] || s_l=$((${bad:-$size} - doubt))
+	if [ $s_l -gt 0 ] && ! blank_at "$doubt" $s_l "$size"; then
+		bad=$doubt lost=$((lost + s_l)) why="zeros were written there, and ${W% at byte*}"
+	fi
+	doubt=
+}
+
 # whole: the disk as a whole. What takes no zeros is left out and named, and
 # all the rest is overwritten: $bad is the first such byte, $why the reason,
-# $lost how many bytes these are.
+# $lost how many bytes these are. An erase that was cut off while it read the
+# disk reads it from the beginning.
 whole() {
-	bad='' why='' lost=0 dead=0
+	bad='' why='' lost=0 dead=0 doubt=
 	if [ "$phase" != zeros ]; then
 		from=0
-		if [ $sound = 1 ] && proves && discard; then
-			note read-back "$size"
-			if blank "$size"; then note "done" "$size"; return; fi
+		if [ $sound = 1 ] && { [ "$phase" = read-back ] || { proves && discard; }; }; then
+			note read-back 0
+			! blank "$size" || every
+			if [ "$from" = "$size" ]; then note "done" "$size"; return; fi
 		fi
-	elif ! blank "$from"; then
+	else
+		# (the erase before may have ended at a block that does not become empty)
+		doubt=$from
 		# somebody wrote to it since, or it lost what it had taken
-		from=0
+		blank "$from" || from=0
 	fi
 	o=$from
 	while [ "$o" -lt "$size" ]; do
@@ -1047,6 +1135,7 @@ whole() {
 			lost=$((lost + size - o - l))
 			break
 		fi
+		[ -z "$doubt" ] || [ "$doubt" -ge $((o + l)) ] || settle
 		o=$((o + l))
 	done
 	[ $lost -lt "$size" ] || { failed 0 "it cannot be written: $why"; return; }
@@ -1096,7 +1185,7 @@ run() {
 				unfit "$(another)"
 			elif [ ! -e "$d/at.1.$n" ]; then
 				# (it cannot even be opened: the others can)
-				! pass 1 || failed 0 "it cannot be opened"
+				! pass 1 || failed "$from" "it cannot be opened"
 			fi
 			for x in 1 2 3 4; do : >"$d/at.$x.$n"; done
 		} &

@@ -5,9 +5,10 @@
 # played here; test-erase.sh has both, in QEMU. What is on the disks
 # afterwards is read from the files below them, with grep and cmp.
 #
-#   discard, none, lies   a disk that takes a discard, one that knows none,
-#                 one whose discard says that all is well and does nothing.
-#                 Beside them one that nobody named, which stays as it was
+#   kinds         a disk that takes a discard, one that knows none, one whose
+#                 discard says that all is well and does nothing, and one
+#                 whose discard leaves 64 KiB here and there. Beside them one
+#                 that nobody named, which stays as it was
 #   opened        a volume group on a mirror, a file system that is
 #                 mounted, swap: closed, and erased. A program that uses
 #                 one of them: refused, and nothing is written
@@ -132,7 +133,9 @@ sum() { sync; sha256sum <"$(below "$1")"; }
 # --- the script ---------------------------------------------------------------
 
 # dd and blkdiscard that count what they write. Number stop-at is the last
-# one there is, or half of it, and takes the whole erase with it
+# one there is, or half of it, and takes the whole erase with it. A discard that
+# leaves something leaves the last 64 KiB before each piece (in_shell) but the last one
+LEFT="1535 3071 4607"
 real_dd="$(command -v dd)" real_discard="$(command -v blkdiscard)"
 cat >"$W/bin/dd" <<-END
 	#!/bin/bash
@@ -141,8 +144,16 @@ cat >"$W/bin/dd" <<-END
 END
 cat >"$W/bin/blkdiscard" <<-END
 	#!/bin/bash
-	W=$W real=$real_discard
+	W=$W real=\$(cat $W/discard)
 	[ ! -e "\$W/lies" ] || real=true
+	[ ! -e "\$W/leaves" ] || real=leaves
+	leaves() {
+		for x in $LEFT; do $real_dd if="\${!#}" of="\$W/left.\$x" bs=64K count=1 skip="\$x" status=none; done
+		\$(cat $W/discard) "\$@"
+		s=\$?
+		for x in $LEFT; do $real_dd if="\$W/left.\$x" of="\${!#}" bs=64K seek="\$x" conv=notrunc,fsync status=none; done
+		return \$s
+	}
 END
 for x in dd blkdiscard; do
 	cat >>"$W/bin/$x" <<-'END'
@@ -171,13 +182,18 @@ done
 # pieces of a small disk; and busybox, which takes its own dd before that of a
 # PATH, one that counts it.
 in_shell() {
-	local dd="$real_dd" own=
+	local dd="$real_dd" discard="$real_discard" own=
+	calls=1
 	case $1 in
 	dash) shell=(dash) ;;
 	bash) shell=(bash --posix) ;;
-	busybox) shell=(busybox ash) dd="busybox dd" own="dd() { $W/bin/dd \"\$@\"; }; blkdiscard() { $W/bin/blkdiscard \"\$@\"; }" ;;
+	busybox)
+		# (its blkdiscard, where it has one, knows no steps, and is asked twice)
+		! busybox --list | grep -qx blkdiscard || discard="busybox blkdiscard" calls=2
+		shell=(busybox ash) dd="busybox dd" own="dd() { $W/bin/dd \"\$@\"; }; blkdiscard() { $W/bin/blkdiscard \"\$@\"; }" ;;
 	esac
 	echo "$dd" >"$W/dd"
+	echo "$discard" >"$W/discard"
 	printf '#!/bin/bash\nexec %s "$@"\n' "$(command -v "${shell[0]}")${shell[1]:+ ${shell[1]}}" >"$W/bin/sh"
 	chmod 755 "$W/bin/sh"
 	script="$(OWN="$own" DIR="$W/bin" awk '
@@ -224,7 +240,13 @@ over() {
 	done
 }
 phase() { sed -n "s/^disk ${1##*/} [^ ]* //p" "${2:-$W/answer}"; }
-again() { killall_; rm -rf /run/ump-erase "$W/seen" "$W/stop-at" "$W/half" "$W/lies" "$W/slow"; mkdir "$W/seen"; }
+again() { killall_; rm -rf /run/ump-erase "$W/seen" "$W/stop-at" "$W/half" "$W/lies" "$W/leaves" "$W/slow"; mkdir "$W/seen"; }
+# left DISK: its discard leaves something from now on, and there is a secret
+left() {
+	local x
+	: >"$W/leaves"
+	for x in $LEFT; do yes "$SECRET-left" | dd of="$1" bs=64K count=1 iflag=fullblock seek="$x" conv=notrunc,fsync status=none 2>/dev/null || true; done
+}
 turn() { ask status ""; sed -n 's/^turn //p' "$W/answer"; }
 # denied JOB WORDS: the start is refused in these words, and nothing is written
 denied() {
@@ -245,13 +267,14 @@ writes() { cat "$W"/seen/*/what 2>/dev/null | grep -c "^$1 " || true; }
 
 # --- the cases ----------------------------------------------------------------
 
-case_kinds() { # discard, none, lies
+case_kinds() {
 	local was kind j d
 	was="$(sum "$C")"
-	for kind in discard none lies; do
+	for kind in discard none lies leaves; do
 		again
 		case $kind in none) d=$B ;; lies) d=$A; : >"$W/lies" ;; *) d=$A ;; esac
 		plant "$d"
+		[ $kind != leaves ] || left "$d"
 		j="$(found "$(job "$d")")"
 		ask start "$j"
 		! grep -q ^refused "$W/answer" || fail "$kind"
@@ -260,13 +283,14 @@ case_kinds() { # discard, none, lies
 		blank "$d"
 		# (after the discards the disk is told to keep them, by a dd too)
 		case $kind in
-		discard) [ "$(writes dd)" = 7 ] && [ "$(writes blkdiscard)" = 3 ] ;;
+		discard) [ "$(writes dd)" = 7 ] && [ "$(writes blkdiscard)" = $((3 * calls)) ] ;;
 		none) [ "$(writes dd)" = 11 ] && [ "$(writes blkdiscard)" = 0 ] ;;
 		lies) [ "$(writes dd)" = 12 ] && [ "$(writes blkdiscard)" = 3 ] ;;
+		leaves) [ "$(writes dd)" = $((7 + 3)) ] && [ "$(writes blkdiscard)" = $((3 * calls)) ] ;;
 		esac || fail "$kind: $(writes dd) writes and $(writes blkdiscard) discards"
 	done
 	[ "$(sum "$C")" = "$was" ] || fail "a disk that nobody named is not what it was"
-	ok "with a discard, without one, and with one that lies: every byte is zero; the disk beside them is as it was"
+	ok "with a discard, without one, with one that lies, and with one that leaves something: every byte is zero; the disk beside them is as it was"
 }
 
 # forget: the names of the volumes, which stay behind where no udev runs
@@ -316,6 +340,7 @@ case_cut() {
 		for half in 0 1; do
 			again
 			plant "$A"; plant "$B"
+			left "$A"
 			first="$(found "$(job "$A" "$B")")"
 			echo $n >"$W/stop-at"
 			[ $half = 0 ] || : >"$W/half"
@@ -336,7 +361,7 @@ case_cut() {
 				p="$(phase "$1" "$W/stood")"
 				mark="$(sed -n "s/^look $1 [01] [a-z]* \([^ ]*\) .*/\1/p" "$W/answer")"
 				[ "$mark" = - ] || mark="table:$mark"
-				case $p in zeros*) set -- $p "$@"; echo "$4 $5 $6 $mark $8 zeros $2 ${11} ${12}" ;; *) echo "$1 $2 $3 $mark $5 waiting 0 $8 $9" ;; esac
+				case $p in zeros*) set -- $p "$@"; echo "$4 $5 $6 $mark $8 zeros $2 ${11} ${12}" ;; read-back*) echo "$1 $2 $3 $mark $5 read-back 0 $8 $9" ;; *) echo "$1 $2 $3 $mark $5 waiting 0 $8 $9" ;; esac
 			done <<<"$first")"
 			erased "$j" "$A" "$B"
 		done
