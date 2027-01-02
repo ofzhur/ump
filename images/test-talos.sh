@@ -26,6 +26,8 @@
 #                 after SSH, and the first has somebody's data; the path from
 #                 the refusal, as it stands there, installs on the one that it
 #                 names
+#   small-first   all disks are erased and none is named, and the first has
+#                 5 GB: Talos goes on the next one, and starts
 #   worker        silent alone, and answers once its control plane runs
 #   user-volume   a user volume on the other disk, found again by the Talos
 #                 that is installed anew
@@ -133,8 +135,8 @@ if [ "$emulated" = 1 ]; then BOOTS="${BOOTS:-1}"; TIMEOUT="${TIMEOUT:-1500}"; el
 . "$HERE/qemu-firmware.sh"; fw="$(qemu_firmware "$qemu" "$fw")"; vars="$(qemu_firmware "$qemu" "$vars")"
 if [ $# -gt 0 ]; then cases=("$@")
 elif [ "$ARCH" = arm64 ]; then cases=(uefi)
-else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk worker user-volume old-table old-talos look refused spoilt term kill mirror-uefi mirror-bios mirror-over mirror-refused mirror-term mirror-kill other-kill); fi
-for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|worker|user-volume|old-table|old-talos|look|refused|mirror-uefi) ;; bios|which-disk|spoilt|term|kill|mirror-bios|mirror-over|mirror-refused|mirror-term|mirror-kill|other-kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
+else cases=(uefi bios hcloud documents dhcp ipv6 nvme which-disk small-first worker user-volume old-table old-talos look refused spoilt term kill mirror-uefi mirror-bios mirror-over mirror-refused mirror-term mirror-kill other-kill); fi
+for c in "${cases[@]}"; do case "$c" in uefi|hcloud|documents|dhcp|ipv6|nvme|small-first|worker|user-volume|old-table|old-talos|look|refused|mirror-uefi) ;; bios|which-disk|spoilt|term|kill|mirror-bios|mirror-over|mirror-refused|mirror-term|mirror-kill|other-kill) [ "$ARCH" = amd64 ] || { echo "the case $c is for amd64" >&2; exit 2; } ;; *) echo "unknown case $c" >&2; exit 2 ;; esac; done
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ump-talos-test.XXXXXX")"
 http_pid=""
@@ -664,7 +666,7 @@ old() {
 	# (install.sh asks for 10 GB: a copy that does not)
 	config old controlplane old-01 < /dev/null
 	rescue "$WORK/old.img"
-	r "sed -i 's/-ge 10000000000 /-ge 8000000000 /' /tmp/ump-install.sh" </dev/null
+	ok "a copy of install.sh that takes a disk of 8 GB" r "sed -i 's/^tl_least=10000000000 /tl_least=8000000000 /' /tmp/ump-install.sh; grep -q '^tl_least=8000000000 ' /tmp/ump-install.sh" </dev/null || exit 1
 	install old .; done_well || exit 1
 	rescue_off
 	start old uefi "$BOOT_MEM" "$WORK/old.img"
@@ -706,6 +708,22 @@ case_old_table() {
 	rm -f "$WORK/table.img"
 }
 
+case_small_first() {
+	config small controlplane web-01 < /dev/null
+	disk small 5; disk system
+	rescue "$WORK/small.img,$WORK/system.img"
+	data /dev/vda 1
+	install small '.disks = [] | .talos.erase_others = true'
+	done_well || { rescue_off; return 0; }
+	ok "the second disk is Talos's, and the plan says so" grep -qE '^==> system disk: /dev/vdb \(.*, serial number ump-test-1\), erased whole$' <<< "$out" || true
+	ok "the first one is erased, and holds no signature" r '[ -z "$(wipefs /dev/vda)" ]' </dev/null || true
+	state_of /dev/vdb small; clean small
+	rescue_off
+	start small uefi "$BOOT_MEM" "$WORK/small.img,$WORK/system.img"
+	talos small small web-01 10.0.2.15/32 || true
+	talos_off small small
+	rm -f "$WORK/small.img"
+}
 case_old_talos() {
 	local blank other
 	old
