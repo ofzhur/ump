@@ -1,0 +1,4 @@
+# all are erased, and none is large enough
+disk sda 9999999488 model=EXAMPLE-1 serial=S1 tran=sata links=by-id/ata-EXAMPLE-1_S1
+disk sdb 8000000000 model=EXAMPLE-2 tran=sata
+change='.disks = []'; talos='.erase_others = true'

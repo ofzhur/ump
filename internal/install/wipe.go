@@ -9,15 +9,18 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	scripts "github.com/ofzhur/ump/install"
 )
 
 // The wipe of every disk of a server in the provider's rescue system
 // (pkg/install's Wipe): a POSIX shell script, run with WipeCommand and
-// the script on stdin, that removes the signatures of each disk
-// (wipefs) and discards its blocks where the disk takes it
-// (blkdiscard). Its lines for people start with "==> " (one per disk)
-// or "ump-wipe: "; its lines for the library are WipeCountLine and
-// WipeDiskLine, which ParseWipe reads.
+// the script on stdin, that overwrites what starts the old system on
+// all disks, then removes the signatures of each disk (wipefs) and
+// discards its blocks where the disk takes it (blkdiscard). Its lines
+// for people start with "==> " (one per disk) or "ump-wipe: "; its lines
+// for the library are WipeCountLine and WipeDiskLine, which ParseWipe
+// reads.
 const (
 	// WipeHead is the script's first line: a fake of the provider's
 	// rescue system (pkg/install/installtest) knows the script by it.
@@ -267,13 +270,32 @@ func clipLine(l string) string {
 // them first, each where its tool exists: swap on them is switched off,
 // what is mounted from them is unmounted lazily, ZFS pools are exported,
 // LVM volume groups deactivated, md arrays stopped and device-mapper
-// mappings on them removed. Then per disk: wipefs -af on each
-// partition, then on the disk, and wipefs -n must list nothing
-// afterwards; then blkdiscard where the disk takes a discard. Its exit
-// status is 0 when every disk's signatures were removed (a failed
-// discard is reported, not a failure), WipeFailed when some were not.
+// mappings on them removed. Then, on all disks before anything else
+// goes on any, what starts the old system is overwritten with zeros,
+// each place on the disk before the next: the places that install/erase.sh
+// finds (wipeStarters), the first MiB of each. So a wipe that is cut off
+// leaves a system that starts from these whole, or none that starts; a
+// Talos that starts without its configuration is open to everybody. (What a
+// BIOS starts from an MBR is none of these places. There the MBR goes last,
+// with the disk.) From here to its end the script has the lock of each disk,
+// where there is flock, for udev starts nothing from a locked one. Then per
+// disk: wipefs -af on each partition, then on the disk, and wipefs -n must
+// list nothing afterwards; then blkdiscard where the disk takes a discard. Its
+// exit status is 0 when every disk's signatures were removed (a failed
+// discard is reported, not a failure, and so is a place of the old system
+// that takes no zeros), WipeFailed when some were not.
 func WipeScript(sys string) string {
-	return strings.Replace(wipeScript, "__SYS__", ShellJoin([]string{sys}), 1)
+	return strings.NewReplacer("__SYS__", ShellJoin([]string{sys}), "__STARTERS__", wipeStarters()).Replace(wipeScript)
+}
+
+// wipeStarters is the part of install/erase.sh that finds what starts a
+// disk's system: the function starters and what it is made of. It is taken
+// from there, so that an erase and a wipe have one way to find it. It wants
+// get, sector, $size, $most and, for these two, $at and $name.
+func wipeStarters() string {
+	_, s, _ := strings.Cut(scripts.Erase, "\n# partitions FROM UPTO: ")
+	s, _, _ = strings.Cut(s, "\n# disarm: ")
+	return "# partitions FROM UPTO: " + s
 }
 
 // wipeRule picks the disks from lsblk, as install.sh's rule for "every
@@ -289,13 +311,15 @@ done)
 disks=$(printf '%s\n' "$all" | awk 'NF && /^\/dev\/nvme/'; printf '%s\n' "$all" | awk 'NF && !/^\/dev\/nvme/')
 `
 
-// wipeScript is WipeScript's text; __SYS__ is sysfs. The whole is one
-// function, read before it runs, with stdin from /dev/null: the script
-// comes on the shell's stdin, which no command may read from.
+// wipeScript is WipeScript's text; __SYS__ is sysfs, __STARTERS__ is
+// wipeStarters. The whole is one function, read before it runs, with stdin
+// from /dev/null: the script comes on the shell's stdin, which no command
+// may read from.
 const wipeScript = WipeHead + `
 # Wipes every disk of the server from the provider's rescue system, which
-# runs from memory: the signatures of each disk and its partitions
-# (wipefs), and its blocks where the disk takes a discard (blkdiscard).
+# runs from memory: what starts the old system, on all disks; then the
+# signatures of each disk and its partitions (wipefs), and its blocks
+# where the disk takes a discard (blkdiscard).
 # Exit status: 0 every disk's signatures removed, 1 some left, 2 refused
 # with nothing changed.
 ump_wipe() {
@@ -307,6 +331,7 @@ has() { command -v "$1" >/dev/null 2>&1; }
 member() { DEVS="$devs" awk -v p="$1" 'BEGIN { n = split(ENVIRON["DEVS"], l, "\n"); for (i = 1; i <= n; i++) { split(l[i], f, " "); if (f[1] == p) exit 0 }; exit 1 }'; }
 human() { awk -v b="$1" 'BEGIN { split("B K M G T P E", u, " "); i = 1; while (b >= 1024 && i < 7) { b /= 1024; i++ }; if (i == 1) { printf "%dB", b; exit }; s = sprintf("%.1f", b); sub(/\.0$/, "", s); printf "%s%s", s, u[i] }'; }
 field() { lsblk -dn -o "$1" "$2" 2>/dev/null | head -n 1 | tr '\t' ' ' | awk '{ sub(/^ +/, ""); sub(/ +$/, ""); print substr($0, 1, 64) }'; }
+bytes() { lsblk -dnb -o SIZE "$1" 2>/dev/null | awk 'NR == 1 { printf "%.0f", $1 + 0 }'; }
 last() { printf '%s\n' "$1" | awk 'NF { l = $0 } END { print l }'; }
 
 uid=$(id -u 2>/dev/null)
@@ -364,6 +389,7 @@ if has umount; then
 		{ s = $1; sub(/\[.*$/, "", s); if (!(s in on)) next; t = $0; sub(/^[^ ]+ +/, "", t); print t }' | sort -r | while IFS= read -r t; do umount -l "$t" 2>/dev/null; done
 fi
 has zpool && zpool export -a >/dev/null 2>&1
+release() {
 has vgchange && vgchange -an >/dev/null 2>&1
 has mdadm && mdadm --stop --scan >/dev/null 2>&1
 if has dmsetup; then
@@ -378,11 +404,72 @@ if has dmsetup; then
 		done
 	done
 fi
+}
+release
+# again: release, as long as an array or a volume group has one of the disks: one
+# that was just being started, by udev, or by systemd some time after it. Not for
+# ever, for not everything lets go of a disk
+held() {
+	for d in $disks; do
+		for h in "$SYS/block/${d##*/}"/holders/* "$SYS/block/${d##*/}/${d##*/}"*/holders/*; do [ ! -e "$h" ] || return 0; done
+	done
+	return 1
+}
+again() {
+	i=0
+	while [ $i -lt 5 ] && held; do
+		[ $i = 0 ] || sleep 1
+		release
+		i=$((i + 1))
+	done
+}
+
+# what starts the old system goes first, on every disk, while all the rest
+# is as it was: until the last such place is empty the old system is whole.
+# One that starts when its configuration is gone may be open to everybody
+# (Talos is), and one on a mirror starts from either disk. An MBR that starts
+# a system is none of these places: it goes last. The first MiB of a
+# partition is enough: there a file system has its head, and a boot loader
+# its beginning. dd has no flags that only some know
+mib=1048576 most=32
+sector() { lb=$(cat "$SYS/block/$name/queue/logical_block_size" 2>/dev/null); lb=${lb:-512}; }
+get() { dd if="$at" bs=512 skip=$(($1 / 512)) count=$((($2 + 511) / 512)) 2>/dev/null; }
+zero() {
+	b=4096
+	[ $((($1 | $2) % b)) = 0 ] || b=512
+	dd if=/dev/zero of="$at" bs=$b seek=$(($1 / b)) count=$(($2 / b)) conv=notrunc,fsync 2>&1
+}
+__STARTERS__
+
+# the wipe itself, while its disks are locked (hold)
+wipe() {
+again
+wrote=
+if has dd && has od; then
+	for d in $disks; do
+		at=$d name=${d##*/}
+		size=$(bytes "$d")
+		old=$(starters)
+		[ -n "$old" ] || continue
+		wrote=1
+		printf '%s\n' "$old" | while read -r _ from len; do
+			[ "$len" -le $mib ] || len=$mib
+			e=$(zero "$from" "$len") || say "$d takes no zeros at byte $from, where the old system starts: $(printf '%s\n' "$e" | awk '/^dd: / && !l { l = $0 } END { print l }')"
+		done
+	done
+else
+	say "dd or od is missing: what starts the old system does not go first"
+fi
+# (when a disk is not locked, udev starts again what was on it)
+if [ -n "$wrote" ] && [ -n "$unlocked" ]; then
+	has udevadm && udevadm settle --timeout=30 >/dev/null 2>&1
+	again
+fi
 
 # wipe each disk: its partitions, then the disk; then the discard
 failed=0
 for d in $disks; do
-	size=$(lsblk -dnb -o SIZE "$d" 2>/dev/null | awk 'NR == 1 { printf "%.0f", $1 + 0 }')
+	size=$(bytes "$d")
 	model=$(field MODEL "$d")
 	serial=$(field SERIAL "$d")
 	sig=removed
@@ -414,6 +501,33 @@ for d in $disks; do
 done
 [ "$failed" = 0 ] || { say "wipefs left signatures on $failed of the $n disks"; exit 1; }
 exit 0
+}
+
+# hold DISK...: wipe, with each of them locked until its end. udev reads the
+# table of a disk again that was open for writing, and starts an array or a
+# volume group from its partitions once more, which then keep the disk busy;
+# but it leaves a disk alone that somebody has locked. The lock is kept by the
+# shell, which has the disks open one inside the other, so it ends with it. All
+# disks together have 30 seconds for what udev is at just now
+waited=0 unlocked=
+hold() {
+	[ $# -gt 0 ] || wipe
+	if has flock && (: <"$1") 2>/dev/null; then
+		{
+			until flock -n 8 2>/dev/null; do
+				[ $waited -lt 30 ] || { unlocked=1; break; }
+				waited=$((waited + 1))
+				sleep 1
+			done
+			shift
+			hold "$@"
+		} 8<"$1"
+	fi
+	unlocked=1
+	shift
+	hold "$@"
+}
+hold $disks
 }
 ump_wipe </dev/null
 `

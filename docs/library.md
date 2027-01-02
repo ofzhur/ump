@@ -1808,9 +1808,14 @@ err = install.LeaveRescue(ctx, e, &cp) // cp.Step is done
 // then switch the server off (Power.PowerOff): its disks boot nothing
 ```
 
-For a server that ran Talos take [`Erase`](#erasing-disks). A `Wipe` that is cut
-off over a Talos probably leaves one that starts without its configuration, and
-such a Talos is open to everybody. (That is known from the code, not tried.)
+A `Wipe` that is cut off over a Talos leaves one that is whole, or none that
+starts: what starts it goes first, on all disks. That matters because a Talos
+that starts without its configuration is open to everybody. It is the same with
+every system that starts from an EFI system partition or a BIOS boot partition.
+One that a BIOS starts from an MBR has neither: there the partitions go first and
+the MBR last, and a wipe that is cut off may leave one that still begins to
+start. Where the disks held secrets, as those of a Talos node do, take
+[`Erase`](#erasing-disks) all the same: it reads back what it erased.
 
 - **How it runs.** `Wipe` logs in as root at the checkpoint's address
   on port 22, with the rescue system's host key pinned
@@ -1837,6 +1842,20 @@ such a Talos is open to everybody. (That is known from the code, not tried.)
   them is switched off, what is mounted from them is unmounted (lazily),
   ZFS pools are exported, LVM volume groups deactivated, md arrays
   stopped, and device-mapper mappings on them removed.
+- **What starts the old system goes first**, on all disks, before the
+  rest of any: zeros over the first MiB of each EFI system partition and
+  each BIOS boot partition, and of Talos's `BOOT`, each written through
+  to the disk before the next. They are the places that
+  [`Erase`](#erasing-disks) finds, also on both disks of a mirror. A place
+  that takes no zeros is named in `Progress` (`ump-wipe: /dev/sda takes no
+  zeros at byte ...`), and the wipe goes on: until it is done, the old system
+  may start from that disk. This needs `dd` and `od`, which are in GNU
+  coreutils and in BusyBox. Without them the wipe says so and goes on.
+- **It locks the disks** (`flock`) from there to its end, so that udev does
+  not start an array or a volume group from them again. Without `flock`, or
+  when something else keeps a disk locked for 30 seconds, it goes on and
+  stops what comes back. A volume group that comes back even later keeps its
+  disk busy, and the discard fails.
 - **Then, disk by disk:** `wipefs -af` on each partition, then on the
   disk, and `wipefs -n` must list nothing afterwards; then `blkdiscard`
   where the disk takes a discard (its `discard_max_bytes` in sysfs is
@@ -2540,6 +2559,20 @@ changes it says so in its release notes, and reads the formats before it
 or refuses them with `ErrCheckpoint`. A `Survey` carries a `format` as
 well: one with another format than this version's `disks.Format` counts
 as not looked at (`Word` is `NotLooked`).
+
+New in v0.15.1. Nothing that was there changed its name, and there are no
+new names.
+
+In `pkg/install`, [`Wipe`](#wiping-disks) takes away first what starts the old
+system, on all disks. Its refusals, its results and the checkpoint are as they
+were, and the storage needs nothing new for it.
+
+`first` in the layout of [Talos](#talos) is the first disk of 10 GB or more.
+Before, it was the first of 4 GiB or more, and Talos does not go on one of less
+than 10 GB: such a server was refused although its next disk would do. The
+library gives the installer the disk by its name, so every `install.sh` with the
+feature `talos` takes the one that the library says, or refuses it. Where no
+disk has 10 GB, the library refuses it itself (`ErrRefused`).
 
 New in v0.15.0. Nothing that was there changed its name.
 

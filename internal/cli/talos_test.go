@@ -726,7 +726,7 @@ func TestTalosQuestion(t *testing.T) {
 		{"no disk is named, an installer without the mirror", func(e *testEnv) { e.storage(noMirror) }, nil, []string{" as web-01? One disk is erased: the only one, or the one you name once the rescue system runs; the others stay as they are. Control plane of "}},
 		{"two disks", nil, []string{"--disks", secondByID + "," + nvmeByID}, []string{" as web-01? Its disks " + secondByID + " and " + nvmeByID + " are erased and become a mirror; the other disks stay as they are. Control plane of "}},
 		{"every disk, and two named", nil, []string{"--erase-all", "--disks", nvmeByID + "," + secondByID}, []string{" as web-01? Every disk of the server is erased; Talos goes on " + nvmeByID + " and " + secondByID + " as a mirror. Control plane of "}},
-		{"every disk", nil, []string{"--erase-all"}, []string{" as web-01? Every disk of the server is erased; Talos goes on the first. Control plane of "}},
+		{"every disk", nil, []string{"--erase-all"}, []string{" as web-01? Every disk of the server is erased; Talos goes on the first of 10 GB or more. Control plane of "}},
 		{"every disk, and one named", nil, []string{"--erase-all", "--disks", nvmeByID}, []string{" as web-01? Every disk of the server is erased; Talos goes on " + nvmeByID + ". Control plane of "}},
 		{"a layout that names one", func(e *testEnv) { addLayout(t, nodeDisk) }, []string{"--layout", "node-disk"}, []string{" as web-01? The disk that the layout names in the rescue system (nvme1n1$) is erased; the other disks stay as they are. "}},
 		// a volume is said to go where it is certain to

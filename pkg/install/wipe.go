@@ -22,16 +22,21 @@ import (
 // (RescueTarget), and runs the wipe script there: the disks are those the installer takes when the
 // specification names none (whole disks, not read-only, not on USB; a
 // Hetzner Cloud Volume attached to the server is one), freed first
-// (swap, mounts, ZFS, LVM, md, device-mapper), then wipefs removes the
-// signatures of each partition and of each disk, and blkdiscard
-// discards the blocks of each disk that takes it. That is no secure
-// erase: see docs/library.md. For a server that ran Talos take Erase: a
-// Wipe that is cut off there probably leaves a Talos that starts without
-// its configuration, open to everybody. Progress gets the wipe's own messages and
-// a line per disk ("==> wiped /dev/nvme0n1 476.9G MODEL: signatures
-// removed; discarded"), with StepWipe. It uses the entry's Machine,
-// Signers, Dial, Record and Progress, so a program passes the entry it
-// entered with.
+// (swap, mounts, ZFS, LVM, md, device-mapper). The EFI system partitions,
+// the BIOS boot partitions and Talos's BOOT go before anything else, on all
+// disks, as Erase has it: so a Wipe that is cut off leaves a system that
+// starts from these whole, or none that starts, and no Talos that starts
+// without its configuration, open to everybody. (A system that a BIOS
+// starts from an MBR has none of them, and its MBR goes last.) A place that
+// takes no zeros is named in Progress, and the wipe goes on.
+// Then wipefs removes the signatures of each partition and of each disk,
+// and blkdiscard discards the blocks of each disk that takes it. That is no
+// secure erase: see docs/library.md. Where the disks held secrets, as those
+// of a Talos node do, take Erase, which reads back what it erased. Progress
+// gets the wipe's own messages and a line per disk ("==> wiped
+// /dev/nvme0n1 476.9G MODEL: signatures removed; discarded"), with
+// StepWipe. It uses the entry's Machine, Signers, Dial, Record and
+// Progress, so a program passes the entry it entered with.
 //
 // The checkpoint is recorded with Wipe.Started before the script runs,
 // and with the result after: Wipe.Done and the disks. A wipe that is

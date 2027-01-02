@@ -1,0 +1,5 @@
+# --checked: the disk that is named is too small. Another one is not taken
+# instead, also not one that is to be erased and is large enough
+disk sda 9999999488 model=EXAMPLE-1 serial=S1 tran=sata
+disk sdb 512110190592 model=EXAMPLE-2 serial=S2 tran=sata
+checked=1; change='.disks = ["/dev/sda"] | .erase = ["/dev/sdb"]'

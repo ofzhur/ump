@@ -1,0 +1,7 @@
+# all are erased: the first of at least 10 GB is Talos's, one of 9 GB before it
+# is not
+disk sda 536870912 tran=sata
+disk sdb 9999999488 model=EXAMPLE-1 tran=sata parts=2
+disk sdc 512110190592 model=EXAMPLE-2 tran=sata parts=1
+system=/dev/sdc
+change='.disks = []'; talos='.erase_others = true'

@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -1478,7 +1479,7 @@ func TestMachineConfigPrints(t *testing.T) {
 
 // TestTalosTarget: the disk that the layout names, of those that are erased.
 func TestTalosTarget(t *testing.T) {
-	all := []disks.Target{{Path: "/dev/sda", Size: 512 << 20}, {Path: "/dev/sdb", Size: 40 << 30}, {Path: "/dev/nvme0n1", Size: 80 << 30}}
+	all := []disks.Target{{Path: "/dev/sda", Size: 9_999_999_999}, {Path: "/dev/sdb", Size: 10_000_000_000}, {Path: "/dev/nvme0n1", Size: 80 << 30}}
 	for target, want := range map[string]string{
 		"first": "/dev/sdb", "/dev/nvme0n1": "/dev/nvme0n1", "/dev/sda": "/dev/sda", "nvme": "/dev/nvme0n1", "^/dev/sdb$": "/dev/sdb",
 		"/dev/sd": `the layout's target "/dev/sd" fits none of its disks`, "/dev/sd.": `the layout's target "/dev/sd." fits several of its disks (/dev/sda, /dev/sdb), and Talos takes one`,
@@ -1493,8 +1494,9 @@ func TestTalosTarget(t *testing.T) {
 			t.Errorf("%s: %s, want %s", target, got, want)
 		}
 	}
-	if i, err := talosTarget(talosSpec(t).Layout, all[:1]); i != 0 || err != nil {
-		t.Errorf("small disks alone: %d, %v", i, err)
+	small := []disks.Target{all[0], {Path: "/dev/sdc", Size: 512 << 20}}
+	if _, err := talosTarget(talosSpec(t).Layout, small); err == nil || err.Error() != "none of its disks has the 10 GB that Talos needs: /dev/sda (9 GB), /dev/sdc (0 GB)" {
+		t.Errorf("small disks alone: %v", err)
 	}
 
 	// a target that fits none ends the check before anything is written
@@ -1515,6 +1517,62 @@ func TestTalosTarget(t *testing.T) {
 	if err := Run(context.Background(), r.in, &cp); err != nil || r.disk("nvme0n1").Word != disks.Blank || cp.System.Facts["boot_disk"] != "/dev/sdb" {
 		t.Errorf("%v, %+v", err, cp.System)
 	}
+}
+
+// TestTalosFirstDisk: of several disks that are all erased, Talos gets the
+// first one that it fits on, and the installer is told its name, with what the
+// disk is. Where it fits on none, nothing is written.
+func TestTalosFirstDisk(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "install", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), fmt.Sprintf("\ntl_least=%d ", int64(firstDisk))) {
+		t.Errorf("install.sh has another size than %d for the smallest disk", int64(firstDisk))
+	}
+	sizes := func(r *talosRig, nvme, sda int64) *disks.Survey {
+		s := r.m.Disks()
+		s.Systems, s.Things, s.Groups = nil, nil, nil
+		s.Disks = slices.DeleteFunc(s.Disks, func(d disks.Disk) bool { return d.Name == "sdb" })
+		for i := range s.Disks {
+			d := &s.Disks[i]
+			d.Table, d.Word = "", ""
+			d.Size = map[string]int64{"nvme0n1": nvme, "sda": sda}[d.Name]
+		}
+		if err := r.m.SetDisks(s); err != nil {
+			t.Fatal(err)
+		}
+		blind, err := disks.Blind(disks.Wish{Way: disks.WayErase, Allow: disks.AllowAnything}, s.Machine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.in.Disks = blind
+		return r.m.Disks()
+	}
+	r := newTalosRig(t, "controlplane", installtest.TalosConfirmed, installtest.Options{})
+	sizes(r, 8_000_000_000, 4<<40)
+	cp, err := Start(r.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), r.in, &cp); err != nil || cp.System.Facts["boot_disk"] != "/dev/sda" {
+		t.Errorf("%v, %+v", err, cp.System)
+	}
+	spec, _ := r.sent()
+	if !slices.Equal(spec.Disks, []string{"/dev/sda"}) || !slices.Equal(spec.Erase, []string{"/dev/nvme0n1"}) || spec.Expect == nil || len(spec.Expect.Disks) != 2 ||
+		spec.Expect.Disks[0].Path != "/dev/sda" || spec.Expect.Disks[0].Size != 4<<40 || spec.Expect.Disks[0].Serial == "" {
+		t.Errorf("the installer is told: %q, erase %q, %+v", spec.Disks, spec.Erase, spec.Expect)
+	}
+	r.check()
+
+	r = newTalosRig(t, "controlplane", installtest.TalosConfirmed, installtest.Options{})
+	before := sizes(r, 8_000_000_000, 9_999_999_488)
+	cp = r.to(StepCheckDisks)
+	if err := CheckDisks(context.Background(), r.in, &cp); !errors.Is(err, ErrRefused) ||
+		!strings.HasSuffix(err.Error(), "web-01: none of its disks has the 10 GB that Talos needs: /dev/nvme0n1 (8 GB), /dev/sda (9 GB); nothing was written") {
+		t.Error(err)
+	}
+	r.untouched(before)
 }
 
 // TestTalosAtHetznerCloud: Talos's image asks the metadata service there, and

@@ -149,11 +149,12 @@ As of December 2026, ump does what the [README](../README.md) and the
   installation ([on its
   own](library.md#the-providers-rescue-system-on-its-own)), and a wipe
   of every disk from there, recorded and resumable like the
-  installation's steps: `wipefs` and `blkdiscard`, which is no secure
-  erase ([wiping disks](library.md#wiping-disks)). An erase of chosen
-  disks that reads them back, and overwrites those that still have
-  something ([erasing disks](library.md#erasing-disks)). And fakes of a server
-  and its provider for a program's tests
+  installation's steps: what starts the old system first, then `wipefs`
+  and `blkdiscard`, which is no secure erase ([wiping
+  disks](library.md#wiping-disks)). An erase of chosen disks that reads
+  them back, and overwrites those that still have something ([erasing
+  disks](library.md#erasing-disks)). And fakes of a server and its
+  provider for a program's tests
   ([installtest](library.md#testing-a-program)).
 
 ## Next

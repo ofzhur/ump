@@ -1063,7 +1063,7 @@ the keys of the cluster:
 |---|---|
 | `--machine-config FILE` | the machine configuration, required. `-` reads it from standard input, and needs `--yes`, since the question cannot be answered then |
 | `--network-from-config` | the network that the file sets up is right as it is, although ump cannot see the server's address in it ([the network](talos.md#a-configuration-with-a-network-of-its-own)) |
-| `--erase-all` | erases every disk of the server. Talos goes on the first one, or on that of `--disks`, or on the two of `--disks` as a mirror |
+| `--erase-all` | erases every disk of the server. Talos goes on the first one of 10 GB or more, or on that of `--disks`, or on the two of `--disks` as a mirror |
 | `--disks DISK` | the disk that Talos gets, by a path that does not change: `/dev/disk/by-id/...` or `/dev/disk/by-path/...`. `/dev/sda` is refused, since in the rescue system it may be [another disk](talos.md#which-disk) |
 | `--disks DISK,DISK` | two disks of one size, by such paths, which become [a mirror](talos.md#two-disks-as-a-mirror): each gets all of Talos, and one may die. Write both paths in full, with nothing but a comma between them. Three are refused, and one disk named twice |
 | `--hostname NAME` | the host name. Without it the one in the file, else the server's. One that differs from the file's is refused |
